@@ -1,0 +1,75 @@
+[Nexo BO1](../README.md) / Windows installation
+
+# Install, repair or restore
+
+**Start with a working installation of Call of Duty: Black Ops (2010) for Windows.** Launch it once and close it. Keep a separate backup of your saves, settings and any existing mods. If the original game already fails to start, repair it first.
+
+## Before you install
+
+- Windows 10 or 11 is recommended. The installer checks for Windows 7 SP1 or later with the updated DLL loader. Passing this check does not establish full support on older systems. Windows XP and Vista are rejected.
+- The installer uses the .NET Framework 4 runtime. The game uses 32-bit Direct3D 9, DXGI and XInput. A 64-bit edition of Windows can run the 32-bit game.
+- Use a local, writable folder with a short path. Avoid network shares, redirected folders and junctions. The installer checks both the game drive and the backup drive for available space.
+- Keep the original `main` and `zone` folders, `localization.txt` and the matching `binkw32.dll`. DLC requires its own installed files. A custom executable name alone is insufficient to establish compatibility.
+
+## Verify the download
+
+Download [Nexo-BO1-1.0.1.exe](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.1/Nexo-BO1-1.0.1.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.1/SHA256SUMS.txt) from the same release. GitHub's automatically generated source archives are for developers.
+
+Open PowerShell in the download folder and run
+
+```powershell
+(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.0.1.exe').Hash
+```
+
+Expected SHA-256, ignoring letter case
+
+```text
+219bf9434b6733dfb69cfadc14a65c0b4f2647da93ac373000308fe634752978
+```
+
+If it differs, stop and download the official release asset again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
+
+## Select the game
+
+![The Spanish installer with an English key to its main controls](media/installer.webp)
+
+1. Open the installer from outside the game folder. Wait for local detection to finish. If more than one copy appears, check the path in the list.
+2. Select **Elegir ejecutable…** to browse to the main executable, normally `BlackOps.exe`. Use **Buscar en discos** for a broader search. Never select the MP executable, a server, the installer or an uninstaller.
+3. Read the proposed changes. Select **Instalar Nexo** and verify the full destination in the confirmation dialog. Accept only if it points to the right copy.
+4. If `d3dx9_43.dll` is missing, the installer can run the included Microsoft DirectX setup. Windows may ask for permission. Let the operation finish.
+5. **Verificado** indicates that the expected files match. Open the game from its existing shortcut. [Set up players](play.md) before starting a split-screen match.
+
+The example shows one installation. File counts and available actions depend on the selected copy.
+
+## What changes
+
+| Location | Contents |
+| --- | --- |
+| Selected executable | Nexo launcher with the same filename. The installer writes it last. |
+| `<game>\NexoBO1` | Story and Multiplayer modules, input assets, notices and private dependencies. |
+| `%LOCALAPPDATA%\BO1 Local` | User settings, local statistics, cache and diagnostics. Keep this folder when cleaning up. |
+| `%LOCALAPPDATA%\Nexo BO1\Respaldos` | Recovery records and files for each executable path. Keep them until restoration is complete. |
+
+The installer checks files before writing. Legacy DirectX installation, if required, is a separate system component. Restoring the game does not remove system components.
+
+## Repair or restore
+
+Close the game. Reopen the installer under the **same Windows account**, then select the **same path**.
+
+- **Reparar** rechecks the files and replaces missing or mismatched components. Back up any intentional modifications first.
+- **Restaurar** restores the previous backed-up state for the selected executable. Check the path, confirm and wait for completion. An update or repair may have its own backup. If necessary, restore earlier states in order.
+- **Cerrar** closes the installer.
+
+If restoration reports a changed file, preserve it separately before proceeding. Avoid moving or deleting the backup directory. If a platform update changed the game, use that platform's repair feature to recover original game files. Keep your profile backup.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| The game is missing from the list | Browse directly to the main executable. Make sure the content folders are local and complete. |
+| An incompatible video library is reported | Repair the original PC game so its own 32-bit Bink library and videos match. Avoid third-party DLL download sites. |
+| Access denied or file in use | Exit both game modes. Check folder permissions and whether another installation is running. |
+| No second player appears | Connect a controller, open Split Screen and use the guest device to join. See [controller checks](play.md#controllers). |
+| MP closes or a checkpoint fails | Record the mode, map, exact steps and version. Check `%LOCALAPPDATA%\BO1 Local\Registros`. Remove personal paths, account names and IDs before sharing an excerpt. |
+
+[Back to the project](../README.md) · [Report a bug](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/issues/new/choose)

@@ -1,0 +1,44 @@
+name: Report a bug
+description: Report a repeatable issue with the Windows patch or installer.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: Remove personal file paths, account IDs and names. Do not attach saves, executable files or memory dumps.
+  - type: input
+    id: version
+    attributes:
+      label: Nexo version and Windows version
+      placeholder: Nexo 1.0.1, Windows 11
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does the issue occur?
+      options:
+        - Install or restore
+        - Startup or switching modes
+        - Campaign
+        - Multiplayer
+        - Zombies
+        - Input or display
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: Include the map, number of players, controller models, connection type and display settings where relevant.
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Describe the steps, expected result, actual result and how often it happens.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Optional screenshot or short redacted log
+      description: Include only the lines around the failure.
