@@ -45,6 +45,7 @@ int host();
 int handoffPad();
 void resumePad(int token);
 void ensureBindings();
+void applyLayout(bool sticks,bool migrate=false);
 bool keyboard(bool intentional);
 bool intent(int port);
 Family detected(int port);

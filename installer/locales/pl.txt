@@ -83,3 +83,6 @@ Layout=Wybierz główny plik wykonywalny obok folderów main i zone oraz plików
 ShortPath=Wybierz krótką ścieżkę lokalną zgodną z ustawieniami regionalnymi systemu Windows.
 Empty=Pusty plik: {0}
 Component=Brakuje składnika systemu Windows {0}. Zainstaluj aktualizacje systemu i spróbuj ponownie.
+SteamLaunch=Steam uruchamia oryginał. Aby zagrać w Nexo, otwórz NexoBO1.exe.
+SteamKeep=Nexo zostanie zainstalowane osobno. Pliki i skróty Steam pozostaną bez zmian.
+SteamRestore=Przywróć oryginał poprzednim instalatorem lub sprawdź spójność plików gry w Steam.

@@ -1132,10 +1132,18 @@ index b67e98d..c1ce42c 100644
              if (next)
              {
 diff --git a/src/client/splitscreen_menu.cpp b/src/client/splitscreen_menu.cpp
-index ae3ac4b..cd53353 100644
+index ae3ac4b..c6f5eda 100644
 --- a/src/client/splitscreen_menu.cpp
 +++ b/src/client/splitscreen_menu.cpp
-@@ -23,7 +23,8 @@ struct SplitGuestMenuState
+@@ -1,4 +1,7 @@
+ #include "splitscreen.h"
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#endif
+ #include <client/client.h>
+ #include <qcommon/cmd.h>
+ #include <client_mp/cl_cgame_mp.h>
+@@ -23,7 +26,8 @@ struct SplitGuestMenuState
      int blockedFrame = -1, direction = 0, repeatTime = 0;
      unsigned int previous = 0, suppressed = 0;
  };
@@ -1145,7 +1153,7 @@ index ae3ac4b..cd53353 100644
  static bool s_guestMenuDrawing = false;
  bool CL_SplitGuestDrawingMenu() { return s_guestMenuDrawing; }
  const char *CL_SplitGuestScriptMainMenu() { return s_guestMenu.mainMenu; }
-@@ -33,8 +34,8 @@ void CL_SplitGuestDrawMenu()
+@@ -33,8 +37,8 @@ void CL_SplitGuestDrawMenu()
      if (!s_guestMenu.owner) return;
      const ScreenPlacement saved = scrPlaceView[0];
      const ScreenPlacement savedFull = scrPlaceFull;
@@ -1156,7 +1164,7 @@ index ae3ac4b..cd53353 100644
      s_guestMenuDrawing = true;
      UI_UpdateTime(0, cls.realtime);
      UI_Refresh(0);
-@@ -44,8 +45,14 @@ void CL_SplitGuestDrawMenu()
+@@ -44,8 +48,14 @@ void CL_SplitGuestDrawMenu()
  }
  
  
@@ -1173,7 +1181,7 @@ index ae3ac4b..cd53353 100644
  bool CL_SplitGuestMenuBlocksInput()
  {
      return s_guestMenu.owner || s_guestMenu.blockedFrame == cls.realtime;
-@@ -66,14 +73,14 @@ void CL_SplitGuestResetMenu()
+@@ -66,14 +76,14 @@ void CL_SplitGuestResetMenu()
  bool CL_SplitGuestMenuResponse(const char *menu, const char *response)
  {
      if (!s_guestMenu.owner)
@@ -1191,7 +1199,7 @@ index ae3ac4b..cd53353 100644
          return true;
      int index = 0;
      while (index < 32 && I_stricmp(CL_GetConfigString(2548 + index), menu))
-@@ -81,9 +88,9 @@ bool CL_SplitGuestMenuResponse(const char *menu, const char *response)
+@@ -81,9 +91,9 @@ bool CL_SplitGuestMenuResponse(const char *menu, const char *response)
      if (index == 32 || std::strlen(response) > 256 || std::strpbrk(response, "\r\n;\""))
          return true;
      char command[384], event[448];
@@ -1204,7 +1212,7 @@ index ae3ac4b..cd53353 100644
      CL_SplitGuestLog(event);
      return true;
  }
-@@ -115,7 +122,7 @@ void CL_SplitGuestHandleMenuCommand(const char *text)
+@@ -115,7 +125,7 @@ void CL_SplitGuestHandleMenuCommand(const char *text)
      char *end = nullptr;
      const long index = std::strtol(text + 2, &end, 10);
      if (end == text + 2 || index < 0 || index >= 32
@@ -1213,7 +1221,7 @@ index ae3ac4b..cd53353 100644
          return;
      const char *menu = CL_GetConfigString(2548 + static_cast<int>(index));
      if (I_stricmp(menu, "team_marinesopfor") && I_stricmp(menu, "class")
-@@ -124,8 +131,8 @@ void CL_SplitGuestHandleMenuCommand(const char *text)
+@@ -124,8 +134,8 @@ void CL_SplitGuestHandleMenuCommand(const char *text)
          && I_stricmp(menu, "changeclass_barebones") && I_stricmp(menu, "changeclass_custom"))
          return;
      s_guestMenu.pending = static_cast<int>(index);
@@ -1224,7 +1232,7 @@ index ae3ac4b..cd53353 100644
  }
  
  static void SplitGuestMenuKey(int key)
-@@ -136,23 +143,24 @@ static void SplitGuestMenuKey(int key)
+@@ -136,23 +146,24 @@ static void SplitGuestMenuKey(int key)
      s_guestMenu.dispatching = false;
  }
  
@@ -1255,7 +1263,7 @@ index ae3ac4b..cd53353 100644
      {
          if (state.owner) CL_SplitGuestResetMenu();
          state.previous = state.suppressed = ~0u;
-@@ -162,7 +170,7 @@ void CL_SplitGuestMenuFrame()
+@@ -162,7 +173,7 @@ void CL_SplitGuestMenuFrame()
          GPAD_UP, GPAD_DOWN, GPAD_LEFT, GPAD_RIGHT};
      unsigned int held = 0;
      for (unsigned int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i)
@@ -1264,7 +1272,7 @@ index ae3ac4b..cd53353 100644
      if (state.port != port)
      {
          state.port = port;
-@@ -186,9 +194,12 @@ void CL_SplitGuestMenuFrame()
+@@ -186,9 +197,12 @@ void CL_SplitGuestMenuFrame()
      {
          // A queued P2 class prompt waits until P1 finishes its own menu.
          if (Key_IsCatcherActive(0, -1) || Menu_GetFocused(&UI_GetInfo(0)->uiDC)) return;
@@ -1278,7 +1286,7 @@ index ae3ac4b..cd53353 100644
          state.blockedFrame = cls.realtime;
          if (state.pending >= 0)
          {
-@@ -202,7 +213,7 @@ void CL_SplitGuestMenuFrame()
+@@ -202,7 +216,7 @@ void CL_SplitGuestMenuFrame()
          }
          else UI_SetActiveMenu(0, UIMENU_INGAME);
          state.previous = state.suppressed = held;
@@ -1287,7 +1295,7 @@ index ae3ac4b..cd53353 100644
          return;
      }
      if (state.pending >= 0)
-@@ -220,6 +231,7 @@ void CL_SplitGuestMenuFrame()
+@@ -220,6 +234,7 @@ void CL_SplitGuestMenuFrame()
      constexpr int dpad[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW};
      constexpr int stick[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW};
  #endif
@@ -1295,7 +1303,7 @@ index ae3ac4b..cd53353 100644
      if (pressed & 4u) { SplitGuestMenuKey(back); return; }
      if (pressed & 3u)
      {
-@@ -242,6 +254,41 @@ void CL_SplitGuestMenuFrame()
+@@ -242,6 +257,44 @@ void CL_SplitGuestMenuFrame()
      }
      state.direction = direction;
  }
@@ -1307,6 +1315,9 @@ index ae3ac4b..cd53353 100644
 +    static const bool test = std::getenv("BO1_N4_QA") != nullptr;
 +    static int lastChoice;
 +    if (test && CL_SplitScreenSessionRequested() && CL_IsSplitGuest(1)
++#ifdef BO1_LOCAL_MODULES
++        && !bo1pad::paused(0)
++#endif
 +        && cls.realtime - lastChoice > 500 && CL_GetLocalClientConnectionState(0) == CA_ACTIVE)
 +    {
 +        const auto *menu = Menu_GetFocused(&UI_GetInfo(0)->uiDC);

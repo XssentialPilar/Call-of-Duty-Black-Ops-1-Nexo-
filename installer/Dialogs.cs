@@ -58,13 +58,13 @@ internal class PanelForm : Form {
 }
 
 internal sealed class Confirmation : PanelForm {
-    internal Confirmation(string path,bool restore,bool dx):base(706,384){
+    internal Confirmation(string path,bool restore,bool dx,bool steam=false):base(706,384){
         Caption(T(restore?"AskRestore":"AskInstall"),24,18,658,55,20,Amber,true);
         var file=Readout(28,78,650,65);file.AccessibleName=T("Exe");Display(file,path);
         var notes=Readout(28,150,650,146);
-        string text=T(restore?"Keep":"Replace");
+        string text=T(restore?"Keep":steam?"SteamKeep":"Replace");
         if(!restore&&dx)text+="\r\n\r\n"+T("DirectX");
-        if(!Disco.Candidato(path,false))text+="\r\n\r\n"+T("Unknown");
+        if(!steam&&!Disco.Candidato(path,false))text+="\r\n\r\n"+T("Unknown");
         Display(notes,text);
         var cancel=ButtonAt("Cancel",326,316,170,(s,e)=>DialogResult=DialogResult.Cancel);
         ButtonAt("Confirm",508,316,170,(s,e)=>DialogResult=DialogResult.OK,true);

@@ -2176,3 +2176,30 @@ index 9ad666e..e137fcb 100644
          if (drawnSampleCount == -1)
              sunFlare->error = 1;
          sunSpriteSamples = dx.sunSpriteSamples;
+diff --git a/src/gfx_d3d/r_state.cpp b/src/gfx_d3d/r_state.cpp
+index f01d1d5..fb9a95d 100644
+--- a/src/gfx_d3d/r_state.cpp
++++ b/src/gfx_d3d/r_state.cpp
+@@ -2238,10 +2238,19 @@ void __cdecl R_SetSampler(
+     {
+         __debugbreak();
+     }
+-    if ( context.state->refSamplerState[samplerIndex] != samplerState )
+-    {
+-        context.state->refSamplerState[samplerIndex] = samplerState;
++#ifdef BO1_LOCAL_MODULES
++    // Only controller icons use this private image name pointer. A zero
++    // reference key forces the next ordinary material to restore its filter.
++    extern const char bo1PromptImage[];
++    const bool prompt=samplerState==0x72 && image->name==bo1PromptImage;
++#else
++    constexpr bool prompt=false;
++#endif
++    if ( prompt || context.state->refSamplerState[samplerIndex] != samplerState )
++    {
++        context.state->refSamplerState[samplerIndex] = prompt?0:samplerState;
+         decodedSamplerState = R_DecodeSamplerState(samplerState);
++        if(prompt)decodedSamplerState=(decodedSamplerState&~0xfffffu) | 0x22201u; // linear min/mag/mip, 1x
+         if ( context.state->samplerState[samplerIndex] != decodedSamplerState )
+             context.state->samplerState[samplerIndex] = R_HW_SetSamplerState(
+                                                                                                         context.state->prim.device,

@@ -83,3 +83,6 @@ Layout=Select the main executable beside main, zone, localization.txt and binkw3
 ShortPath=Choose a short local path supported by your Windows regional settings.
 Empty=Empty file: {0}
 Component=Windows component {0} is missing. Install Windows updates and retry.
+SteamLaunch=Steam opens the original. Run NexoBO1.exe to play Nexo.
+SteamKeep=Nexo installs separately. Steam game files and shortcuts stay intact.
+SteamRestore=Restore the original launcher with the previous installer or verify game files in Steam first.

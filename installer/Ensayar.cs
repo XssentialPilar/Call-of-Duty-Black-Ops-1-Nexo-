@@ -24,6 +24,43 @@ internal class Ensayar {
         var vdf=Path.Combine(area,"steamapps");Directory.CreateDirectory(vdf);
         File.WriteAllText(Path.Combine(vdf,"libraryfolders.vdf"),"\"libraryfolders\"\n{\n\"1\"\n{\n\"path\" \"F:\\\\Juegos\\\\SteamLibrary\"\n}\n}");
         Assert(Disco.SteamDirs(area).Contains(@"F:\Juegos\SteamLibrary"),"VDF bibliotecas secundarias");
+        // A Steam fixture uses the test PE as a stand-in. Never run either test copy.
+        var game=Path.Combine(vdf,@"common\BlackOps");
+        Directory.CreateDirectory(game);
+        foreach(var folder in new[]{"main","zone"}){
+            foreach(var entry in Directory.GetFiles(Path.Combine(area,folder),"*",SearchOption.AllDirectories)){
+                var target=Path.Combine(game,entry.Substring(area.Length+1));
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                File.Copy(entry,target,true);
+            }
+        }
+        foreach(var name in new[]{"localization.txt","binkw32.dll"})
+            File.Copy(Path.Combine(area,name),Path.Combine(game,name),true);
+        var sp=Path.Combine(game,"BlackOps.exe");
+        var mp=Path.Combine(game,"BlackOpsMP.exe");
+        var host=Path.Combine(game,"NexoBO1.exe");
+        File.Copy(Assembly.GetExecutingAssembly().Location,sp,true);
+        File.Copy(sp,mp,true);
+        string before=Plan.Hash(sp);
+        var steam=new Plan(sp,x=>{});
+        bool need;
+        Assert(steam.Steam && Disco.Igual(steam.Launcher,host),"Steam library");
+        File.Copy(sp,host,true);
+        bool conflict=false;
+        try{steam.Check(out need);}catch(IOException){conflict=true;}
+        Assert(conflict && Plan.Hash(host)==before,"Steam launcher name conflict");
+        File.Delete(host);
+        steam.Run(false,false);
+        Assert(Plan.Hash(sp)==before && Plan.Hash(mp)==before && Disco.OurHost(host) &&
+               !Disco.Candidato(host,true) && steam.Check(out need)==0,"Steam originals and separate launcher");
+        File.Copy(host,sp,true);
+        bool migrated=false;
+        try{steam.Check(out need);}catch(InvalidDataException){migrated=true;}
+        Assert(migrated,"Steam replaced original is detected");
+        File.Copy(mp,sp,true);
+        steam.Run(true,false);
+        Assert(Plan.Hash(sp)==before && Plan.Hash(mp)==before && !File.Exists(host) &&
+               !Directory.Exists(Path.Combine(game,"NexoBO1")),"Steam rollback");
         foreach(var part in Contents.Dx.Concat(Contents.Ucrt)){
             var tmp=Path.Combine(area,"componente.bin");
             part.Extraer(tmp);File.Delete(tmp);
@@ -136,6 +173,10 @@ internal sealed partial class Ventana {
                 using(var confirm=new Confirmation(game,false,true){Opacity=0}){
                     confirm.Show();SaveFrame(confirm,Path.Combine(path,code+"-install.png"));
                     Require(confirm.ActiveControl==confirm.CancelButton,"safe default");
+                }
+                using(var confirm=new Confirmation(Path.Combine(area,@"steamapps\common\BlackOps\NexoBO1.exe"),false,true,true){Opacity=0}){
+                    confirm.Show();SaveFrame(confirm,Path.Combine(path,code+"-steam.png"));
+                    Require(confirm.ActiveControl==confirm.CancelButton,"Steam safe default");
                 }
                 using(var confirm=new Confirmation(game,true,false){Opacity=0}){
                     confirm.Show();SaveFrame(confirm,Path.Combine(path,code+"-restore.png"));

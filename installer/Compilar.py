@@ -47,7 +47,7 @@ for category,parent,files in [('Game',game,sorted(f for f in game.rglob('*') if 
 s+='} }\n'
 (out/'Contenido.cs').write_text(s,encoding='utf-8')
 csc=os.path.join(os.environ['WINDIR'],r'Microsoft.NET\Framework\v4.0.30319\csc.exe')
-for name,entry,flags in [('Nexo-BO1-1.0.2.exe','Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
+for name,entry,flags in [('Nexo-BO1-1.0.3.exe','Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
     file=(root/'Entrega' if entry=='Ventana' else out)/name
     inputs=[base/(n+'.cs') for n in ['Motor','Disco',entry,'Localization','Dialogs']]+[out/'Contenido.cs']
     if not inputs[2].exists():continue

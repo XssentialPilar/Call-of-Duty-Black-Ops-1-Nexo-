@@ -115,6 +115,56 @@ static const char *actionTitle(const char *cmd) {
     for(const auto &s:titles) if(match(cmd,s[0]))return s[1];
     return "Custom";
 }
+// Read focus from the native choice, including keyboard and D-pad focus.
+// The high-resolution front and the legend are one composition for all pads.
+static void inlineDiagram(int source){
+    const int index=frontFor(source);
+    auto *dc=&UI_GetInfo(0)->uiDC;
+    auto *menu=Menu_GetFocused(dc);
+    bool sticks=false,keys=false;
+    for(int i=0;i<menu->itemCount;++i){
+        auto *it=menu->items[i];
+        if(!it || it->type!=10 || !it->dvar || !Window_HasFocus(dc->contextIndex,&it->window))continue;
+        sticks=Named(it->dvar,"gpad_sticksConfig");
+        keys=Named(it->dvar,"gpad_buttonsConfig");
+        break;
+    }
+    frontPicture(index,0,106,sticks||keys?173:184);
+    frontCaption(0,184,frontTitle(index,source),.29f);
+    if(!sticks && !keys)return;
+    const auto model=fronts[index].family;
+    for(int side=0;side<2;++side){
+        const float x=side?110.f:-253.f;
+        if(sticks){
+            auto &a=gaGlobs[0].virtualAxes;
+            const auto horizontal=side?GPAD_PHYSAXIS_RSTICK_X:GPAD_PHYSAXIS_LSTICK_X;
+            const auto vertical=side?GPAD_PHYSAXIS_RSTICK_Y:GPAD_PHYSAXIS_LSTICK_Y;
+            const bool move=a[GPAD_VIRTAXIS_FORWARD].physicalAxis==vertical;
+            const bool strafe=a[GPAD_VIRTAXIS_SIDE].physicalAxis==horizontal;
+            const bool inverted=Dvar_GetBool("input_invertPitch");
+            const char *up=inverted?"Look down":"Look up",*down=inverted?"Look up":"Look down";
+            char icon[12];buttonLabel(model,side?11:10,icon);
+            write(x,78,icon,.39f);
+            write(x+25,76,side?"RIGHT STICK":"LEFT STICK",.29f,false,true);
+            box(x,83,142,1,.45f,.75f);
+            const char *dirs[]={"UP","DOWN","LEFT / RIGHT"};
+            const char *desc[]={move?"Forward":up,move?"Back":down,strafe?"Strafe":"Turn"};
+            for(int j=0;j<3;++j){
+                write(x,104+21.f*j,dirs[j],.24f,false,true);
+                write(x+65,104+21.f*j,desc[j],.27f);
+            }
+        }else{
+            constexpr int ids[2][8]={{8,6,10,4,12,13,14,15},{9,7,11,5,3,1,0,2}};
+            for(int j=0;j<8;++j){
+                const int key=ids[side][j];
+                const float y=57.f+j*17.f;
+                char icon[12];buttonLabel(model,key,icon);
+                write(x,y+2,icon,.34f);
+                write(x+26,y,actionTitle(Key_GetBinding(0,buttons[key],0)),.27f);
+            }
+        }
+    }
+}
 static void drawGuide(){
     if(!guideMenu()){guideOpen=false;return;}
     int port=host();
@@ -131,9 +181,7 @@ static void drawGuide(){
             box(6,-187,112,23,.48f);
             write(16,-171,hint,.29f);
         } else {
-            const int index=frontFor(source);
-            frontPicture(index,0,107,184);
-            frontCaption(0,184,frontTitle(index,source),.30f);
+            inlineDiagram(source);
         }
         return;
     }

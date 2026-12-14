@@ -83,3 +83,6 @@ Layout=Kies het uitvoerbare hoofdbestand naast main, zone, localization.txt en b
 ShortPath=Kies een kort lokaal pad dat door je landinstellingen in Windows wordt ondersteund.
 Empty=Leeg bestand: {0}
 Component=Het Windows-onderdeel {0} ontbreekt. Installeer Windows-updates en probeer het opnieuw.
+SteamLaunch=Steam start het origineel. Open NexoBO1.exe voor Nexo.
+SteamKeep=Nexo wordt apart geïnstalleerd. Steam-bestanden en snelkoppelingen blijven intact.
+SteamRestore=Herstel het origineel met het vorige installatieprogramma of verifieer de spelbestanden in Steam.

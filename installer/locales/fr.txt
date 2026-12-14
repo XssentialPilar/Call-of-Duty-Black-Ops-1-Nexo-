@@ -83,3 +83,6 @@ Layout=Sélectionnez l’exécutable principal dans le dossier contenant main, z
 ShortPath=Choisissez un chemin local court compatible avec les paramètres régionaux de Windows.
 Empty=Fichier vide : {0}
 Component=Le composant Windows {0} est manquant. Installez les mises à jour de Windows et réessayez.
+SteamLaunch=Steam lance le jeu original. Pour Nexo, ouvrez NexoBO1.exe.
+SteamKeep=Nexo est installé séparément. Les fichiers et raccourcis Steam restent intacts.
+SteamRestore=Restaurez le jeu avec l’ancien programme d’installation ou vérifiez les fichiers dans Steam.

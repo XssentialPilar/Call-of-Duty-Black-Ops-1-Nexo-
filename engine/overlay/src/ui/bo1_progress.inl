@@ -141,6 +141,9 @@ void progressFrame() {
     const bool visible=IN_IsForegroundWindow() && !N4_BackgroundTest();
     const bool rumble=visible && gpad_rumble && gpad_rumble->current.enabled && !Dvar_GetInt("cl_paused");
     const DWORD now=GetTickCount();
+    // Light feedback must work even with vibration switched off.
+    struct LightSample { bool valid; int port,client,time,event,health; };
+    static LightSample samples[4]{};
     bool used[4]{};
     const bool sample=split && records::active && (!records::nextSample || LONG(now-records::nextSample)>=0);
     if(sample) records::nextSample=now+200;
@@ -149,6 +152,7 @@ void progressFrame() {
         const bool feedback=rumble && p>=0 && !paused(k) && GPad_IsActive(p);
         if(unsigned(p)<4 && (!k || (split && k<N4_Count()))){
             used[p]=true;
+            auto &previous=samples[k];
             int hp=-1;
             bool hit=false;
             if(clients && clientConnections && (!k || CL_IsSplitGuest(k)) &&
@@ -157,11 +161,16 @@ void progressFrame() {
                 if(s.clientNum==clientConnections[k].clientNum){
                     hp=s.stats[2]>0 ? int(100.f*s.stats[0]/s.stats[2]) : s.stats[0];
                     if(hp<0)hp=0;
-                    hit=last[k].valid && s.damageCount>0 && s.damageEvent!=last[k].damage;
+                    const int stamp=clients[k].snap.serverTime;
+                    hit=visible && previous.valid && previous.port==p && previous.client==s.clientNum &&
+                        stamp>previous.time && stamp-previous.time<1000 && previous.health>0 &&
+                        ((s.damageCount>0 && s.damageEvent!=previous.event) || hp<previous.health);
+                    previous={visible,p,s.clientNum,stamp,s.damageEvent,hp};
                 }
             }
+            if(hp<0)previous={};
             light(p,k,hp,hit,paused(k)||Dvar_GetInt("cl_paused"),visible,now);
-        }
+        }else samples[k]={};
         if(!feedback && !sample && !last[k].valid) continue;
         if((k && (!split || k>=N4_Count() || !CL_IsSplitGuest(k))) || !clients || !clientConnections ||
            CL_GetLocalClientConnectionState(k)!=CA_ACTIVE || !clients[k].snap.valid) {

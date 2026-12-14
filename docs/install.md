@@ -13,18 +13,18 @@
 
 ## Verify the download
 
-Download [Nexo-BO1-1.0.2.exe](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.2/Nexo-BO1-1.0.2.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.2/SHA256SUMS.txt) from the same release. GitHub's automatically generated source archives are for developers.
+Download [Nexo-BO1-1.0.3.exe](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.3/Nexo-BO1-1.0.3.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.3/SHA256SUMS.txt) from the same release. GitHub's automatically generated source archives are for developers.
 
 Open PowerShell in the download folder and run
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.0.2.exe').Hash
+(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.0.3.exe').Hash
 ```
 
 Expected SHA-256, ignoring letter case
 
 ```text
-818727e332efebb3c922179c7279c8afe830e31a403041107285a304bfead6cd
+82c0d04dbd93fca3f2c19e7d210f60906253ec2bde8863b4d88cd7bc6547f312
 ```
 
 If it differs, stop and download the official release asset again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
@@ -35,7 +35,16 @@ Open the installer from outside the game directory. It reads your Windows displa
 
 [![Nexo BO1 with the language menu and installation actions](media/installer.webp)](languages.md)
 
-[See all 14 languages and localized button names](languages.md). This setting only affects the installer. If you already have the public 1.0.1 game files, you can use this installer for verification or recovery without reinstalling.
+[See all 14 languages and localized button names](languages.md). This setting only affects the installer. Version 1.0.3 updates the launcher and both game modules. Use the installer to upgrade them together.
+
+## Steam libraries in 1.0.3
+
+Select the original `BlackOps.exe` in the game's `steamapps\common` directory. Steam keeps launching its original executables. Open `NexoBO1.exe` in that directory to use the patch. If an earlier patch already replaced the original, restore it with the prior installer or verify the game in Steam first. The installer stops if the separate launcher's name belongs to another file. Local play never grants Steam ownership.
+
+| You want to play | Start here |
+| --- | --- |
+| Original Black Ops | Use your usual Steam entry. |
+| Nexo local modes | Open `NexoBO1.exe` beside `BlackOps.exe`. You can create a shortcut to this file. |
 
 ## Select the game
 
@@ -43,7 +52,7 @@ Open the installer from outside the game directory. It reads your Windows displa
 2. Select **Choose executable…** to browse for the main game file, usually `BlackOps.exe`. Double-click a drive or folder, or paste the complete path and select **Open**. **Up one level** returns to the parent folder. **Search drives** starts a broader search. Use **Stop search** to end it early. Never select the MP executable, a server, the installer or an uninstaller.
 3. Read the proposed changes. Select **Install Nexo** and verify the full destination in the confirmation dialog. Select **Confirm** only if it points to the right copy. **Cancel** is selected by default.
 4. If `d3dx9_43.dll` is missing, the installer can run the included Microsoft DirectX setup. Windows may ask for permission. Let the operation finish.
-5. **Verified** indicates that the expected files match. Open the game from its existing shortcut. [Set up players](play.md) before starting a split-screen match.
+5. **Verified** indicates that the expected files match. In a Steam library, open `NexoBO1.exe` from the game directory. Elsewhere, use your existing game shortcut. [Set up players](play.md) before starting a split-screen match.
 
 The example shows one installation. File counts and available actions depend on the selected copy.
 
@@ -51,7 +60,7 @@ The example shows one installation. File counts and available actions depend on 
 
 | Location | Contents |
 | --- | --- |
-| Selected executable | Nexo launcher with the same filename. The installer writes it last. |
+| Selected executable | Nexo keeps the same launch filename outside Steam. A Steam library uses a separate launcher from 1.0.3 onward. |
 | `<game>\NexoBO1` | Story and Multiplayer modules, input assets, notices and private dependencies. |
 | `%LOCALAPPDATA%\BO1 Local` | User settings, local statistics, cache and diagnostics. Keep this folder when cleaning up. |
 | `%LOCALAPPDATA%\Nexo BO1\Respaldos` | Recovery records and files for each executable path. Keep them until restoration is complete. |
@@ -60,7 +69,7 @@ The installer checks files before writing. Legacy DirectX installation, if requi
 
 ## Repair or restore
 
-Close the game. Reopen the installer under the **same Windows account**, then select the **same path**.
+Close the game. Reopen the installer under the **same Windows account**, then select the **same path**. In a Steam library, select the original `BlackOps.exe` again.
 
 - **Repair** rechecks the files and replaces missing or mismatched components. Back up any intentional modifications first.
 - **Restore** restores the previous backed-up state for the selected executable. Check the path, confirm and wait for completion. An update or repair may have its own backup. If necessary, restore earlier states in order.

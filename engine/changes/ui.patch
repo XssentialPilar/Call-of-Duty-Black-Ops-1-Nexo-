@@ -205,7 +205,7 @@ index ca2a191..ded2818 100644
              bypassKeyClear = 1;
          if ( UI_KeyEvent_CancelButtonPressed(&uiInfo->uiDC, menu, key, down) )
 diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
-index cc112b8..a79b650 100644
+index cc112b8..d55041b 100644
 --- a/src/ui/ui_shared.cpp
 +++ b/src/ui/ui_shared.cpp
 @@ -1,7 +1,13 @@
@@ -332,7 +332,22 @@ index cc112b8..a79b650 100644
      if (key == K_BUTTON_A && (item->type == 9 || item->type == 10 || item->type == 11))
          key = K_ENTER;
  #endif
-@@ -8738,8 +8806,11 @@ char __cdecl UI_GetSticksTranslatedString(int localClientNum, const char *comman
+@@ -7363,8 +7431,13 @@ static bool Item_Multi_CycleValue(itemDef_s *item, const multiDef_s *multi, int
+         return false;
+     while (!multi->dvarList[next] || !*multi->dvarList[next])
+         next = Item_List_NextEntryForKey(key, next, multi->count);
+-    if (multi->strDef)
++    if (multi->strDef) {
+         Dvar_SetFromStringByName(item->dvar, (char *)multi->dvarStr[next]);
++#ifdef BO1_LOCAL_MODULES
++        if(!I_stricmp(item->dvar,"gpad_sticksConfig"))bo1pad::applyLayout(true);
++        if(!I_stricmp(item->dvar,"gpad_buttonsConfig"))bo1pad::applyLayout(false);
++#endif
++    }
+     else
+         Dvar_SetFromStringByName(item->dvar, va("%g", multi->dvarValue[next]));
+     return true;
+@@ -8738,8 +8811,11 @@ char __cdecl UI_GetSticksTranslatedString(int localClientNum, const char *comman
      }
  }
  
@@ -345,7 +360,7 @@ index cc112b8..a79b650 100644
  #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
      // The second pad is a physical device, not a second saved profile/binding set.
      if (CL_IsSplitGuest(localClientNum))
-@@ -8774,6 +8845,14 @@ int __cdecl UI_GetKeyBindingLocalizedString(int localClientNum, const char *comm
+@@ -8774,6 +8850,14 @@ int __cdecl UI_GetKeyBindingLocalizedString(int localClientNum, const char *comm
          if ( !bindCount && !bindNum )
              bindCount = CL_GetKeyBinding(localClientNum, consoleCmd, bindings, 1);
      }
@@ -360,7 +375,7 @@ index cc112b8..a79b650 100644
      // The Switch's button names ("[L]", "[ZR]": Key_KeynumToString) are not
      // localization keys, and looking one up waits for the zones being loaded.
      auto translate = [](char *binding) -> const char * {
-@@ -8827,6 +8906,11 @@ int __cdecl UI_GetKeyBindingLocalizedString(int localClientNum, const char *comm
+@@ -8827,6 +8911,11 @@ int __cdecl UI_GetKeyBindingLocalizedString(int localClientNum, const char *comm
      return bindCount;
  }
  
@@ -372,7 +387,7 @@ index cc112b8..a79b650 100644
  void __cdecl GetPlatformCommand(int localClientNum, const char *command, const char **consoleCommand)
  {
  #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
-@@ -10500,6 +10584,9 @@ void __cdecl Window_Paint(
+@@ -10500,6 +10589,9 @@ void __cdecl Window_Paint(
      }
  }
  
@@ -382,10 +397,23 @@ index cc112b8..a79b650 100644
  void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
  {
  #ifdef KISAK_NX
-@@ -10587,6 +10674,13 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
+@@ -10587,6 +10679,26 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
                      if ( item->rectExpData->rectHExp.filename )
                          item->window.rect.h = GetExpressionFloat(localClientNum, item, &item->rectExpData->rectHExp);
                  }
++#ifdef BO1_LOCAL_MODULES
++                // Only hide stock diagram art. Keep the native choices, focus,
++                // handlers and the rest of the Controls menu intact.
++                if(item->window.rect.vertAlign==1 && parent && parent->window.name &&
++                   !I_stricmp(parent->window.name,"options_gamepad")) {
++                    const auto &w=item->window;
++                    if((w.group && (!I_stricmp(w.group,"button_lines") ||
++                        !I_strnicmp(w.group,"controls_buttons_",17) ||
++                        !I_strnicmp(w.group,"controls_thumbstick_",20))) ||
++                       (w.background && w.background->info.name &&
++                        !I_stricmp(w.background->info.name,"xenon_controller_top")))return;
++                }
++#endif
 +#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
 +                struct RestoreRect {
 +                    rectDef_s &rect,original;
@@ -396,7 +424,7 @@ index cc112b8..a79b650 100644
                  if ( item->window.style == 5 )
                  {
                      String = Dvar_GetString(item->dvar);
-@@ -10718,6 +10812,9 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
+@@ -10718,6 +10830,9 @@ void __cdecl Item_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
      }
  }
  
@@ -406,7 +434,7 @@ index cc112b8..a79b650 100644
  float MY_SUBTITLE_GLOWCOLOR[4] = { 0.0, 0.30000001, 0.0, 1.0 };
  
  #ifdef KISAK_NX
-@@ -10864,17 +10961,14 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
+@@ -10864,17 +10979,14 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
      char textWithBinding[1028]; // [esp+474h] [ebp-408h] BYREF
  
      textDefPtr = Item_GetTextDef(item);
@@ -430,7 +458,7 @@ index cc112b8..a79b650 100644
      if ( textDefPtr && textDefPtr->text )
      {
          textPtr = (char *)textDefPtr->text;
-@@ -10920,6 +11014,13 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
+@@ -10920,6 +11032,13 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
      }
  #else
          textPtr = UI_SafeTranslateString(textPtr + 1);
@@ -444,7 +472,7 @@ index cc112b8..a79b650 100644
  #endif
      if ( *textPtr )
      {
-@@ -11742,7 +11843,7 @@ void __cdecl Item_Bind_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
+@@ -11742,7 +11861,7 @@ void __cdecl Item_Bind_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
      }
      else
      {
@@ -453,7 +481,7 @@ index cc112b8..a79b650 100644
          textDefPtr->text = nameBind;
      }
      Item_Text_Paint(localClientNum, dc, item);
-@@ -12957,6 +13058,12 @@ void __cdecl Menu_PaintAll(int localClientNum, UiContext *dc)
+@@ -12957,6 +13076,12 @@ void __cdecl Menu_PaintAll(int localClientNum, UiContext *dc)
              v14 = localClientNum;
              if (Menu_DoesMenuOrParentsHaveControlFlag(dc, dc->menuStack[menuIndexc].menu, 3))
                  v14 = dc->menuStack[menuIndexc].localClientNum;
@@ -466,8 +494,34 @@ index cc112b8..a79b650 100644
              drewa = Menu_Paint(
                  v14,
                  dc,
+@@ -13102,8 +13227,24 @@ int __cdecl Display_MouseMove(int localClientNum, UiContext *dc)
+         mouseLocationX = (int)dc->cursor.x;
+         mouseLocationY = y;
+     }
+-    if ( x == mouseLocationX && y == mouseLocationY )
++    if ( x == mouseLocationX && y == mouseLocationY ){
++#ifdef BO1_LOCAL_MODULES
++        // The first mouse event after controller input can equal the cached
++        // coordinates. A newly opened Gamepad page still needs a hover test.
++        menu=Menu_GetFocused(dc);
++        if(!BO1_Local() || !menu || !menu->window.name || I_stricmp(menu->window.name,"options_gamepad") ||
++           !dc->isCursorVisible || bo1pad::host()>=0)return 0;
++        for(int i=0;i<menu->itemCount;++i){
++            auto *item=menu->items[i];
++            if(!item || item->type!=10 || !item->dvar ||
++               (I_stricmp(item->dvar,"gpad_sticksConfig") && I_stricmp(item->dvar,"gpad_buttonsConfig")))continue;
++            if(!Window_HasFocus(dc->contextIndex,&item->window) &&
++               Rect_ContainsPoint(dc->contextIndex,Window_GetRect(&item->window),dc->cursor.x,dc->cursor.y))
++                return Menu_HandleMouseMove(localClientNum,dc,menu);
++        }
++#endif
+         return 0;
++    }
+     menu = Menu_GetFocused(dc);
+     if (menu && (menu->window.staticFlags & 0x1000000) != 0)
+     {
 diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
-index 9915105..a1d7443 100644
+index 9915105..4267708 100644
 --- a/src/ui/ui_splitscreen.cpp
 +++ b/src/ui/ui_splitscreen.cpp
 @@ -8,9 +8,36 @@
@@ -727,7 +781,7 @@ index 9915105..a1d7443 100644
          CL_SplitGuestLog("Split-Screen native Start Match selected");
          StartSelectedMap(&UI_GetInfo(0)->uiDC, Dvar_GetString("ui_mapname"));
          return true;
-@@ -513,3 +672,887 @@ bool UI_SplitScreenStartMpMatch()
+@@ -513,3 +672,966 @@ bool UI_SplitScreenStartMpMatch()
  #endif
      return false;
  }
@@ -784,7 +838,7 @@ index 9915105..a1d7443 100644
 +void BO1_BridgeUI()
 +{
 +#ifdef BO1_LOCAL_MODULES
-+    if(cls.uiStarted) bo1pad::progressFrame();
++    if(cls.uiStarted){bo1pad::syncPause();bo1pad::progressFrame();}
 +#endif
 +    static int stable=0;
 +    constexpr int stableFrames=2;
@@ -1088,9 +1142,13 @@ index 9915105..a1d7443 100644
 +                BO1_Trace(note);
 +                if (snapshot.ps.pm_type==0 && !entered) entered=now;
 +                if(entered && bo1pad::preview() && std::getenv("BO1_QA_VOTES")) {
-+                    static int phase=0, before=0;
++                    static int phase=0, before=0, clientTime=0;
 +                    auto check=[&](const char *state) {
 +                        char s[128];snprintf(s,sizeof s,"votes %s time=%d delta=%d stop=%d",state,snapshot.serverTime,snapshot.serverTime-before,int(bo1pad::unanimous()));BO1_Trace(s);
++                        if(phase==2)clientTime=clients[0].serverTime;
++                        if((phase==1 || phase==2) != bo1pad::unanimous() ||
++                           (phase==3 && (snapshot.serverTime!=before || clients[0].serverTime!=clientTime)) ||
++                           (phase==4 && snapshot.serverTime<=before))N4_TestFailure("pause clocks");
 +                        before=snapshot.serverTime;
 +                        ++phase;
 +                    };
@@ -1098,19 +1156,30 @@ index 9915105..a1d7443 100644
 +                        const int p=N4_Port(k);
 +                        if(!std::getenv("BO1_QA_VIRTUAL")) {bo1pad::vote(k);return;}
 +                        const bool before=bo1pad::paused(k);
-+                        if(p<0) {bo1pad::pauseKey(K_ESCAPE,1);bo1pad::pauseKey(K_ESCAPE,0);}
++                        if(p<0) {
++                            CL_KeyEvent(0,K_ESCAPE,1,Sys_Milliseconds());
++                            CL_KeyEvent(0,K_ESCAPE,0,Sys_Milliseconds());
++                            bo1pad::syncPause();
++                        }
 +                        else {
 +                            bo1pad::testDevices(p,false,true);bo1pad::poll();
 +                            bo1pad::testDevices(p,true,true);bo1pad::poll();bo1pad::poll();
 +                            bo1pad::testDevices(p,false,true);bo1pad::poll();
 +                        }
-+                        if(bo1pad::paused(k)==before) BO1_Trace("FAIL pause edge");
++                        if(bo1pad::paused(k)==before) N4_TestFailure("pause input not applied");
 +                    };
 +                    if(!phase && now-entered>5500 && bo1pad::playing()) {voteQA(0);check("first");}
 +                    else if(phase==1 && now-entered>7700) {for(int k=1;k<N4_Count();++k)voteQA(k);check("all");}
 +                    else if(phase==2 && now-entered>9100) {check("settled");BO1_CaptureMenu("pausa");}
-+                    else if(phase==3 && now-entered>11500) {voteQA(1);check("resume");}
-+                    else if(phase==4 && now-entered>13800) {bo1pad::clearVotes();check("running");}
++                    else if(phase==3 && now-entered>11500) {voteQA(N4_Port(0)<0?0:1);check("resume");}
++                    else if(phase==4 && now-entered>13800) {
++                        for(int k=0;k<N4_Count();++k)if(bo1pad::paused(k))voteQA(k);
++                        check("running");
++                    }else if(phase==5){
++                        for(int k=0;k<N4_Count();++k)if(bo1pad::paused(k))N4_TestFailure("stuck pause menu");
++                        if(bo1pad::hostMenu())N4_TestFailure("host menu still active");
++                        BO1_Trace("pause menus closed OK");++phase;
++                    }
 +                }
 +                // Observe normal simulation beyond the MP pre-match countdown.
 +                if (snapshot.ps.pm_type!=0) { entered=0; prev.QuadPart=0; count=0; }
@@ -1164,6 +1233,14 @@ index 9915105..a1d7443 100644
 +        return;
 +    }
 +#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if(std::getenv("NEXO_QA_AAR") && step==0 && Named(name,"main_text")){
++        if(!Menus_OpenByName(0,dc,"menu_aar_summary"))N4_TestFailure("missing report");
++        step=107;when=now;return;
++    }
++    if(step==107){
++        if(now-when<2600)return;
++        BO1_Trace(name);BO1_CaptureMenu("report");when=now;step=104;return;
++    }
 +    if(step==101 && std::getenv("BO1_QA_XP") && now-when>1200) {
 +        extern bool BO1_TestVehicleSlots();
 +        BO1_Trace(BO1_TestVehicleSlots() ? "vehicle 256 OK" : "vehicle test FAILED");
@@ -1173,7 +1250,12 @@ index 9915105..a1d7443 100644
 +    if(step==105) {
 +        if(now-when<2100) return;
 +        BO1_CaptureMenu("pausexp");
-+        when=now;step=104;return;
++        when=now;step=std::getenv("NEXO_QA_TRAINING_REPORT")?106:104;return;
++    }
++    if(step==106 && std::getenv("NEXO_QA_TRAINING_REPORT")){
++        if(now-when<800)return;
++        if(!Menus_OpenByName(0,dc,"menu_aar_summary"))N4_TestFailure("missing training report");
++        when=now;step=107;return;
 +    }
 +#endif
 +    if (step==101) {
@@ -1364,6 +1446,57 @@ index 9915105..a1d7443 100644
 +                BO1_Trace(Dvar_GetBool(var)==before?"FAIL subtitle toggle":"subtitle toggle OK");
 +                break;
 +            }
++        } else if(step>=40 && step<=51 && std::getenv("NEXO_QA_LAYOUT")){
++            if(step==40 && std::getenv("NEXO_QA_LAYOUT_PAD")){
++                int port=std::atoi(std::getenv("NEXO_QA_LAYOUT_PAD"));
++                if(!bo1pad::testDevices(port,true))N4_TestFailure("layout controller");
++                bo1pad::poll();
++                bo1pad::testDevices(port,false);
++                bo1pad::keyboard(true);
++                if(bo1pad::previewPort(-1)!=port)N4_TestFailure("layout device lost on hover");
++            }
++            const bool stick=step<45;
++            for(int j=0;j<menu->itemCount;++j){
++                auto *it=menu->items[j];
++                if(it->type!=10 || !Named(it->dvar,stick?"gpad_sticksConfig":"gpad_buttonsConfig"))continue;
++                auto r=it->window.rect;
++                ScrPlace_ApplyRect(&scrPlaceView[0],&r.x,&r.y,&r.w,&r.h,r.horzAlign,r.vertAlign);
++                UI_MouseEvent(0,int(r.x+r.w*.42f),int(r.y+r.h*.5f));
++                char tag[64];
++                if(step!=40 && step!=45){
++                    // Capture the hovered row on its own frame, before clicking.
++                    static bool captured=false;
++                    static int attempts=0;
++                    if(!Window_HasFocus(0,&it->window)){
++                        char info[160];
++                        snprintf(info,sizeof info,"layout hover step=%d pos=%d,%d row=%d focus=%d host=%d",step,
++                            int(dc->cursor.x),int(dc->cursor.y),j,Menu_GetCursorItem(0,menu),bo1pad::host());
++                        BO1_Trace(info);
++                        if(++attempts>3)N4_TestFailure("layout focus");
++                        return;
++                    }
++                    attempts=0;
++                    if(captured){
++                        captured=false;
++                        if(step!=51)mouse(K_MOUSE1);
++                        break;
++                    }
++                    captured=true;
++                    snprintf(tag,sizeof tag,"layout-%02d",step);
++                    BO1_CaptureMenu(tag);
++                    char buf[640];
++                    snprintf(buf,sizeof buf,"layout %d %s cursor=%d axes=%d,%d,%d,%d",step,Dvar_GetString(it->dvar),
++                        Menu_GetCursorItem(0,menu),int(gaGlobs[0].virtualAxes[0].physicalAxis),int(gaGlobs[0].virtualAxes[1].physicalAxis),
++                        int(gaGlobs[0].virtualAxes[2].physicalAxis),int(gaGlobs[0].virtualAxes[3].physicalAxis));
++                    for(int key:bo1pad::buttons){
++                        auto *cmd=Key_GetBinding(0,key,0);strncat_s(buf,"|",_TRUNCATE);if(cmd)strncat_s(buf,cmd,_TRUNCATE);
++                    }
++                    BO1_Trace(buf);
++                    return;
++                }
++                break;
++            }
++            if(step==51)Cbuf_AddText(0,"quit\n");
 +        } else if(step==40){
 +            BO1_CaptureMenu("gamepad");
 +            BO1_Trace(name);

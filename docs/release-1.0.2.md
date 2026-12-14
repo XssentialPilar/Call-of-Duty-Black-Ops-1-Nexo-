@@ -4,9 +4,9 @@
 
 **14 December 2026** · Windows installer update
 
-[Download for Windows](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.2/Nexo-BO1-1.0.2.exe) · [Verify the download](install.md#verify-the-download) · [All languages](languages.md)
+[Download for Windows](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.2/Nexo-BO1-1.0.2.exe) · [Verify the download](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/v1.0.2/docs/install.md#verify-the-download) · [All languages](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/v1.0.2/docs/languages.md)
 
-[![Installer showing language selection and game detection](media/installer.webp)](languages.md)
+[![Installer showing language selection and game detection](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/raw/v1.0.2/docs/media/installer.webp)](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/v1.0.2/docs/languages.md)
 
 ## What changed
 
@@ -32,7 +32,7 @@ The installer version is 1.0.2. The launcher still reports 1.0.1. The 24 game fi
 | Installation | A disposable fixture passed install, repeat verification, rollback after an interrupted write, restore, save preservation, locked-file handling and damaged video-library rejection. |
 | Distribution | Compared SHA-256 for every file in the game payload with the public 1.0.1 package. |
 
-Checks ran on one Windows PC. Independent native-speaker review of all translations and testing on every Windows version and display scale are still outstanding. [Report a correction](languages.md#screenshots) with the selected language and exact wording.
+Checks ran on one Windows PC. Independent native-speaker review of all translations and testing on every Windows version and display scale are still outstanding. [Report a correction](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/v1.0.2/docs/languages.md#screenshots) with the selected language and exact wording.
 
 ## Download integrity
 
@@ -42,4 +42,4 @@ The installer is unsigned. Keep Windows security checks enabled. Compare the fil
 818727e332efebb3c922179c7279c8afe830e31a403041107285a304bfead6cd  Nexo-BO1-1.0.2.exe
 ```
 
-[Installation and recovery](install.md) · [Source and validation](build.md#installer-localization) · [Credits](credits.md)
+[Installation and recovery](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/v1.0.2/docs/install.md) · [Source and validation](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/v1.0.2/docs/build.md#installer-localization) · [Credits](credits.md)

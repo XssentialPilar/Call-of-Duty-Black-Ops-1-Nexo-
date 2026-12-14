@@ -83,3 +83,6 @@ Layout=main, zone, localization.txt, binkw32.dll과 같은 위치에 있는 기�
 ShortPath=Windows 지역 설정에서 지원하는 짧은 로컬 경로를 선택하세요.
 Empty=빈 파일: {0}
 Component=Windows 구성 요소 {0}이 없습니다. Windows 업데이트를 설치하고 다시 시도하세요.
+SteamLaunch=Steam에서는 원본이 실행됩니다. Nexo를 사용하려면 NexoBO1.exe를 실행하세요.
+SteamKeep=Nexo는 별도로 설치됩니다. Steam 파일과 바로 가기는 그대로 유지됩니다.
+SteamRestore=이전 설치 프로그램으로 원본을 복원하거나 Steam에서 게임 파일의 무결성을 확인하세요.

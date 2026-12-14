@@ -16,6 +16,38 @@ foreach($size in $sizes){
     Write-NexoFace '#151b23' (5,23,22,5,122,5,122,104,104,122,5,122)
     Write-NexoFace '#ffb039' (22,98,22,30,41,30,81,78,81,30,101,30,101,98,82,98,42,51,42,98)
     Write-NexoFace '#ffe1b2' (42,30,52,30,75,57,75,69)
+    # Keep the original silhouette and monogram, including all tiny sizes.
+    if($size -ge 48){
+        $g.ResetTransform()
+        $font=[Drawing.FontFamily]::new("Arial")
+        $ink=[Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#ffe1b2'))
+        $accent=[Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#ffb039'))
+        $letters="BLACKOPS1"
+        $row=[Drawing.Drawing2D.GraphicsPath]::new()
+        $cursor=0.0
+        for($i=0;$i -lt $letters.Length;$i++){
+            $letter=[Drawing.Drawing2D.GraphicsPath]::new()
+            $letter.AddString([string]$letters[$i],$font,[int][Drawing.FontStyle]::Bold,96,[Drawing.PointF]::Empty,[Drawing.StringFormat]::GenericTypographic)
+            $bounds=$letter.GetBounds()
+            if($i -eq 5 -or $i -eq 8){$cursor+=27}
+            $t=[Drawing.Drawing2D.Matrix]::new()
+            $t.Translate(($cursor-$bounds.X),0)
+            $letter.Transform($t)
+            if($i -ne 8){$row.AddPath($letter,$false)}
+            $cursor+=($bounds.Width+11)
+            $t.Dispose()
+            if($i -ne 8){$letter.Dispose()}
+        }
+        $ratio=$size/128.0
+        $top=[Math]::Round(104*$ratio)
+        $height=[Math]::Round(116*$ratio)-$top
+        $scaleX=79*$ratio/($cursor-11)
+        $scaleY=$height/$row.GetBounds().Height
+        $tr=[Drawing.Drawing2D.Matrix]::new([single]$scaleX,0,0,[single]$scaleY,[single](22*$ratio),[single]($top-$row.GetBounds().Y*$scaleY))
+        $row.Transform($tr);$letter.Transform($tr)
+        $g.FillPath($ink,$row);$g.FillPath($accent,$letter)
+        $tr.Dispose();$letter.Dispose();$row.Dispose();$ink.Dispose();$accent.Dispose();$font.Dispose()
+    }
     $m=[IO.MemoryStream]::new()
     $bmp.Save($m,[Drawing.Imaging.ImageFormat]::Png)
     $icons.Add($m.ToArray())

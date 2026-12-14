@@ -24,7 +24,8 @@ internal class Pieza {
     }
 }
 internal class Plan {
-    internal readonly string Exe,Root,Vault;
+    internal readonly string Exe,Root,Vault,Launcher;
+    internal readonly bool Steam;
     internal readonly Pieza[] Files=Contents.Game;
     // Only undo our two superseded 1.0.0 JPEGs. A user replacement is
     // outside of this transaction and is never recorded as ours.
@@ -50,7 +51,9 @@ internal class Plan {
             Files=Contents.Ucrt.Concat(Contents.Game).ToArray();
         Files=Retired.Concat(Files).ToArray();
         Log=log;Exe=Path.GetFullPath(exe);Root=Path.GetDirectoryName(Exe);
-        using(var h=SHA256.Create())Key=Hex(h.ComputeHash(Encoding.UTF8.GetBytes(Exe.ToUpperInvariant()))).Substring(0,24);
+        Steam=Disco.SteamLibrary(Root);
+        Launcher=Steam?Path.Combine(Root,"NexoBO1.exe"):Exe;
+        using(var h=SHA256.Create())Key=Hex(h.ComputeHash(Encoding.UTF8.GetBytes(Launcher.ToUpperInvariant()))).Substring(0,24);
 #if TEST_NEXO
         Vault=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Ensayos",Key);
 #else
@@ -63,11 +66,15 @@ internal class Plan {
                 throw Msg.IO("Linked",p);
         }
     }
-    string Target(int i){return Files[i].Name=="BlackOps.exe"?Exe:Path.Combine(Root,Files[i].Name);}
+    string Target(int i){return Files[i].Name=="BlackOps.exe"?Launcher:Path.Combine(Root,Files[i].Name);}
     void Closed(){
         foreach(var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Exe)))using(p){
             try{if(!Disco.Igual(p.MainModule.FileName,Exe))continue;}catch{}
             throw Msg.IO("Quit");
+        }
+        if(Steam){
+            foreach(var path in new[]{Launcher,Path.Combine(Root,"BlackOpsMP.exe")})
+                if(File.Exists(path))using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None)){}
         }
         foreach(var name in new[]{"BO1-Story.dll","BO1-Multiplayer.dll",Path.GetFileName(Exe)}){
             string path=Disco.Igual(name,Path.GetFileName(Exe))?Exe:Path.Combine(Root,"NexoBO1",name);
@@ -77,6 +84,12 @@ internal class Plan {
     internal int Check(out bool dx){
         Normal(Exe);Normal(Vault);
         dx=Disco.Revisar(Exe);
+        if(Steam){
+            Normal(Launcher);
+            if(Disco.OurHost(Exe))throw Msg.Invalid("SteamRestore");
+            if(!Disco.Igual(Path.GetFileName(Exe),"BlackOps.exe"))throw Msg.Invalid("Layout");
+            if(File.Exists(Launcher)&&!Disco.OurHost(Launcher))throw Msg.IO("Conflict",Launcher);
+        }
         int pending=0;
         for(int i=0;i<Files.Length;i++){
             string path=Target(i);Normal(path);
@@ -229,7 +242,7 @@ internal class Plan {
                     try{Undo(save);}catch(Exception err){throw Msg.IO("Rollback",Msg.Reason(original),save,Msg.Reason(err));}
                     throw;
                 }
-                return new Msg("Done",Path.GetFileName(Exe));
+                return Steam?new Msg("SteamLaunch"):new Msg("Done",Path.GetFileName(Exe));
             }finally{if(acquired)mutex.ReleaseMutex();}
         }
     }

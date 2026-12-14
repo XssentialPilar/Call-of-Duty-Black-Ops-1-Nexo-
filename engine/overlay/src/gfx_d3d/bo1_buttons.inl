@@ -1,6 +1,8 @@
 // Adapted from MW3 Native Split Screen, split_pad_icons.hpp.
 // T5 uses its own material layout. Do not alter the live white material.
 #include <ui/bo1_buttons.h>
+#include "bo1_prompt_aa.h"
+extern const char bo1PromptImage[]="bo1_prompt";
 namespace bo1pad {
 struct Icon {
     Material material{};
@@ -35,7 +37,8 @@ static Material *getIcon(unsigned index) {
         if (fopen_s(&file,name,"rb") || !file) return nullptr;
         const int bytes=index<fullTiles ? stride : smallStride;
         const int side0=index<fullTiles ? 128 : 64;
-        const int levels=index<fullTiles ? 4 : 3;
+        const int supplied=index<fullTiles ? 4 : 3;
+        const int levels=supplied+2;
         const long offset=index<fullTiles ? index*stride : fullTiles*stride+(index-fullTiles)*smallStride;
         unsigned char data[stride];
         bool ok=!fseek(file,0,SEEK_END) && ftell(file)==atlasBytes &&
@@ -50,8 +53,11 @@ static Material *getIcon(unsigned index) {
             D3DLOCKED_RECT lock{};
             if(FAILED(texture->LockRect(mip,&lock,nullptr,0))) {texture->Release();return nullptr;}
             int side=side0>>mip;
-            for(int y=0;y<side;++y,p+=4*side)
-                memcpy(static_cast<unsigned char*>(lock.pBits)+y*lock.Pitch,p,4*side);
+            if(mip>=supplied)reduceCoverage(p,2*side);
+            for(int y=0;y<side;++y)
+                memcpy(static_cast<unsigned char*>(lock.pBits)+y*lock.Pitch,p+y*side*4,4*side);
+            smoothCoverage(static_cast<unsigned char*>(lock.pBits),lock.Pitch,side);
+            if(mip+1<supplied)p+=4*side*side;
             if(FAILED(texture->UnlockRect(mip))) {texture->Release();return nullptr;}
         }
         i.texture=texture;
@@ -61,7 +67,7 @@ static Material *getIcon(unsigned index) {
         i.table=white->textureTable[0];
         i.table.samplerState=0x72;
         i.image=*i.table.u.image;
-        i.image.name="bo1_prompt";
+        i.image.name=bo1PromptImage;
         i.image.texture.map=texture;
         i.image.width=i.image.height=static_cast<unsigned short>(side0);
         i.image.levelCount=static_cast<unsigned char>(levels);

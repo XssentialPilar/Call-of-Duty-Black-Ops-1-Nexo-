@@ -9,8 +9,8 @@ using System.Linq;
 [assembly:AssemblyTitle("Nexo BO1")]
 [assembly:AssemblyDescription("Nexo BO1")]
 [assembly:AssemblyProduct("Nexo BO1")]
-[assembly:AssemblyVersion("1.0.2.0")]
-[assembly:AssemblyFileVersion("1.0.2.0")]
+[assembly:AssemblyVersion("1.0.3.0")]
+[assembly:AssemblyFileVersion("1.0.3.0")]
 namespace Nexo {
 internal sealed partial class Ventana : PanelForm {
     readonly ComboBox choice=new ComboBox(), language=new ComboBox();
@@ -135,8 +135,8 @@ internal sealed partial class Ventana : PanelForm {
     void CheckedFiles(int pending,bool restore,Msg message){
         bool ready=pending==0&&!dx;
         headline=ready?new Msg("Ready"):new Msg("Pending",pending);
-        notes=new Msg("Preserve",Path.GetFileName(target.Exe));
-        current=message??new Msg(dx?"DirectX":pending>0?"Backup":"Match");
+        notes=target.Steam?new Msg("SteamLaunch"):new Msg("Preserve",Path.GetFileName(target.Exe));
+        current=message??new Msg(dx?"DirectX":pending>0?(target.Steam?"SteamKeep":"Backup"):"Match");
         undo.Enabled=restore;install.Enabled=!ready;
         action=ready?"Verified":restore?"Repair":"Install";
     }
@@ -156,7 +156,7 @@ internal sealed partial class Ventana : PanelForm {
         });
     }
     void Perform(bool restore){
-        using(var prompt=new Confirmation(target.Exe,restore,dx))
+        using(var prompt=new Confirmation(target.Launcher,restore,dx,target.Steam))
             if(prompt.ShowDialog(this)!=DialogResult.OK)return;
         current=new Msg("Preparing");
         Work(()=>{var msg=target.Run(restore,dx);return ()=>Check(msg);});

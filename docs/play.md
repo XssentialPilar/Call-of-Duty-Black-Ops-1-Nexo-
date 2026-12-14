@@ -2,6 +2,8 @@
 
 # Play on one PC
 
+Start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam. [Installation and upgrades](install.md).
+
 | Mode | Local players | Where to start |
 | --- | --- | --- |
 | Campaign | 1 | Campaign |
@@ -23,20 +25,20 @@ Two players share the screen horizontally, with Player 1 on top. Three players g
 
 ## Pause and return
 
-In a local split-screen match, press **Esc** on the host keyboard or **Start / Menu / Options** on the assigned controller. The counter shows how many players requested a pause. The game continues until everyone agrees. If one player resumes, the match continues for everyone.
+In a local split-screen match, press **Esc** on the host keyboard or **Start / Menu / Options** on the assigned controller. In 1.0.3 each input opens a menu in that player’s view. The host has the native menu. Guests can resume or review the controls. The local simulation stops when all menus are open and resumes as soon as any player returns. Opening a menu alone leaves the other players in control.
 
-Follow the prompt on Player 1's view to open the match menu. Use **Leave Game** to finish a session. **Alt+F4** requests a coordinated shutdown, including the other mode when present. Let the game finish saving. Progress after the latest campaign checkpoint may be lost.
+Player 1 can choose **Leave Game** to finish a session. [See each pause menu](gallery-1.0.3.md#local-pause). **Alt+F4** requests a coordinated shutdown, including the other mode when present. Let the game finish saving. Progress after the latest campaign checkpoint may be lost.
 
 ## Controllers
 
-Open **Settings**. Use **F1**, **Y** or **Triangle** for **Controller Layout**. Use left and right, the D-pad or the wheel to browse. Previewing another model does not reassign a seat. Use **F2**, **X** on Xbox or **Square** to open **Gamepad** from Settings. Sensitivity, inversion, vibration and button layout are available here.
+Open **Settings**. Use **F1**, **Y** or **Triangle** for **Controller Layout**. Use left and right, the D-pad or the wheel to browse. Previewing another model does not reassign a seat. Use **F2**, **X** on Xbox or **Square** to open **Gamepad** from Settings. Focus **Stick Layout** or **Button Layout** to see the active controller and its current assignments. Switching to the mouse keeps the last connected pad visible. Changing the layout updates the corresponding controls. Sensitivity, inversion and vibration are also available here.
 
-[![Gamepad settings and the controller reference screen](media/controllers.webp)](gallery.md#controller-layouts)
+[![Live Gamepad previews for buttons and sticks](media/controllers.webp)](gallery-1.0.3.md#controller-layouts)
 
 The guide has separate views for Xbox 360, One and Series, DualShock 3, DualShock 4, DualShock 4 V2, DualSense and DualSense Edge. A shared driver, adapter or input translation layer can hide the original model. The game uses the identity it receives. Generic mappings may show Xbox-style prompts.
 
 - **Wrong icon or double input** — check whether Windows sees both a physical and a virtual device. Test with one input path and reconnect before opening the lobby.
-- **No rumble or light** — check Vibration in Gamepad and whether the controller exposes the feature over its current connection. Supported RGB devices can show seat color, damage and low health, pause and focus changes. The guide image alone does not establish hardware support.
+- **No rumble or light** — check Vibration in Gamepad and whether the controller exposes the feature over its current connection. DualShock 4 and DualSense devices with RGB support use blue in menus, a player color during play, an amber pause indicator, a red flash on damage, a red pulse below 30% health and dim red at zero. The light turns off when the game loses focus and works independently of vibration. The guide image alone does not establish hardware support.
 - **Unknown controller** — a compatible SDL mapping may help. Put a user mapping in `%LOCALAPPDATA%\BO1 Local\gamecontrollerdb.txt` and restart. Keep the bundled database intact.
 
 ## Display and dialogue

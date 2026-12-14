@@ -83,3 +83,6 @@ Layout=请选择与 main、zone、localization.txt 和 binkw32.dll 位于同一�
 ShortPath=请选择符合 Windows 区域设置的较短本地路径。
 Empty=空文件：{0}
 Component=缺少 Windows 组件 {0}。请安装 Windows 更新后重试。
+SteamLaunch=Steam 会启动原版游戏。请运行 NexoBO1.exe 来启动 Nexo。
+SteamKeep=Nexo 将单独安装，保留 Steam 游戏文件和快捷方式。
+SteamRestore=请先使用之前的安装程序还原原版游戏，或在 Steam 中验证游戏文件的完整性。

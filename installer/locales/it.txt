@@ -83,3 +83,6 @@ Layout=Scegli l’eseguibile principale nella cartella con main, zone, localizat
 ShortPath=Scegli un percorso locale breve compatibile con le impostazioni internazionali di Windows.
 Empty=File vuoto: {0}
 Component=Manca il componente di Windows {0}. Installa gli aggiornamenti di Windows e riprova.
+SteamLaunch=Steam avvia il gioco originale. Per Nexo, apri NexoBO1.exe.
+SteamKeep=Nexo viene installato a parte. File e collegamenti di Steam restano intatti.
+SteamRestore=Ripristina il gioco con il vecchio programma di installazione o verifica i file su Steam.

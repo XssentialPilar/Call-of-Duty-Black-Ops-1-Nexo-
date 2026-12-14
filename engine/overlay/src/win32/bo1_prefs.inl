@@ -112,6 +112,8 @@ void BO1_LoadPreferences(bool boot) {
     auto values=load();
     if (boot && !me && !N4_BackgroundTest() && values.count("r_fullscreen"))
         InterlockedExchange(&page->windowed,values["r_fullscreen"]=="0");
+    const bool newSticks=values.count("gpad_sticksConfig") &&
+        _stricmp(Dvar_GetString("gpad_sticksConfig"),values.at("gpad_sticksConfig").c_str());
     int changes=0;
     for (auto &v:values) {
         auto name=v.first.c_str(),val=v.second.c_str();
@@ -133,5 +135,9 @@ void BO1_LoadPreferences(bool boot) {
         }
         ++changes;
     }
+    // Recover pre-1.0.3 profiles where the selector changed but the
+    // default bindings did not. Leave manually edited banks untouched.
+    if(values.count("gpad_sticksConfig"))bo1pad::applyLayout(true,!newSticks);
+    if(values.count("gpad_buttonsConfig"))bo1pad::applyLayout(false,true);
     if (changes) BO1_Trace("preferences applied");
 }

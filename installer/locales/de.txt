@@ -83,3 +83,6 @@ Layout=Wähle die Startdatei im Ordner mit main, zone, localization.txt und bink
 ShortPath=Wähle einen kurzen lokalen Pfad, der von deinen Windows-Regionseinstellungen unterstützt wird.
 Empty=Leere Datei: {0}
 Component=Die Windows-Komponente {0} fehlt. Installiere die Windows-Updates und versuche es erneut.
+SteamLaunch=Steam startet das Original. Für Nexo öffnen Sie NexoBO1.exe.
+SteamKeep=Nexo wird separat installiert. Steam-Dateien und Verknüpfungen bleiben erhalten.
+SteamRestore=Stellen Sie das Original mit dem alten Installer wieder her oder prüfen Sie die Spieldateien in Steam.

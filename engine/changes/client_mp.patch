@@ -189,10 +189,18 @@ index 9894502..bcbb237 100644
              && (!Key_IsCatcherActive(localClientNum, 16) || UI_GetActiveMenu(localClientNum) == UIMENU_SCOREBOARD
  #ifdef KISAK_SP
 diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
-index f878805..aaf5e8a 100644
+index f878805..0bf901e 100644
 --- a/src/client_mp/cl_main_mp.cpp
 +++ b/src/client_mp/cl_main_mp.cpp
-@@ -31,7 +31,10 @@
+@@ -1,4 +1,7 @@
+ #include <openblops_directory/directory_engine.h>
++#ifdef BO1_LOCAL_MODULES
++#include <client/splitscreen.h>
++#endif
+ #include "cl_main_mp.h"
+ #ifdef KISAK_NX
+ #include <nx/nx_load_boost.h>
+@@ -31,7 +34,10 @@
  #include <gfx_d3d/r_rendercmds.h>
  #include <qcommon/mem_track.h>
  #include <live/live_storage_win.h>
@@ -204,7 +212,7 @@ index f878805..aaf5e8a 100644
  #include <sound/snd_public_async.h>
  #include <server_mp/sv_init_mp.h>
  #ifdef KISAK_SP
-@@ -2769,9 +2772,10 @@ char    CL_DispatchConnectionlessPacket(int localClientNum, netadr_t from, msg_t
+@@ -2769,9 +2775,10 @@ char    CL_DispatchConnectionlessPacket(int localClientNum, netadr_t from, msg_t
          // Error text follows the command line in the packet, whereas a
          // disconnect reason is an argument on the command line itself.
          const char *reason = !I_stricmp(c, "error") ? MSG_ReadBigString(msg) : Cmd_Argv(1);
@@ -216,7 +224,17 @@ index f878805..aaf5e8a 100644
          return 1;
      }
  #endif
-@@ -3871,10 +3875,10 @@ void __cdecl CL_SetupViewport()
+@@ -3649,6 +3656,9 @@ void __cdecl CL_RunOncePerClientFrame(int localClientNum, int msec)
+     // Retail SP (0x0047e930): paused local gameplay must not accumulate
+     // command time while CL_SetCGameTime holds the simulation clock still.
+     if ( !sv_paused->current.integer || !cl_paused->current.integer || !com_sv_running->current.enabled )
++#elif defined(BO1_LOCAL_MODULES)
++    if(!CL_SplitScreenSessionRequested() || !sv_paused->current.integer ||
++       !cl_paused->current.integer || !com_sv_running->current.enabled)
+ #endif
+     cls.realtime += msec;
+     frame_msec = com_frameTime - old_com_frameTime;
+@@ -3871,10 +3881,10 @@ void __cdecl CL_SetupViewport()
          for (localClientNum = 0; localClientNum < MAX_LOCAL_CLIENTS; ++localClientNum)
          {
              LocalClientViewport viewport;
@@ -229,7 +247,7 @@ index f878805..aaf5e8a 100644
  #endif
                  CL_LocalClient_GetActiveCount(), &viewport))
                  ScrPlace_SetupViewport(&scrPlaceView[localClientNum], viewport.x,
-@@ -4889,6 +4893,12 @@ static bool CL_ZombiesHostQuitEndsGame()
+@@ -4889,6 +4899,12 @@ static bool CL_ZombiesHostQuitEndsGame()
      if (!Dvar_GetBool("zombiemode") || Dvar_GetBool("zombietron"))
          return false;
      bool shared = Dvar_GetBool("onlinegame") || Dvar_GetBool("systemlink") || Dvar_GetBool("bo1_directory_publish");

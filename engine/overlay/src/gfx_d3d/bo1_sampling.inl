@@ -181,12 +181,13 @@ static Material *filtered(Filtered &entry,IDirect3DTexture9 *source,RECT sub,int
         if(FAILED(tex->LockRect(l,&box,nullptr,0))) {tex->Release();return nullptr;}
         for(unsigned y=0;y<n;++y)
             memcpy(static_cast<unsigned char*>(box.pBits)+box.Pitch*y,out.data()+y*n,n*sizeof(Pixel));
+        if(face>=0)smoothCoverage(static_cast<unsigned char*>(box.pBits),box.Pitch,n);
         if(FAILED(tex->UnlockRect(l))) {tex->Release();return nullptr;}
         if(l+1<levels) halfSize(out.data(),n);
     }
     i.texture=tex;
     i.material=*rgp.whiteMaterial;i.table=i.material.textureTable[0];i.image=*i.table.u.image;
-    i.material.info.name="bo1_ui_filtered";i.image.name="bo1_ui_filtered";
+    i.material.info.name="bo1_ui_filtered";i.image.name=face>=0?bo1PromptImage:"bo1_ui_filtered";
     i.image.streaming=0;i.image.pixels=nullptr;i.image.texture.map=tex;
     i.image.width=i.image.height=static_cast<unsigned short>(side);i.image.levelCount=static_cast<unsigned char>(levels);
     i.table.samplerState=0x72;i.table.u.image=&i.image;i.material.textureTable=&i.table;
@@ -234,6 +235,15 @@ static const Material *readChart(int n) {
     }
     i.material=*white;i.table=white->textureTable[0];i.image=*i.table.u.image;
     i.material.info.name="bo1_pad_photo";i.image.name="bo1_pad_photo";
+    if(n==4){
+        i.image.name=bo1PromptImage;
+        for(int m=0;m<levels;++m){
+            D3DLOCKED_RECT locked{};
+            if(FAILED(i.texture->LockRect(m,&locked,nullptr,0)))break;
+            smoothCoverage(static_cast<unsigned char*>(locked.pBits),locked.Pitch,w>>m);
+            if(FAILED(i.texture->UnlockRect(m))){i.texture->Release();i.texture=nullptr;return nullptr;}
+        }
+    }
     i.image.streaming=0;i.image.pixels=nullptr;i.image.texture.map=i.texture;
     i.image.width=static_cast<unsigned short>(w);i.image.height=static_cast<unsigned short>(h);
     i.image.levelCount=static_cast<unsigned char>(levels);

@@ -2,15 +2,17 @@
 
 # Nexo in play
 
-Select any thumbnail to open the complete **1920 × 1200** frame. These captures come from the game back buffer with 8× MSAA, Extra textures and shadows. The full frames are lossless WebP files. Cover art and comparison panels use crops, typography and color overlays. No screenshot was generated or reconstructed with AI.
+**[Explore the 1.0.3 gallery](gallery-1.0.3.md)** · Compare 27 controller layouts, all six local match configurations, the updated XP bar and the new installer icon.
+
+Select any thumbnail to open the full frame. This reference gallery includes earlier 1920 × 1200 game captures with 8× MSAA and refreshed 1.0.3 pause and progress screens. The full frames use lossless WebP. The comparison panels use real captures with crops and typography.
 
 [Opening and campaign](#opening-and-campaign) · [Lobbies](#lobbies) · [Local matches](#local-matches) · [Input switching](#input-switching) · [Gamepad settings](#gamepad-settings) · [Controller layouts](#controller-layouts) · [Preferences](#preferences)
 
-[![Nexo BO1 1.0.2 installer with language selection](media/installer.webp)](install.md)
+[![Nexo BO1 1.0.3 installer with language selection](media/installer.webp)](install.md)
 
-[View all 14 installer screenshots](languages.md) at their original size. The game files are identical to the public 1.0.1 release, so the original gameplay gallery still applies.
+[View all 14 installer screenshots](languages.md) at their original size.
 
-Game captures use virtual controllers for repeatable input. A screenshot cannot verify physical rumble, LED response, sustained FPS or Steam service behavior. See [the test matrix](release-1.0.2.md).
+Game captures use virtual controllers for repeatable input. A screenshot cannot verify physical rumble, LED response, sustained FPS or Steam service behavior. See [the test matrix](release-1.0.3.md#verification).
 
 ## Opening and campaign
 
@@ -56,7 +58,7 @@ Player 1 selects the mode and map. The local roster shows seats, profiles and th
 
 ## Local matches
 
-Compare the HUD and minimap positions across layouts. In a split match, the pause counter must reach the number of active players.
+Compare the HUD and minimap positions across layouts. [See play and pause for each player count](gallery-1.0.3.md#local-pause).
 
 <table>
 <tr>
@@ -72,12 +74,12 @@ Compare the HUD and minimap positions across layouts. In a split match, the paus
 <td width="50%"><a href="media/frames/kino-four.webp"><img src="media/thumbs/kino-four.webp" alt="Kino der Toten with four players" width="100%"></a><br><strong>Kino der Toten with four players</strong></td>
 </tr>
 <tr>
-<td width="50%"><a href="media/frames/array-pause.webp"><img src="media/thumbs/array-pause.webp" alt="All four players pause Multiplayer" width="100%"></a><br><strong>All four players pause Multiplayer</strong></td>
-<td width="50%"><a href="media/frames/kino-pause.webp"><img src="media/thumbs/kino-pause.webp" alt="Both players pause Zombies" width="100%"></a><br><strong>Both players pause Zombies</strong></td>
+<td width="50%"><a href="media/v103/mp-4p-pause.webp"><img src="media/v103/mp-4p-pause.webp" alt="All four players pause Multiplayer" width="100%"></a><br><strong>All four players pause Multiplayer</strong></td>
+<td width="50%"><a href="media/v103/zm-2p-pause.webp"><img src="media/v103/zm-2p-pause.webp" alt="Both players pause Zombies" width="100%"></a><br><strong>Both players pause Zombies</strong></td>
 </tr>
 <tr>
 <td width="50%"><a href="media/frames/training.webp"><img src="media/thumbs/training.webp" alt="Combat Training setup on Summit" width="100%"></a><br><strong>Combat Training setup on Summit</strong></td>
-<td width="50%"><a href="media/frames/experience.webp"><img src="media/thumbs/experience.webp" alt="Summit pause screen and XP progress bar" width="100%"></a><br><strong>Summit pause screen and XP progress bar</strong></td>
+<td width="50%"><a href="media/v103/mp-pause-xp.webp"><img src="media/v103/mp-pause-xp.webp" alt="Summit pause screen and XP progress bar" width="100%"></a><br><strong>Summit pause screen and XP progress bar</strong></td>
 </tr>
 </table>
 
@@ -102,7 +104,7 @@ These captures follow the menu from controller to keyboard and back. The on-scre
 
 ## Gamepad settings
 
-The active device determines the illustration. Check the button prompts in the top-right corner. The last two examples use the Multiplayer menu.
+[See every 1.0.3 stick and button preset](gallery-1.0.3.md#controller-layouts). The active device determines the illustration. Check the button prompts in the top-right corner. The last two examples use the Multiplayer menu.
 
 <table>
 <tr>

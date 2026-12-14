@@ -46,6 +46,52 @@ static void buttonLabel(Family type,int index,char *out) {
     encode(keyTile(type,index),out);
 }
 static void label(int port,int index,char *out){buttonLabel(family(port),index,out);}
+// The PC menu's actions switch illustration groups but leave the old bindings
+// until the next profile load. Apply only the chosen half of a known layout.
+static const char *const defaults[]={
+    "+gostand","+stance","+usereload","weapnext","+scores","togglemenu",
+    "+smoke","+frag","+speed_throw","+attack","+breath_sprint","+melee",
+    "+actionslot 1","+actionslot 2","+actionslot 3","+actionslot 4"
+};
+void applyLayout(bool sticks,bool migrate) {
+    if(sticks){
+        auto *layout=Dvar_GetString("gpad_sticksConfig");
+        const bool legacy=Named(layout,"thumbstick_legacy");
+        const bool both=Named(layout,"thumbstick_southpaw");
+        const bool rev=Named(layout,"thumbstick_legacysouthpaw");
+        if(!legacy && !both && !rev && !Named(layout,"thumbstick_default"))return;
+        auto *g=&gaGlobs[0];
+        if(migrate){
+            if(!legacy && !both && !rev)return;
+            auto &a=g->virtualAxes;
+            if(a[GPAD_VIRTAXIS_FORWARD].physicalAxis!=GPAD_PHYSAXIS_LSTICK_Y ||
+               a[GPAD_VIRTAXIS_SIDE].physicalAxis!=GPAD_PHYSAXIS_LSTICK_X ||
+               a[GPAD_VIRTAXIS_PITCH].physicalAxis!=GPAD_PHYSAXIS_RSTICK_Y ||
+               a[GPAD_VIRTAXIS_YAW].physicalAxis!=GPAD_PHYSAXIS_RSTICK_X)return;
+        }
+        const bool swapX=legacy || both, swapY=rev || both;
+        Gamepad_BindAxis(g,swapX?GPAD_PHYSAXIS_RSTICK_X:GPAD_PHYSAXIS_LSTICK_X,GPAD_VIRTAXIS_SIDE,GPAD_MAP_SQUARED);
+        Gamepad_BindAxis(g,swapY?GPAD_PHYSAXIS_RSTICK_Y:GPAD_PHYSAXIS_LSTICK_Y,GPAD_VIRTAXIS_FORWARD,GPAD_MAP_SQUARED);
+        Gamepad_BindAxis(g,swapX?GPAD_PHYSAXIS_LSTICK_X:GPAD_PHYSAXIS_RSTICK_X,GPAD_VIRTAXIS_YAW,GPAD_MAP_LINEAR);
+        Gamepad_BindAxis(g,swapY?GPAD_PHYSAXIS_LSTICK_Y:GPAD_PHYSAXIS_RSTICK_Y,GPAD_VIRTAXIS_PITCH,GPAD_MAP_LINEAR);
+        return;
+    }
+    const char *layout=Dvar_GetString("gpad_buttonsConfig");
+    const char *cmd[16];
+    for(int i=0;i<16;++i){
+        cmd[i]=defaults[i];
+        if(migrate && !Named(Key_GetBinding(0,buttons[i],0),cmd[i]))return;
+    }
+    if(Named(layout,"buttons_experimental") || Named(layout,"buttons_nomad")){
+        std::swap(cmd[1],cmd[11]);
+        if(Named(layout,"buttons_nomad"))cmd[8]="+toggleads_throw";
+    }else if(Named(layout,"buttons_lefty")){
+        std::swap(cmd[6],cmd[7]);std::swap(cmd[8],cmd[9]);std::swap(cmd[10],cmd[11]);
+    }else if(Named(layout,"buttons_charlie")){
+        cmd[8]=cmd[7];cmd[7]="+toggleads_throw";
+    }else if(migrate || !Named(layout,"buttons_default"))return;
+    for(int i=0;i<16;++i)Key_SetBinding(0,buttons[i],cmd[i],0);
+}
 static bool showingDiagram=false;
 // Convert literal T5 button glyphs at the point where UI text is queued.
 // Pre-encoded material commands must never be interpreted as key codes.
@@ -138,7 +184,10 @@ struct Room {
 };
 static Room room;
 static int primary=-1, lastPhysicalPad=-1;
+// One menu bit per local seat. Only the host owns the shared T5 UI.
 static LONG votes=0;
+struct SeatMenu {unsigned held=~0u;bool controls=false,second=false;};
+static SeatMenu seats[4];
 static LONG required=0;
 static bool startHeld[4]{};
 static bool escapeHeld=false;
@@ -197,27 +246,76 @@ bool unanimous() {
 void clearVotes() {
     InterlockedExchange(&required,0);InterlockedExchange(&votes,0);
     escapeHeld=false;
+    for(auto &seat:seats)seat={};
     for(auto &h:startHeld) h=true;
 }
 static bool playing() {
     return CL_SplitScreenSessionRequested() && clients && clients[0].snap.valid &&
         CL_GetLocalClientConnectionState(0)==CA_ACTIVE && CL_SplitGuestHasViewport();
 }
-static void vote(int slot) {
-    if(!playing() || slot<0 || slot>=N4_Count()) return;
+static bool hostMenu(){
+    return Key_IsCatcherActive(0,16) && !CL_SplitGuestOwnsMenu() &&
+           Menu_GetFocused(&UI_GetInfo(0)->uiDC)!=nullptr;
+}
+static void menuState(int slot,bool open) {
+    const LONG bit=1L<<slot;
     InterlockedExchange(&required,(1L<<N4_Count())-1);
-    InterlockedXor(&votes,1L<<slot);
-    if(paused(slot) && N4_Port(slot)>=0 && !preview()) pulse(N4_Port(slot),0,0,0);
+    if(open) InterlockedOr(&votes,bit);
+    else InterlockedAnd(&votes,~bit);
+    seats[slot]={};
+    if(open && N4_Port(slot)>=0 && !preview())pulse(N4_Port(slot),0,0,0);
+}
+static void syncPause(){
+    if(!votes)return;
+    if(!playing()){clearVotes();return;}
+    if(paused(0) && !hostMenu())menuState(0,false);
+}
+static void vote(int slot) {
+    if(!playing() || slot<0 || slot>=N4_Count() || CL_SplitGuestOwnsMenu())return;
+    if(slot){menuState(slot,!paused(slot));return;}
+    if(paused(0)){
+        if(hostMenu())UI_SetActiveMenu(0,UIMENU_NONE);
+        menuState(0,false);
+    }else if(!Key_IsCatcherActive(0,16)){
+        UI_SetActiveMenu(0,UIMENU_INGAME);
+        menuState(0,hostMenu());
+        // Zombies may pause on opening the host panel. Only a full set of
+        // menus can stop the shared clocks in a local split session.
+        if(!unanimous())Dvar_SetIntByName("cl_paused",0);
+    }
 }
 bool pauseKey(int key,int down) {
-    if(key==K_ENTER && down && paused(0) && !Key_IsCatcherActive(0,16)) {
-        UI_SetActiveMenu(0,UIMENU_INGAME);
-        return true;
+    if(key!=K_ESCAPE)return false;
+    if(!down){escapeHeld=false;return false;}
+    if(!playing())return false;
+    if(escapeHeld)return true;
+    if(Key_IsCatcherActive(0,16)){
+        if(!paused(0))return false;
+        auto *top=Menu_GetFocused(&UI_GetInfo(0)->uiDC);
+        // Close the same root as Start. Nested settings still use native Back.
+        if(!top || (!Named(top->window.name,"class") && !Named(top->window.name,"pausedmenu")))
+            return false;
     }
-    if(key!=K_ESCAPE || !playing() || Key_IsCatcherActive(0,16)) return false;
-    if(down && !escapeHeld) vote(0);
-    escapeHeld=down!=0;
-    return true;
+    escapeHeld=true;
+    vote(0);return true;
+}
+static void guestMenuInput(int k,int p){
+    auto &seat=seats[k];
+    unsigned held=(GPad_GetButton(p,GPAD_A)>.2?1:0)|(GPad_GetButton(p,GPAD_B)>.2?2:0)|
+        (GPad_GetButton(p,GPAD_UP)>.2 || GPad_GetStick(p,GPAD_LY)>.6?4:0)|
+        (GPad_GetButton(p,GPAD_DOWN)>.2 || GPad_GetStick(p,GPAD_LY)<-.6?8:0);
+    unsigned edge=held&~seat.held;
+    seat.held=held;
+    if(edge&2){
+        if(seat.controls)seat.controls=false;
+        else menuState(k,false);
+    }else if(!seat.controls){
+        if(edge&12)seat.second=!seat.second;
+        if(edge&1){
+            if(seat.second)seat.controls=true;
+            else menuState(k,false);
+        }
+    }
 }
 void poll() {
     if(preview() && !std::getenv("BO1_QA_VIRTUAL")) return;
@@ -242,13 +340,15 @@ void poll() {
     }
     if(Dvar_GetBool("gpad_enabled")!=(host()>=0))
         Dvar_SetBoolByName("gpad_enabled",host()>=0);
+    syncPause();
     if(!playing()) return;
     for(int k=0;k<N4_Count();++k) {
         int p=N4_Port(k);
-        if(p<0 || !GPad_IsActive(p)) {startHeld[k]=true;continue;}
+        if(p<0 || !GPad_IsActive(p)) {startHeld[k]=true;seats[k].held=~0u;continue;}
         const bool start=GPad_GetButton(p,GPAD_START)>.2;
-        if(start && !startHeld[k] && !Key_IsCatcherActive(0,16) && !CL_SplitGuestOwnsMenu()) vote(k);
+        if(start && !startHeld[k])vote(k);
         startHeld[k]=start;
+        if(k && paused(k))guestMenuInput(k,p);
     }
 }
 static bool connected(int p) {
@@ -299,22 +399,43 @@ static void write(float x,float y,const char *text,float scale=.30f,bool black=f
     if(auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale))
         UI_DrawText(&scrPlaceFull,const_cast<char *>(text),256,font,x,y,2,2,scale,c,0);
 }
+static const char *actionTitle(const char *cmd);
 void drawPause(int slot) {
-    if(!paused(slot) || (slot==0 && Key_IsCatcherActive(0,16))) return;
+    // P1 already has the native menu. Guests keep independent cursor and
+    // button state. Never dispatch guest actions into the host's menu stack.
+    if(slot<=0 || !paused(slot))return;
+    const auto &seat=seats[slot];
     auto *view=&scrPlaceView[slot];
-    float bg[]={0,0,0,.76f},white[]={1,1,1,1};
-    UI_FillRect(view,-112,-34,224,68,2,2,bg);
-    char enter[12]="Enter",resume[12]="Esc",line[96];
-    int p=N4_Port(slot);
-    if(p>=0) {label(p,0,enter);label(p,5,resume);}
-    int yes=0;
-    for(int i=0;i<N4_Count();i++) if(paused(i)) ++yes;
-    snprintf(line,sizeof line,"P%d    %s    %d / %d",slot+1,unanimous()?"PAUSED":"PAUSE REQUESTED",yes,N4_Count());
-    if(auto *font=UI_GetFontHandle(view,0,.3f)) {
-        UI_DrawText(view,line,96,font,-102,-5,2,2,.3f,white,0);
-        snprintf(line,sizeof line,"%s  Resume     %s%s",resume,slot?"":enter,slot?"":"  Menu");
-        UI_DrawText(view,line,96,font,-102,20,2,2,.29f,white,0);
+    const int port=N4_Port(slot);
+    float bg[]={.028f,.048f,.071f,.92f},dark[]={0,0,0,.55f};
+    float white[]={1,1,1,1},black[]={0,0,0,1},accent[]={1,.69f,.16f,1};
+    auto text=[&](float x,float y,const char *line,float size,float *color){
+        if(auto *font=UI_GetFontHandle(view,0,size))
+            UI_DrawText(view,const_cast<char*>(line),120,font,x,y,2,2,size,color,0);
+    };
+    char title[96],a[12],b[12],hint[72];
+    label(port,0,a);label(port,1,b);
+    snprintf(title,sizeof title,"P%d     %s",slot+1,seat.controls?"CONTROLS":unanimous()?"PAUSED":"GAME MENU");
+    UI_FillRect(view,-233,-157,466,314,2,2,bg);
+    UI_FillRect(view,-212,-97,424,1,2,2,accent);
+    text(-208,-112,title,.51f,white);
+    if(seat.controls){
+        for(int i=0;i<16;++i){
+            char icon[12];label(port,i,icon);
+            const float y=-71.f+(i%8)*25.f,x=i<8?-207.f:15.f;
+            text(x,y,icon,.44f,white);
+            text(x+32,y-2,actionTitle(Key_GetBinding(0,buttons[i],0)),.33f,white);
+        }
+        snprintf(hint,sizeof hint,"%s  Back",b);
+    }else{
+        for(int i=0;i<2;++i){
+            const bool selected=(i==int(seat.second));
+            UI_FillRect(view,-211,-51.f+i*49,422,45,2,2,selected?white:dark);
+            text(-191,-19.f+i*49,i?"CONTROLS":"RESUME GAME",.46f,selected?black:white);
+        }
+        snprintf(hint,sizeof hint,"%s  Select        %s  Resume",a,b);
     }
+    text(-208,137,hint,.32f,white);
 }
 static void roster() {
     char line[128],icon[12]{};

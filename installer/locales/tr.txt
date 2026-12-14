@@ -83,3 +83,6 @@ Layout=main, zone, localization.txt ve binkw32.dll ile aynı konumdaki ana çal�
 ShortPath=Windows bölge ayarlarınızın desteklediği kısa bir yerel yol seçin.
 Empty=Boş dosya: {0}
 Component=Windows bileşeni {0} eksik. Windows güncellemelerini yükleyip yeniden deneyin.
+SteamLaunch=Steam asıl oyunu açar. Nexo için NexoBO1.exe dosyasını çalıştırın.
+SteamKeep=Nexo ayrı kurulur. Steam dosyaları ve kısayolları korunur.
+SteamRestore=Önceki yükleyiciyle asıl oyunu geri yükleyin veya Steam’de oyun dosyalarını doğrulayın.

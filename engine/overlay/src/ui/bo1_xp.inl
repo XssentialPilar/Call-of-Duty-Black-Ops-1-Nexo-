@@ -3,9 +3,48 @@
 static void BO1_PauseFooter(UiContext *dc,itemDef_s *it)
 {
     auto *menu=it->parent;
-    if(!menu || !menu->window.name || !it->rectExpData ||
-       I_stricmp(menu->window.name,"class") || !BO1_Local()) return;
+    if(!menu || !menu->window.name || !BO1_Local())return;
     auto &r=it->window.rect;
+    // After Action Report uses a centered, fixed track. Its two animated
+    // xp_bar items inherit a different origin in the PC fastfiles. Preserve
+    // the live width in virtual units; the arrow follows the clamped fill.
+    if(!I_stricmp(menu->window.name,"menu_aar_summary")){
+        if(it->type!=2)return;
+        for(int j=2;j+1<menu->itemCount;++j){
+            auto **items=menu->items+j;
+            auto xp=[](itemDef_s *m){return m && m->type==2 && m->window.name &&
+                !I_stricmp(m->window.name,"xp_bar");};
+            if(!xp(items[0]) || !xp(items[1]) ||
+               !items[-2] || items[-2]->type!=2 || !items[-1] || items[-1]->type!=2)continue;
+            auto track=items[-2]->window.rect;
+            if(!(track.w>0 && track.h>0))return;
+            // Some report variants also compute the badge from a screen
+            // origin instead of the local rank label. Locate both variants.
+            if(it!=items[0] && it!=items[1]){
+                if(j+7<menu->itemCount && (it==items[6] || it==items[7]) &&
+                   items[4] && items[5] && items[4]->type==1 && items[5]->type==1 &&
+                   it->rectExpData && r.w>0 && r.h>0 && r.w<=24 && r.h<=24){
+                    r.horzAlign=track.horzAlign;r.vertAlign=track.vertAlign;
+                    r.x=track.x+track.w+23.f;r.y=track.y+(track.h-r.h)*.5f;
+                }
+                return;
+            }
+            float fill=items[0]->window.rect.w;
+            fill=fill>0?(fill<track.w?fill:track.w):0.f;
+            if(it==items[0]){
+                r=track;r.w=fill;
+            }else{
+                float marker=r.w>0 && r.w<=track.w?r.w:10.f;
+                float center=fill<marker*.5f?marker*.5f:fill;
+                if(center>track.w-marker*.5f)center=track.w-marker*.5f;
+                r.horzAlign=track.horzAlign;r.vertAlign=track.vertAlign;
+                r.w=marker;r.x=track.x+center-marker*.5f;r.y=track.y+track.h-2.f;
+            }
+            return;
+        }
+        return;
+    }
+    if(!it->rectExpData || I_stricmp(menu->window.name,"class"))return;
     const auto &place=scrPlaceView[dc->contextIndex];
     const float safeWidth=place.virtualViewableMax[0]-place.virtualViewableMin[0];
     if(!(safeWidth>=480.f))return;
@@ -14,7 +53,7 @@ static void BO1_PauseFooter(UiContext *dc,itemDef_s *it)
     // both versions of the ticker clear of the map, rank and Back button.
     const char *name=it->window.name;
     if(name && (!I_stricmp(name,"tickerBackground") || !I_stricmp(name,"tickerHeaderText") || !I_stricmp(name,"ticker"))) {
-        if(r.vertAlign==3)r.y=it->window.rectClient.y+48.f;
+        if(r.vertAlign==3)r.y=it->window.rectClient.y+54.f;
         if(r.horzAlign==2 && r.w>0) {
             const float x=safeWidth*.5f-30.f-455.f;
             r.x=x+(!I_stricmp(name,"ticker") ? 22.f : !I_stricmp(name,"tickerHeaderText") ? 5.f : 0.f);
@@ -39,14 +78,18 @@ static void BO1_PauseFooter(UiContext *dc,itemDef_s *it)
         // Keep the engine's right alignment. Reserve a fixed-width cell for
         // the rank and badge and enough space at the left for the XP label.
         const float width=safeWidth-60.f-44.f;
-        const float left=30.f-safeWidth, top=145.f;
+        const float left=30.f-safeWidth, top=138.f;
         const float end=left+width;
-        const float oldX=group[0]->window.rect.x;
+        const float rawFill=group[2]->window.rect.w;
         const auto fraction=[](float x){return x>0 ? (x<1 ? x : 1.f) : 0.f;};
         switch(slot){
         case 0:case 1:r.x=left;r.y=top;r.w=width;break;
         case 2:r.x=left;r.y=top;r.w=width*fraction(r.w/nativeWidth);break;
-        case 3:r.x=left+width*fraction((r.x+.5f*r.w-oldX)/nativeWidth)-.5f*r.w;r.y=top+18;break;
+        case 3:{
+            const float offset=width*fraction(rawFill/nativeWidth)-r.w*.5f;
+            r.x=left+(offset<=0?0:offset>width-r.w?width-r.w:offset);
+            r.y=top+18;break;
+        }
         case 4:case 5:
             r.x=left+6+(slot==5 ? 65.f : 0.f);
             r.y=top;r.w=width;break;

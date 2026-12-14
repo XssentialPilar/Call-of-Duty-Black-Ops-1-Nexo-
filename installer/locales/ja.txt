@@ -83,3 +83,6 @@ Layout=main、zone、localization.txt、binkw32.dll と同じ場所にあるゲ�
 ShortPath=Windows の地域設定で使用できる短いローカルパスを選択してください。
 Empty=空のファイル: {0}
 Component=Windows コンポーネント {0} がありません。Windows の更新プログラムをインストールしてから再試行してください。
+SteamLaunch=Steam では元のゲームが起動します。Nexo は NexoBO1.exe から起動してください。
+SteamKeep=Nexo を別途インストールします。Steam のファイルとショートカットは変更されません。
+SteamRestore=以前のインストーラーで元に戻すか、Steam でゲームファイルの整合性を確認してください。

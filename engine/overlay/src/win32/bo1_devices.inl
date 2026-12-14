@@ -31,6 +31,7 @@ struct Device {
     bool rgb;
     unsigned colour;
     DWORD nextColour;
+    bool colourFailed;
     DWORD nextRumble;
     DWORD impactEnd;
 };
@@ -242,14 +243,19 @@ void light(int p,int seat,int health,bool damage,bool paused,bool foreground,DWO
     if(unsigned(p)>=4)return;
     auto &d=bank::pad[p];
     if(!d.handle || !d.rgb)return;
-    if(damage)d.impactEnd=now+260;
+    if(!foreground || paused || health<=0)d.impactEnd=0;
+    else if(damage)d.impactEnd=now+260;
+    else if(d.impactEnd && LONG(now-d.impactEnd)>=0)d.impactEnd=0;
+    const unsigned phase=(now/100u)%16u;
+    const unsigned red=100u+18u*(phase<8u?phase:16u-phase);
     constexpr unsigned colours[]={0x175dff,0xf05616,0x11c581,0xa044de};
     const unsigned rgb=!foreground ? 0 : paused ? 0xe88516 : health<0 ? 0x15518c :
-        (d.impactEnd && LONG(d.impactEnd-now)>0) ? 0xff2420 :
-        !health ? 0x480210 : health<30 ? 0xed1226 : colours[seat&3];
-    if(rgb==d.colour || (foreground && d.nextColour && LONG(now-d.nextColour)<0))return;
+        !health ? 0x480210 : d.impactEnd ? 0xff2420 :
+        health<30 ? ((red<<16)|0x0810u) : colours[seat&3];
+    if(rgb==d.colour || ((foreground || d.colourFailed) && d.nextColour && LONG(now-d.nextColour)<0))return;
     bool ok=bank::api.SetGamepadLED(d.handle,BYTE(rgb>>16),BYTE(rgb>>8),BYTE(rgb));
     if(ok)d.colour=rgb;
+    d.colourFailed=!ok;
     d.nextColour=now+(ok?80:3000);
 }
 void pulse(int p,WORD low,WORD high,DWORD ms) {
@@ -272,6 +278,7 @@ bool testDevices(int port,bool down,bool start) {
     if(!std::getenv("BO1_N4_QA") || !std::getenv("BO1_QA_VIRTUAL") || !init()) return false;
     static SDL_Joystick *joy[4]{};
     static int ledWrites=0,rumbleWrites=0;
+    static unsigned colourReadback;
     if(!joy[0]) {
         int n=0;auto *list=api.GetGamepads(&n);api.free(list);
         if(n) return false;
@@ -280,7 +287,7 @@ bool testDevices(int port,bool down,bool start) {
         if(!add || !open) return false;
         for(int i=0;i<4;++i) {
             SDL_VirtualJoystickDesc d{};d.version=sizeof d;d.type=SDL_JOYSTICK_TYPE_GAMEPAD;
-            d.SetLED=[](void *,Uint8,Uint8,Uint8)->bool{++ledWrites;return true;};
+            d.SetLED=[](void *,Uint8 r,Uint8 g,Uint8 b)->bool{colourReadback=(r<<16)|(g<<8)|b;++ledWrites;return true;};
             d.Rumble=[](void *,Uint16,Uint16)->bool{++rumbleWrites;return true;};
             d.naxes=6;d.nbuttons=15;d.name="Local QA";
             const WORD ids[]={0x0b13,0x09cc,0x0df2,0x0268};
@@ -292,12 +299,30 @@ bool testDevices(int port,bool down,bool start) {
         if(std::getenv("NEXO_TEST_FEEDBACK")){
             for(int i=0;i<4;++i){
                 pulse(i,9800,12000,55); pulse(i,0,0,0);
-                for(int k=0;k<4;k++)light(i,i,k==1?10:100,false,k==2,k!=3,GetTickCount()+k*100);
-                pad[i].nextColour=0;
+                if(i==1 || i==2){
+                    const DWORD t=GetTickCount();
+                    auto verify=[&](int ms,int hp,bool hit,bool paused,bool visible,unsigned rgb){
+                        light(i,i,hp,hit,paused,visible,t+ms);
+                        return pad[i].colour==rgb && colourReadback==rgb;
+                    };
+                    pad[i].nextColour=0;
+                    if(!verify(0,100,false,false,true,i==1?0xf05616:0x11c581))return false;
+                    const int writes=ledWrites;
+                    light(i,i,100,false,false,true,t+100);
+                    if(ledWrites!=writes || !verify(200,85,true,false,true,0xff2420) ||
+                       !verify(300,85,false,true,true,0xe88516) ||
+                       !verify(400,0,false,false,true,0x480210) ||
+                       !verify(500,-1,false,false,true,0x15518c))return false;
+                    light(i,i,10,false,false,true,t+600);
+                    const unsigned low=colourReadback;
+                    light(i,i,10,false,false,true,t+700);
+                    if(low==colourReadback || !verify(710,100,false,false,false,0))return false;
+                    pad[i].nextColour=0;
+                }
             }
             if(ledWrites<8 || rumbleWrites<4)return false;
             if(FILE *report=fopen("Nexo-feedback-qa.txt","w")){
-                fprintf(report,"LED %d, rumble %d\\n",ledWrites,rumbleWrites);fclose(report);
+                fprintf(report,"LED %d, rumble %d\n",ledWrites,rumbleWrites);fclose(report);
             }
         }
     }

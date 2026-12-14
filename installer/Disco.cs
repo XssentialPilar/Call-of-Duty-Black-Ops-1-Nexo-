@@ -14,8 +14,21 @@ internal static class Disco {
     public static bool Juego(string dir) {
         return Directory.Exists(dir) && datos.All(n=>File.Exists(Path.Combine(dir,n)));
     }
+    // Preserve both Steam entry points, including offline and moved libraries.
+    // No client credentials, app ID files or changes to Steam are needed.
+    internal static bool SteamLibrary(string root){
+        var dir=new DirectoryInfo(root);
+        return dir.Parent!=null && Igual(dir.Parent.Name,"common") &&
+               dir.Parent.Parent!=null && Igual(dir.Parent.Parent.Name,"steamapps");
+    }
+    internal static bool OurHost(string path){
+        if(!File.Exists(path))return false;
+        var v=FileVersionInfo.GetVersionInfo(path);
+        return Igual(v.ProductName,"Nexo BO1") && Igual(v.InternalName,"Nexo BO1");
+    }
     internal static bool Candidato(string exe,bool manual) {
         string n=Path.GetFileName(exe);
+        if(Igual(n,"NexoBO1.exe") && SteamLibrary(Path.GetDirectoryName(Path.GetFullPath(exe))))return false;
         if(!File.Exists(exe)||!Igual(Path.GetExtension(n),".exe")||Regex.IsMatch(n,@"^(unins|setup|install|redist|dxsetup|vcredist|Nexo-)|^blackops(mp|server)\.",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))return false;
         if(Igual(n,"BlackOps.exe")||Igual(n,"Call of Duty： Black Ops.exe"))return true;
         try{

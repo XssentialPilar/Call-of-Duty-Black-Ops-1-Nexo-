@@ -152,7 +152,7 @@ index d6f3bda..b8ba12e 100644
                          x = v10;
                          v9 = floor((float)(y + 0.5));
 diff --git a/src/cgame/cg_splitscreen_hud.cpp b/src/cgame/cg_splitscreen_hud.cpp
-index bbfd81f..ab818b6 100644
+index bbfd81f..3e49149 100644
 --- a/src/cgame/cg_splitscreen_hud.cpp
 +++ b/src/cgame/cg_splitscreen_hud.cpp
 @@ -1,3 +1,7 @@
@@ -348,7 +348,20 @@ index bbfd81f..ab818b6 100644
      bool drawHud = Dvar_GetBool("cg_draw2D");
  #ifdef KISAK_SP
      drawHud = drawHud && Dvar_GetBool("cg_drawHUD");
-@@ -218,22 +255,31 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
+@@ -209,7 +246,11 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
+     // native HUD functions use hud_enable (CG_AntiBurnInHUD_RegisterDvars).
+     drawHud = drawHud && Dvar_GetBool("hud_enable");
+ #endif
+-    if (!drawHud && !CL_SplitGuestOwnsMenu())
++    if (!drawHud && !CL_SplitGuestOwnsMenu()
++#ifdef BO1_LOCAL_MODULES
++        && !bo1pad::paused(N4_Slot())
++#endif
++       )
+         return false;
+     R_BeginClientCmdList2D();
+     R_AddCmdProjectionSet2D();
+@@ -218,22 +259,31 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
      // Do not run a second Menu_PaintAll/CG_Draw2DInternal/clientscript lifecycle.
      if (drawHud)
      {

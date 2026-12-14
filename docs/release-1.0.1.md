@@ -4,7 +4,7 @@
 
 **14 December 2026** · First public Windows release · 32-bit client
 
-[Download the installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.1/Nexo-BO1-1.0.1.exe) · [Verify and install](install.md) · [See the gallery](gallery.md)
+[Download the installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.1/Nexo-BO1-1.0.1.exe) · [Verify and install](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/v1.0.1/docs/install.md) · [See the gallery](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/v1.0.1/docs/gallery.md)
 
 ## What is included
 
@@ -39,6 +39,6 @@ The screenshots and tests used a Windows PC and virtual controllers. Some captur
 
 ## Known limits
 
-The installer is in Spanish and unsigned. Use the [English guide](install.md) for the exact buttons. This release targets local sessions. Campaign is single-player. Online matchmaking, full Steam achievement coverage, every Windows version and every device or adapter have not been validated. Physical rumble, USB and Bluetooth behavior, and light bars require hardware testing. Actual FPS depends on PC, settings and viewport count.
+The installer is in Spanish and unsigned. Use the [English guide](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/v1.0.1/docs/install.md) for the exact buttons. This release targets local sessions. Campaign is single-player. Online matchmaking, full Steam achievement coverage, every Windows version and every device or adapter have not been validated. Physical rumble, USB and Bluetooth behavior, and light bars require hardware testing. Actual FPS depends on PC, settings and viewport count.
 
-When upgrading from a private test build, keep your profiles and backups. The installer may identify the same version with different file hashes. Verify the path before repairing. For a clean return to the original game, use [Restore](install.md#repair-or-restore).
+When upgrading from a private test build, keep your profiles and backups. The installer may identify the same version with different file hashes. Verify the path before repairing. For a clean return to the original game, use [Restore](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/v1.0.1/docs/install.md#repair-or-restore).
