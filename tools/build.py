@@ -1,0 +1,51 @@
+"""Build the Nexo Windows modules in a fresh directory, outside this checkout."""
+from pathlib import Path
+import argparse
+import shutil
+import subprocess as sp
+import sys
+
+BASE = "f4231e41fcef1cb565462d90a49d83ef75195a62"
+ORIGIN = "https://github.com/HDErick/OpenBLOPS-NX.git"
+PROJECT = Path(__file__).resolve().parents[1]
+
+def run(*command, cwd=None):
+    sp.run(list(map(str, command)), check=True, cwd=cwd)
+
+def prepare(folder):
+    src = folder / "engine"
+    src.mkdir(parents=True)
+    run("git", "init", "-q", src)
+    run("git", "config", "core.autocrlf", "false", cwd=src)
+    run("git", "fetch", "--depth=1", ORIGIN, BASE, cwd=src)
+    run("git", "checkout", "-q", "--detach", BASE, cwd=src)
+    for patch in sorted((PROJECT / "engine" / "changes").glob("*.patch")):
+        run("git", "apply", "--whitespace=nowarn", patch, cwd=src)
+    shutil.copytree(PROJECT / "engine" / "overlay", src, dirs_exist_ok=True)
+    return src
+
+def build(folder, generator):
+    for mode, story in [("story", "ON"), ("multiplayer", "OFF")]:
+        build_dir = folder / mode
+        run("cmake", "-S", folder / "engine", "-B", build_dir, "-G", generator,
+            "-A", "Win32", "-DBO1_LOCAL_MODULES=ON", "-DKISAK_SP=" + story,
+            "-DKISAK_DIRECT_CONNECT=ON", "-DKISAK_EXPERIMENTAL_SPLITSCREEN=ON",
+            "-DOPENBLOPS_OFFLINE_MENUS=ON", "-DOPENBLOPS_PC_OUTPUT_DIR=" + (folder / "bin").as_posix())
+        run("cmake", "--build", build_dir, "--config", "Release", "--", "/verbosity:minimal")
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("output", type=Path)
+    p.add_argument("--generator", default="Visual Studio 18 2026")
+    p.add_argument("--prepare-only", action="store_true")
+    p.add_argument("--resume", action="store_true", help="Use an already prepared source tree")
+    args = p.parse_args()
+    path = args.output.resolve()
+    if path.is_relative_to(PROJECT) or str(path).startswith("\\\\"):
+        sys.exit("Choose a short, local output path outside the checkout.")
+    if not args.resume:
+        if path.exists() and any(path.iterdir()):
+            sys.exit("Output directory is not empty. Use a new directory or --resume.")
+        prepare(path)
+    if not args.prepare_only:
+        build(path, args.generator)

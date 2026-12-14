@@ -1,0 +1,2178 @@
+diff --git a/src/gfx_d3d/r_font.cpp b/src/gfx_d3d/r_font.cpp
+index 7ae7916..f188882 100644
+--- a/src/gfx_d3d/r_font.cpp
++++ b/src/gfx_d3d/r_font.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#endif
+ #include "r_font.h"
+ #include <atomic>
+ #include <universal/assertive.h>
+@@ -246,6 +249,15 @@ int __cdecl R_TextWidth(const char *text, int maxChars, Font_s *font)
+     while ( *text && count < maxChars )
+     {
+         letter = SEH_ReadCharFromString(&text, 0);
++#ifdef BO1_LOCAL_MODULES
++        if (letter=='^' && bo1pad::tagged(text)) {
++            lineWidth+=font->pixelHeight;
++            if (lineWidth>maxWidth) maxWidth=lineWidth;
++            ++count;
++            text+=7;
++            continue;
++        }
++#endif
+         if ( letter == 13 || letter == 10 )
+         {
+             lineWidth = 0;
+diff --git a/src/gfx_d3d/r_image_load_obj.cpp b/src/gfx_d3d/r_image_load_obj.cpp
+index 3259ded..921a909 100644
+--- a/src/gfx_d3d/r_image_load_obj.cpp
++++ b/src/gfx_d3d/r_image_load_obj.cpp
+@@ -11,6 +11,7 @@
+ #include "r_outdoor.h"
+ #include "r_dvars.h"
+ 
++#include "bo1_images.inl"
+ const BuiltinImageConstructorTable constructorTable[12] =
+ {
+   { "$white", &Image_LoadWhite },
+@@ -627,7 +628,7 @@ LABEL_15:
+                 return 0;
+             }
+             memcpy(*imageBuffer, &fileHeader, 0x30u);
+-            v5 = FS_Read(*imageBuffer + 48, readSize, fileHandle);
++            v5 = Image_ReadPayload(*imageBuffer + 48, readSize, fileHandle, fileHeader);
+             if ( v5 == readSize )
+             {
+                 FS_FCloseFile(fileHandle);
+@@ -812,7 +813,7 @@ char __cdecl _Image_LoadFromFileWithReader(
+                         }
+                         readSize = fileHeader.fileSizeForPicmip[picmip > 0] - 48;
+                         imageData = Image_AllocTempMemory(readSize);
+-                        v4 = FS_Read(imageData, readSize, fileHandle);
++                        v4 = Image_ReadPayload(imageData, readSize, fileHandle, fileHeader);
+                         if ( v4 == readSize )
+                         {
+                             FS_FCloseFile(fileHandle);
+diff --git a/src/gfx_d3d/r_init.cpp b/src/gfx_d3d/r_init.cpp
+index e2db9fb..22429c6 100644
+--- a/src/gfx_d3d/r_init.cpp
++++ b/src/gfx_d3d/r_init.cpp
+@@ -1,3 +1,8 @@
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#endif
++#include <win32/native4_qa.h>
++#include <win32/bo1_local.h>
+ #include "r_init.h"
+ #ifdef KISAK_NX2
+ #include <nx/nx_display.h>
+@@ -7,6 +12,12 @@
+ 
+ #include <dxerr.h>
+ #include <d3d9.h>
++#ifdef BO1_LOCAL_MODULES
++#include <dxgi.h>
++#include <dwmapi.h>
++#pragma comment(lib,"dxgi.lib")
++#pragma comment(lib,"dwmapi.lib")
++#endif
+ #include "rb_backend.h"
+ #include "r_dvars.h"
+ #include <database/db_registry.h>
+@@ -185,8 +196,67 @@ void __cdecl SetGfxConfig(const GfxConfiguration *config)
+     memcpy(&gfxCfg, config, sizeof(gfxCfg));
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++// Composed desktop only. Present hands a surface to DWM, then the display
++// output gates the next frame. Do not also block on the D3D9 blit timer.
++namespace {
++    IDXGIOutput *localOutput;
++    bool desktopSync;
++    volatile LONG outputDirty;
++    void releaseOutput() {
++        if (localOutput) localOutput->Release();
++        localOutput=nullptr;
++    }
++    bool selectOutput(HWND window) {
++        releaseOutput();
++        const auto target=MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST);
++        IDXGIFactory *factory=nullptr;
++        if (FAILED(CreateDXGIFactory(IID_PPV_ARGS(&factory)))) return false;
++        IDXGIAdapter *adapter=nullptr;
++        for (UINT a=0; !localOutput && factory->EnumAdapters(a,&adapter)==S_OK; ++a) {
++            IDXGIOutput *output=nullptr;
++            for (UINT i=0; adapter->EnumOutputs(i,&output)==S_OK; ++i) {
++                DXGI_OUTPUT_DESC desc{};
++                if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop && desc.Monitor==target) {
++                    localOutput=output;
++                    break;
++                }
++                output->Release();
++            }
++            adapter->Release();
++        }
++        factory->Release();
++        return localOutput!=nullptr;
++    }
++}
++void BO1_RefreshOutput() { InterlockedExchange(&outputDirty,1); }
++bool BO1_WaitDisplay() {
++    if (!desktopSync) return false;
++    if (outputDirty && InterlockedExchange(&outputDirty,0)) selectOutput(dx.windows[0].hwnd);
++    if (localOutput && SUCCEEDED(localOutput->WaitForVBlank())) return true;
++    releaseOutput();
++    return SUCCEEDED(DwmFlush());
++}
++static void BO1_ConfigureDisplaySync(D3DPRESENT_PARAMETERS &pp) {
++    desktopSync=false;
++    releaseOutput();
++    BOOL composed=FALSE;
++    if (pp.Windowed && pp.PresentationInterval==D3DPRESENT_INTERVAL_ONE &&
++        SUCCEEDED(DwmIsCompositionEnabled(&composed)) && composed && selectOutput(pp.hDeviceWindow)) {
++        desktopSync=true;
++        pp.PresentationInterval=D3DPRESENT_INTERVAL_IMMEDIATE;
++    }
++    if (N4_BackgroundTest()) BO1_Trace(desktopSync ? "sync output vblank" :
++        pp.PresentationInterval==D3DPRESENT_INTERVAL_ONE ? "sync D3D9" : "sync off");
++}
++#endif
++
+ void __cdecl R_ReleaseForShutdownOrReset()
+ {
++#ifdef BO1_LOCAL_MODULES
++    desktopSync=false;
++    releaseOutput();
++#endif
+     IDirect3DSurface9 *v0; // [esp+0h] [ebp-24h]
+     int i; // [esp+4h] [ebp-20h]
+     int gpuIdx; // [esp+8h] [ebp-1Ch]
+@@ -382,7 +452,8 @@ void __cdecl R_SetD3DPresentParameters(_D3DPRESENT_PARAMETERS_ *d3dpp, const Gfx
+ #ifdef KISAK_NX
+     d3dpp->PresentationInterval = D3DPRESENT_INTERVAL_ONE;
+ #else
+-    d3dpp->PresentationInterval = r_vsync->current.enabled ? 1 : 0x80000000;
++    d3dpp->PresentationInterval = r_vsync->current.enabled
++        ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
+ #endif
+     if ( !wndParms->hwnd
+         && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_init.cpp", 425, 0, "%s", "wndParms->hwnd") )
+@@ -401,6 +472,9 @@ void __cdecl R_SetD3DPresentParameters(_D3DPRESENT_PARAMETERS_ *d3dpp, const Gfx
+         d3dpp->Windowed = 1;
+         d3dpp->FullScreen_RefreshRateInHz = 0;
+     }
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_Local()) BO1_ConfigureDisplaySync(*d3dpp);
++#endif
+ }
+ 
+ void __cdecl R_SetupAntiAliasing(const GfxWindowParms *wndParms)
+@@ -455,6 +529,10 @@ void __cdecl R_SetupAntiAliasing(const GfxWindowParms *wndParms)
+     dx.multiSampleQuality = 0;
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++static bool deviceUnavailable;
++extern bool BO1_Closing();
++#endif
+ HRESULT __cdecl R_CreateDeviceInternal(HWND__ *hwnd, unsigned int behavior, _D3DPRESENT_PARAMETERS_ *d3dpp)
+ {
+     int DeviceType; // eax
+@@ -465,11 +543,20 @@ HRESULT __cdecl R_CreateDeviceInternal(HWND__ *hwnd, unsigned int behavior, _D3D
+     int attempt; // [esp+20h] [ebp-4h]
+ 
+     Com_Printf(8, "Creating Direct3D device...\n");
++#ifdef BO1_LOCAL_MODULES
++    const auto original=*d3dpp;
++    deviceUnavailable=false;
++    const DWORD started=GetTickCount();
++#endif
+     attempt = 0;
+     while ( 1 )
+     {
+         dx.adapterNativeIsValid = R_GetMonitorDimensions(&dx.adapterNativeWidth, &dx.adapterNativeHeight);
++#ifdef BO1_LOCAL_MODULES
++        d3dpp->hDeviceWindow = hwnd;
++#else
+         d3dpp->hDeviceWindow = 0;
++#endif
+         DeviceType = R_GetDeviceType();
+         //hr = ((int (__thiscall *)(IDirect3D9 *, IDirect3D9 *, unsigned int, int, HWND__ *, unsigned int, _D3DPRESENT_PARAMETERS_ *, IDirect3DDevice9 **))dx.d3d9->CreateDevice)(
+         //             dx.d3d9,
+@@ -480,13 +567,41 @@ HRESULT __cdecl R_CreateDeviceInternal(HWND__ *hwnd, unsigned int behavior, _D3D
+         //             behavior,
+         //             d3dpp,
+         //             &dx.device);
++        if (BO1_Local() && !attempt) BO1_Trace("starting Direct3D");
+         hr = dx.d3d9->CreateDevice(dx.adapterIndex, (D3DDEVTYPE)DeviceType, hwnd, behavior, d3dpp, &dx.device);
++#ifdef BO1_LOCAL_MODULES
++        if(BO1_Local() && hr==D3DERR_DEVICELOST) {
++            // A temporarily unavailable desktop is not an unsupported MSAA
++            // level. Retry the same parameters and keep the window responsive.
++            if(!attempt) BO1_Trace("Direct3D temporarily unavailable");
++            if(BO1_Closing() || GetTickCount()-started>=11500) {
++                deviceUnavailable=true;
++                BO1_Trace("Direct3D unavailable timeout");
++                return hr;
++            }
++            *d3dpp=original;
++            ++attempt;
++            MsgWaitForMultipleObjects(0,nullptr,FALSE,attempt<5?100:250,QS_ALLINPUT);
++            MSG msg;
++            while(PeekMessageA(&msg,nullptr,0,0,PM_REMOVE)) {
++                if(msg.message==WM_QUIT) {
++                    PostQuitMessage(int(msg.wParam));
++                    deviceUnavailable=true;
++                    return hr;
++                }
++                TranslateMessage(&msg);
++                DispatchMessageA(&msg);
++            }
++            continue;
++        }
++#endif
++        if (BO1_Local()) BO1_Trace(SUCCEEDED(hr) ? "created Direct3D" : "Direct3D failed");
+         if ( hr >= 0 )
+             break;
+         Sleep(0x64u);
+-        if ( hr != -2005530520 )
++        if ( BO1_Local() || hr != -2005530520 )
+             ++attempt;
+-        if ( attempt == 20 )
++        if ( attempt >= 20 )
+         {
+             if ( !dx.adapterIndex )
+                 return hr;
+@@ -502,6 +617,24 @@ HRESULT __cdecl R_CreateDeviceInternal(HWND__ *hwnd, unsigned int behavior, _D3D
+         dx.nvStereoActivated = res != 0;
+     }
+     getModeSuccessCode = dx.d3d9->GetAdapterDisplayMode(dx.adapterIndex, &getModeResult);
++    if (BO1_Local()) BO1_Trace("Direct3D ready");
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_Local() && N4_BackgroundTest()) {
++        IDirect3DSwapChain9 *chain = nullptr;
++        if (SUCCEEDED(dx.device->GetSwapChain(0,&chain))) {
++            D3DPRESENT_PARAMETERS actual{};
++            if (SUCCEEDED(chain->GetPresentParameters(&actual))) {
++                char message[150];
++                sprintf_s(message,"D3D9 hz=%u interval=%u buffers=%u windowed=%d msaa=%u size=%ux%u",
++                    SUCCEEDED(getModeSuccessCode) ? getModeResult.RefreshRate : 0u,
++                    actual.PresentationInterval, actual.BackBufferCount, actual.Windowed,
++                    unsigned(actual.MultiSampleType), actual.BackBufferWidth, actual.BackBufferHeight);
++                BO1_Trace(message);
++            }
++            chain->Release();
++        }
++    }
++#endif
+     if ( getModeSuccessCode < 0 )
+     {
+         dx.adapterFullscreenWidth = d3dpp->BackBufferWidth;
+@@ -563,7 +696,28 @@ int __cdecl R_GetDeviceType()
+ 
+ void __cdecl R_CheckResizeWindow()
+ {
+-    if ( Dvar_HasLatchedValue(r_aspectRatio)
++#ifdef BO1_LOCAL_MODULES
++    // A style change at the desktop mode needs no resource eviction. Keep
++    // the normal reset for any pending back-buffer or exclusive changes.
++    if (BO1_ResetPending() && !vidConfig.isFullscreen &&
++        !Dvar_HasLatchedValue(r_aspectRatio) && !Dvar_HasLatchedValue(r_mode) &&
++        !Dvar_HasLatchedValue(r_aaSamples) && !Dvar_HasLatchedValue(r_displayRefresh) &&
++        !Dvar_HasLatchedValue(r_vsync)) {
++        GfxWindowParms candidate{};
++        R_SetWndParms(&candidate);
++        if (!candidate.fullscreen && candidate.displayWidth==dx.windows[0].width &&
++            candidate.displayHeight==dx.windows[0].height) {
++            Dvar_MakeLatchedValueCurrent((dvar_s*)r_fullscreen);
++            BO1_DisplayReset(false,false);
++            return;
++        }
++    }
++#endif
++    if (
++#ifdef BO1_LOCAL_MODULES
++        BO1_ResetPending() ||
++#endif
++        Dvar_HasLatchedValue(r_aspectRatio)
+         || Dvar_HasLatchedValue(r_mode)
+         || Dvar_HasLatchedValue(r_fullscreen)
+         || Dvar_HasLatchedValue(r_aaSamples)
+@@ -603,6 +757,9 @@ void __cdecl R_ResizeWindow()
+ #endif
+     Dvar_MakeLatchedValueCurrent((dvar_s*)r_fullscreen);
+     Dvar_MakeLatchedValueCurrent((dvar_s*)r_displayRefresh);
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_Local() && !BO1_ResetPending()) BO1_MenuVideo(r_fullscreen->current.enabled);
++#endif
+     R_SetWndParms(&wndParms);
+     R_StoreWindowSettings(&wndParms);
+     hwnd = dx.windows[0].hwnd;
+@@ -614,6 +771,9 @@ void __cdecl R_ResizeWindow()
+     R_SetWndParms(&wndParms);
+     dx.windows[0].width = wndParms.displayWidth;
+     dx.windows[0].height = wndParms.displayHeight;
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_Local()) return; // Apply window geometry once after the device reset.
++#endif
+     if (wndParms.fullscreen)
+     {
+         exStyle = 8;
+@@ -628,7 +788,9 @@ void __cdecl R_ResizeWindow()
+     rc.right = wndParms.displayWidth;
+     rc.top = 0;
+     rc.bottom = wndParms.displayHeight;
++    if (BO1_Local()) style = WS_POPUP;
+     AdjustWindowRectEx(&rc, style, 0, exStyle);
++    if (N4_BackgroundTest() || BO1_Standby()) style &= ~WS_VISIBLE;
+     SetWindowLongA(hwnd, -16, style);
+     SetWindowPos(
+         hwnd,
+@@ -637,7 +799,7 @@ void __cdecl R_ResizeWindow()
+         wndParms.y,
+         rc.right - rc.left,
+         rc.bottom - rc.top,
+-        0x60u);
++        N4_BackgroundTest() || BO1_Standby() ? SWP_NOACTIVATE | SWP_NOZORDER : 0x60u);
+     if (wndParms.fullscreen)
+         Com_Printf(
+             8,
+@@ -678,6 +840,12 @@ void __cdecl R_StoreWindowSettings(const GfxWindowParms *wndParms)
+     switch ( r_aspectRatio->current.integer )
+     {
+         case 0:
++#ifdef BO1_LOCAL_MODULES
++            if (BO1_Local() && vidConfig.displayWidth > 0 && vidConfig.displayHeight > 0) {
++                vidConfig.aspectRatioWindow = float(vidConfig.displayWidth) / vidConfig.displayHeight;
++                break;
++            }
++#endif
+             if ( vidConfig.isFullscreen && dx.adapterNativeIsValid )
+             {
+                 monitorWidth = dx.adapterNativeWidth;
+@@ -723,14 +891,14 @@ void __cdecl R_StoreWindowSettings(const GfxWindowParms *wndParms)
+     {
+         __debugbreak();
+     }
+-    if ( vidConfig.aspectRatioWindow == 1.3333334 )
++    if ( vidConfig.aspectRatioWindow <= 4.0f/3.0f )
+         Dvar_SetBool((dvar_s *)com_wideScreen, 0);
+     else
+         Dvar_SetBool((dvar_s *)com_wideScreen, 1);
+     vidConfig.aspectRatioScenePixel = (double)vidConfig.sceneHeight
+                                                                     * vidConfig.aspectRatioWindow
+                                                                     / (double)vidConfig.sceneWidth;
+-    if ( vidConfig.isFullscreen )
++    if ( vidConfig.isFullscreen && !(BO1_Local() && !r_aspectRatio->current.integer) )
+         vidConfig.aspectRatioDisplayPixel = (float)((float)dx.adapterFullscreenHeight * vidConfig.aspectRatioWindow)
+                                                                             / (float)dx.adapterFullscreenWidth;
+     else
+@@ -752,7 +920,10 @@ void __cdecl R_SetWndParms(GfxWindowParms *wndParms)
+     wndParms->fullscreen = 0;
+     NX_DisplayRenderSize(&wndParms->displayWidth, &wndParms->displayHeight);
+ #else
+-    wndParms->fullscreen = Dvar_GetBool("r_fullscreen");
++    wndParms->fullscreen = !N4_BackgroundTest() && !BO1_Local() && Dvar_GetBool("r_fullscreen");
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_Local()) wndParms->fullscreen=BO1_Exclusive();
++#endif
+     if ( wndParms->fullscreen || !R_SetCustomResolution(wndParms) )
+     {
+         resolutionString = Dvar_EnumToString(r_mode);
+@@ -768,21 +939,70 @@ void __cdecl R_SetWndParms(GfxWindowParms *wndParms)
+             wndParms->displayHeight = dx.adapterNativeHeight;
+         }
+     }
++#endif
++    if (BO1_Local() && !N4_BackgroundTest() && (!wndParms->displayWidth || !wndParms->displayHeight)) {
++        wndParms->displayWidth=GetSystemMetrics(SM_CXSCREEN);
++        wndParms->displayHeight=GetSystemMetrics(SM_CYSCREEN);
++    }
++#ifdef BO1_LOCAL_MODULES
++    if (N4_BackgroundTest() && BO1_Local()) {
++        if (const char *size=std::getenv("BO1_QA_SIZE")) {
++            unsigned w=0,h=0;
++            if (sscanf_s(size,"%ux%u",&w,&h)==2 && w>=640 && h>=480 &&
++                w<=dx.adapterNativeWidth && h<=dx.adapterNativeHeight) {
++                wndParms->displayWidth=w;
++                wndParms->displayHeight=h;
++            }
++        }
++    }
+ #endif
+     wndParms->sceneWidth = wndParms->displayWidth;
+     wndParms->sceneHeight = wndParms->displayHeight;
+     if ( wndParms->fullscreen )
+     {
+         refreshRateString = Dvar_EnumToString(r_displayRefresh);
++        refreshRate=0;
+         sscanf(refreshRateString, "%i Hz", &refreshRate);
++#ifdef BO1_LOCAL_MODULES
++        if (BO1_Local()) {
++            wndParms->hz=D3DPRESENT_RATE_DEFAULT;
++            // A popup covering the native desktop can keep its swap chain on
++            // Alt+Tab and handoff. Keep exclusive for other video modes.
++            MONITORINFOEXA monitor{};
++            monitor.cbSize=sizeof(monitor);
++            DEVMODEA desktop{};
++            desktop.dmSize=sizeof(desktop);
++            auto target=MonitorFromWindow(dx.windows[0].hwnd,MONITOR_DEFAULTTOPRIMARY);
++            if (!vidConfig.isFullscreen &&
++                GetMonitorInfoA(target,&monitor) &&
++                EnumDisplaySettingsA(monitor.szDevice,ENUM_CURRENT_SETTINGS,&desktop) &&
++                desktop.dmPelsWidth==wndParms->displayWidth && desktop.dmPelsHeight==wndParms->displayHeight &&
++                desktop.dmDisplayFrequency==refreshRate) {
++                wndParms->fullscreen=false;
++                wndParms->hz=refreshRate;
++            }
++            for (int i=0;i<dx.displayModeCount;++i) {
++                const auto &mode=dx.displayModes[i];
++                if (mode.Width==wndParms->displayWidth && mode.Height==wndParms->displayHeight &&
++                    mode.RefreshRate==refreshRate) {
++                    wndParms->hz=refreshRate;
++                    break;
++                }
++            }
++        } else
++#endif
+         wndParms->hz = (int)R_ClosestRefreshRateForMode(wndParms->displayWidth, wndParms->displayHeight, refreshRate);
+     }
+     else
+     {
++#ifdef BO1_LOCAL_MODULES
++        wndParms->hz = BO1_Local() ? BO1_DisplayHz() : 60;
++#else
+         wndParms->hz = 60;
++#endif
+     }
+-    wndParms->x = Dvar_GetInt("vid_xpos");
+-    wndParms->y = Dvar_GetInt("vid_ypos");
++    wndParms->x = BO1_Local() ? 0 : Dvar_GetInt("vid_xpos");
++    wndParms->y = BO1_Local() ? 0 : Dvar_GetInt("vid_ypos");
+     wndParms->hwnd = 0;
+     wndParms->aaSamples = r_aaSamples->current.integer;
+ }
+@@ -944,6 +1164,10 @@ void R_InitGraphicsApi()
+             R_SetWndParms(&wndParms);
+             if ( R_CreateGameWindow(&wndParms) )
+                 break;
++#ifdef BO1_LOCAL_MODULES
++            if(BO1_Local() && deviceUnavailable)
++                R_FatalInitError("Direct3D unavailable. Display settings preserved.");
++#endif
+             if ( !R_ReduceWindowSettings() )
+                 R_FatalInitError("Couldn't initialize renderer");
+         }
+@@ -1370,7 +1594,7 @@ char __cdecl R_CreateGameWindow(GfxWindowParms *wndParms)
+         return 0;
+ 
+     dx.targetWindowIndex = 0;
+-    ShowWindow(wndParms->hwnd, 5);
++    if (!N4_BackgroundTest() && !BO1_Standby()) ShowWindow(wndParms->hwnd, 5);
+     return 1;
+ }
+ 
+@@ -1592,17 +1816,23 @@ char __cdecl R_CreateWindow(GfxWindowParms *wndParms)
+     rc.right = wndParms->displayWidth;
+     rc.top = 0;
+     rc.bottom = wndParms->displayHeight;
++    if (BO1_Local()) style=WS_POPUP;
+     AdjustWindowRectEx(&rc, style, 0, exStyle);
+     hinst = GetModuleHandleA(0);
+     v6 = rc.bottom - rc.top;
+     v5 = rc.right - rc.left;
+     y = wndParms->y;
+     x = wndParms->x;
+-    BuildOfficialNameR = Com_GetBuildOfficialNameR();
++    BuildOfficialNameR = BO1_Local() ? "Call of Duty: Black Ops" : Com_GetBuildOfficialNameR();
++    if (N4_BackgroundTest())
++    {
++        style &= ~WS_VISIBLE;
++        exStyle |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
++    }
+     wndParms->hwnd = CreateWindowExA(exStyle, "CoDBlackOps", BuildOfficialNameR, style, x, y, v5, v6, 0, 0, hinst, 0);
+     if (wndParms->hwnd)
+     {
+-        if (!wndParms->fullscreen)
++        if (!wndParms->fullscreen && !N4_BackgroundTest() && !BO1_Standby())
+         {
+             SetWindowPos(wndParms->hwnd, (HWND)0xFFFFFFFE, 0, 0, 0, 0, 3u);
+             SetFocus(wndParms->hwnd);
+@@ -1730,6 +1960,10 @@ void R_ShutdownDirect3DInternal()
+     if (useFastFile->current.enabled)
+         R_UnloadGraphicsAssets();
+     R_Cinematic_Shutdown();
++#ifdef BO1_LOCAL_MODULES
++    extern bool assets_released;
++    if (!assets_released)
++#endif
+     R_ReleaseForShutdownOrReset();
+     while (dx.windowCount)
+     {
+@@ -1752,6 +1986,9 @@ void R_ShutdownDirect3DInternal()
+         NvAPI_Stereo_DestroyHandle(dx.nvStereoHandle);
+         dx.nvStereoHandle = 0;
+         //((void(__thiscall *)(IDirect3DDevice9 *, IDirect3DDevice9 *))dx.device->Release)(dx.device, dx.device);
++#ifdef BO1_LOCAL_MODULES
++        bo1pad::release();
++#endif
+         dx.device->Release();
+         dx.device = 0;
+     }
+@@ -1970,11 +2207,41 @@ char __cdecl R_ResetDevice()
+         Com_Printf(8, "Resetting %i x %i window.\n", d3dpp.BackBufferWidth, d3dpp.BackBufferHeight);
+     else
+         Com_Printf(8, "Resetting %i x %i fullscreen.\n", d3dpp.BackBufferWidth, d3dpp.BackBufferHeight);
+-    if (dx.device->Reset(&d3dpp))
+-        return 0;
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_Local()) {
++        bool fallback=false;
++        HRESULT result=dx.device->Reset(&d3dpp);
++        if (FAILED(result) && wndParms.fullscreen && wndParms.hz) {
++            R_SetD3DPresentParameters(&d3dpp,&wndParms);
++            d3dpp.FullScreen_RefreshRateInHz=D3DPRESENT_RATE_DEFAULT;
++            result=dx.device->Reset(&d3dpp);
++        }
++        if (FAILED(result) && wndParms.fullscreen) {
++            fallback=true;
++            wndParms.fullscreen=0;
++            vidConfig.isFullscreen=false;
++            R_SetD3DPresentParameters(&d3dpp,&wndParms);
++            result=dx.device->Reset(&d3dpp);
++        }
++        if (FAILED(result)) {
++            static DWORD lastResetError=0;
++            DWORD now=GetTickCount();
++            if (!lastResetError || now-lastResetError>=3000) {
++                lastResetError=now;
++                char msg[64];
++                std::snprintf(msg,sizeof(msg),"device reset failed 0x%08lx",static_cast<unsigned long>(result));
++                BO1_Trace(msg);
++            }
++            return 0;
++        }
++        BO1_DisplayReset(fallback,wndParms.fullscreen!=0);
++    } else
++#endif
++    {
++    if (dx.device->Reset(&d3dpp)) return 0;
+     if (wndParms.fullscreen)
+     {
+-        SetWindowPos(wndParms.hwnd, (HWND)(/*HWND_MESSAGE*/-3 | 0x2), 0, 0, 0, 0, 3u);
++        if (!N4_BackgroundTest()) SetWindowPos(wndParms.hwnd, (HWND)(/*HWND_MESSAGE*/-3 | 0x2), 0, 0, 0, 0, 3u);
+     }
+     else
+     {
+@@ -1982,8 +2249,9 @@ char __cdecl R_ResetDevice()
+         rc.right = wndParms.displayWidth;
+         rc.top = 0;
+         rc.bottom = wndParms.displayHeight;
+-        AdjustWindowRectEx(&rc, 0xC80000u, 0, 0);
+-        SetWindowPos(wndParms.hwnd, (HWND)0xFFFFFFFE, wndParms.x, wndParms.y, rc.right - rc.left, rc.bottom - rc.top, 0x62u);
++        AdjustWindowRectEx(&rc, BO1_Local() ? WS_POPUP : 0xC80000u, 0, 0);
++        if (!N4_BackgroundTest() && !BO1_Standby()) SetWindowPos(wndParms.hwnd, (HWND)0xFFFFFFFE, wndParms.x, wndParms.y, rc.right - rc.left, rc.bottom - rc.top, 0x62u);
++    }
+     }
+     if (!R_CreateForInitOrReset())
+         R_FatalInitError("Couldn't reinitialize after a lost Direct3D device");
+diff --git a/src/gfx_d3d/r_marks.cpp b/src/gfx_d3d/r_marks.cpp
+index 0dc822a..3c036d3 100644
+--- a/src/gfx_d3d/r_marks.cpp
++++ b/src/gfx_d3d/r_marks.cpp
+@@ -1,4 +1,5 @@
+ #include "r_marks.h"
++#include "mark_bones.h"
+ #include "r_dpvs.h"
+ #include "r_init.h"
+ #include <xanim/dobj_utils.h>
+@@ -633,19 +634,16 @@ void __cdecl R_MarkUtil_GetDObjAnimMatAndHideParts(
+     int surfaceCount; // [esp+24h] [ebp-18h]
+     int partBits[5]; // [esp+28h] [ebp-14h] BYREF
+ 
++    *outBoneMtxList = nullptr;
++    if (!dobj || !pose || !dobj->localModels || !dobj->numModels ||
++        dobj->numModels > sizeof(zeroLods) || !dobj->numBones || dobj->numBones > 160) return;
++    for (int i = 0; i < dobj->numModels; ++i)
++        if (!dobj->localModels[i]) return;
+     memset(zeroLods, 0, sizeof(zeroLods));
+     surfaceCount = DObjGetSurfaces(dobj, partBits, zeroLods);
+-    if ( !surfaceCount
+-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_marks.cpp", 2242, 0, "%s", "surfaceCount") )
+-    {
+-        __debugbreak();
+-    }
++    if (!surfaceCount) return;
+     *outBoneMtxList = CG_DObjCalcPose(pose, dobj, partBits);
+-    if ( !*outBoneMtxList
+-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_marks.cpp", 2246, 0, "%s", "*outBoneMtxList") )
+-    {
+-        __debugbreak();
+-    }
++    if (!*outBoneMtxList) return;
+     DObjGetHidePartBits(dobj, outHidePartBits);
+ }
+ 
+@@ -1897,6 +1895,10 @@ LABEL_2:
+             markInfo->sceneDObjsCollided[sceneDObjCollidedIndex].pose,
+             &boneMtxList,
+             hidePartBits);
++        if (!boneMtxList) {
++            ++sceneDObjCollidedIndex;
++            goto LABEL_2;
++        }
+         submodelCount = DObjGetNumModels(dobj);
+         boneIndex = 0;
+         for ( submodelIndex = 0; ; ++submodelIndex )
+@@ -1923,6 +1925,10 @@ LABEL_2:
+             }
+             model = DObjGetModel(dobj, submodelIndex);
+             v1 = DObjNumBones(dobj);
++            if (!model || boneIndex + model->numBones > v1) {
++                ++sceneDObjCollidedIndex;
++                goto LABEL_2;
++            }
+             if ( !R_MarkFragments_AnimatedXModel(markInfo, model, hidePartBits, boneIndex, boneMtxList, v1, &markContext) )
+                 break;
+             boneIndex += model->numBones;
+@@ -1953,6 +1959,7 @@ char __cdecl R_MarkFragments_AnimatedXModel(
+ 
+     surfCount = XModelGetSurfaces(model, &surfaces, 0);
+     baseMatList = XModelGetBasePose(model);
++    if (!baseMatList || !boneMtxList) return 1;
+     materials = XModelGetSkins(model, 0);
+     if ( (markInfo->usedTriCount || markInfo->usedPointCount)
+         && !Assert_MyHandler(
+@@ -1984,17 +1991,8 @@ char __cdecl R_MarkFragments_AnimatedXModel(
+                 for ( vertListIndex = 0; vertListIndex != surface->vertListCount; ++vertListIndex )
+                 {
+                     boneOffset = surface->vertList[vertListIndex].boneOffset >> 6;
+-                    if ( boneOffset + boneIndex >= boneCount
+-                        && !Assert_MyHandler(
+-                                    "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_marks.cpp",
+-                                    2197,
+-                                    0,
+-                                    "%s",
+-                                    "(boneIndex + boneOffset) < boneCount") )
+-                    {
+-                        __debugbreak();
+-                    }
+-                    if ( (hidePartBits[(boneOffset + boneIndex) >> 5] & (0x80000000 >> ((boneOffset + boneIndex) & 0x1F))) == 0 )
++                    if (MarkBones::visible(boneIndex, boneOffset, model->numBones, boneCount, hidePartBits)
++                        && MarkBones::valid(baseMatList[boneOffset]) && MarkBones::valid(boneMtxList[boneOffset]))
+                     {
+                         markContext->lmapIndex = boneOffset;
+                         if ( markContext->lmapIndex != boneOffset
+diff --git a/src/gfx_d3d/r_model_lighting.cpp b/src/gfx_d3d/r_model_lighting.cpp
+index 8128d7f..3672bf9 100644
+--- a/src/gfx_d3d/r_model_lighting.cpp
++++ b/src/gfx_d3d/r_model_lighting.cpp
+@@ -942,6 +942,18 @@ void __cdecl R_ResetModelLighting()
+         v1[1] = FLT_MAX;
+         v1[2] = FLT_MAX;
+     }
++#ifdef BO1_LOCAL_MODULES
++    // A device reset can occur while frontend is being rebuilt. The reverse
++    // index can still refer to instances whose handles the world already
++    // invalidated. Discard both ends of the cache at this full reset only.
++    if(smodelLightGlob.local.assignedCount && rgp.world && rgp.world->dpvs.smodelDrawInsts){
++        for(unsigned int index=0;index<rgp.world->dpvs.smodelCount;++index)
++            rgp.world->dpvs.smodelDrawInsts[index].lightingHandle=0;
++    }
++    smodelLightGlob.local.freeableCount=0;
++    smodelLightGlob.local.anyNewLighting=0;
++    Com_Memset(smodelLightGlob.lightingBits,0,sizeof smodelLightGlob.lightingBits);
++#else
+     if ( smodelLightGlob.local.assignedCount
+         && !rgp.world
+         && !Assert_MyHandler(
+@@ -981,6 +993,7 @@ void __cdecl R_ResetModelLighting()
+         }
+         rgp.world->dpvs.smodelDrawInsts[smodelIndex].lightingHandle = 0;
+     }
++#endif
+     smodelLightGlob.local.assignedCount = 0;
+ }
+ 
+diff --git a/src/gfx_d3d/r_rendercmds.cpp b/src/gfx_d3d/r_rendercmds.cpp
+index d5fe8ad..79ee80e 100644
+--- a/src/gfx_d3d/r_rendercmds.cpp
++++ b/src/gfx_d3d/r_rendercmds.cpp
+@@ -575,11 +575,16 @@ void __cdecl R_ToggleSmpFrameCmd(char type)
+ 
+     {
+         PROF_SCOPED("wait frontend workercmds");
++#ifdef BO1_LOCAL_MODULES
++        // Use the engine's own worker fence rather than polling the network.
++        if (!R_FinishedFrontendWorkerCmds()) R_WaitFrontendWorkerCmds();
++#else
+         while (!R_FinishedFrontendWorkerCmds())
+ #ifdef KISAK_NX
+             R_AssistPendingFrontendWorkerCmds();
+ #else
+             NET_Sleep(1u);
++#endif
+ #endif
+     }
+ 
+diff --git a/src/gfx_d3d/r_scene.cpp b/src/gfx_d3d/r_scene.cpp
+index 5d44125..fa0a899 100644
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -3418,12 +3418,12 @@ void R_RenderSharedGuestView(refdef_s *refdef, int frameTime, int guestEntity)
+ #endif
+ 
+     if (!rg.registered || r_norefresh->current.enabled || !rgp.world
+-        || frontEndDataOut->viewInfoCount != 1)
++        || frontEndDataOut->viewInfoCount < 1 || frontEndDataOut->viewInfoCount >= 4)
+         return;
+     // All first-view workers must finish before their shared culling scratch
+     // space is reused. Submitted draw surfaces live in the backend frame arena.
+     R_WaitFrontendWorkerCmds();
+-    const void *guestHudCommands = frontEndDataOut->viewInfo[1].cmds;
++    const void *guestHudCommands = frontEndDataOut->viewInfo[frontEndDataOut->viewInfoCount].cmds;
+     const int hostEntity = CG_GetLocalClientGlobals(0)->predictedPlayerState.clientNum;
+     bool hostBody = false;
+     if (hostEntity >= 0 && hostEntity < 32)
+@@ -3432,6 +3432,7 @@ void R_RenderSharedGuestView(refdef_s *refdef, int frameTime, int guestEntity)
+     // Keep the completed host entry, but let the guest append its own DObj.
+     const unsigned short hostViewmodelIndex = scene.dpvs.sceneDObjIndex[1023];
+     scene.dpvs.sceneDObjIndex[1023] = 0xFFFF;
++    const unsigned firstModel = scene.sceneDObjCount;
+     const bool guestWeapon = CG_SplitGuestAddViewmodel(refdef, frameTime);
+     FX_SplitGuestMuzzleFlash(refdef);
+     if (refdef->playerTeleported)
+@@ -3446,7 +3447,8 @@ void R_RenderSharedGuestView(refdef_s *refdef, int frameTime, int guestEntity)
+         std::vector<unsigned char> hostModels, hostSurfaces, hostPreviousModels, hostPreviousSurfaces;
+         std::vector<unsigned char> guestModels, guestSurfaces;
+     };
+-    static VisibilityHistory history;
++    static VisibilityHistory histories[MAX_LOCAL_CLIENTS];
++    VisibilityHistory &history = histories[N4_Slot()];
+     const unsigned int modelCount = rgp.world->dpvs.smodelCount;
+     const unsigned int surfaceCount = rgp.world->models->surfaceCount;
+     const bool reset = history.world != rgp.world || history.serverId != cls.serverId
+@@ -3494,7 +3496,7 @@ void R_RenderSharedGuestView(refdef_s *refdef, int frameTime, int guestEntity)
+     for (unsigned int i = 0; i < scene.sceneDObjCount; ++i)
+     {
+         const GfxSceneEntity &entity = scene.sceneDObj[i];
+-        if (entity.entnum == guestEntity && entity.gfxEntIndex)
++        if ((entity.entnum == guestEntity || (i < firstModel && entity.entnum == 1023)) && entity.gfxEntIndex && changed < 1024)
+         {
+             changedIndices[changed] = entity.gfxEntIndex;
+             savedFlags[changed++] = frontEndDataOut->gfxEnts[entity.gfxEntIndex].renderFxFlags;
+diff --git a/src/gfx_d3d/r_screenshot.cpp b/src/gfx_d3d/r_screenshot.cpp
+index 05fd383..9de7c43 100644
+--- a/src/gfx_d3d/r_screenshot.cpp
++++ b/src/gfx_d3d/r_screenshot.cpp
+@@ -8,6 +8,50 @@
+ #include "rb_logfile.h"
+ #include "r_utils.h"
+ #include <d3dx9.h>
++#include <win32/bo1_local.h>
++#if defined(KISAK_EXPERIMENTAL_SPLITSCREEN) && !defined(KISAK_NX)
++#include <cstdlib>
++#include <cstdio>
++// QA only. Read the game's own back buffer, never the Windows desktop.
++#ifdef BO1_LOCAL_PC
++static PVOID volatile menuPhoto=nullptr;
++void BO1_CaptureMenu(const char *tag) {
++    InterlockedExchangePointer(&menuPhoto,const_cast<char *>(tag));
++}
++#endif
++void N4_Capture(IDirect3DSwapChain9 *chain, int views)
++{
++    static const bool enabled = std::getenv("BO1_N4_QA") != nullptr;
++#ifdef BO1_LOCAL_PC
++    if (enabled && chain && BO1_Local()) {
++        auto *label=static_cast<const char*>(InterlockedExchangePointer(&menuPhoto,nullptr));
++        if (!label) return;
++        IDirect3DSurface9 *frame=nullptr;
++        if (SUCCEEDED(chain->GetBackBuffer(0,D3DBACKBUFFER_TYPE_MONO,&frame))) {
++            char file[160]{};
++            std::snprintf(file,sizeof(file),"menu-%lu-%s.png",GetCurrentProcessId(),label);
++            D3DXSaveSurfaceToFileA(file,D3DXIFF_PNG,frame,nullptr,nullptr);
++            frame->Release();
++        }
++        return;
++    }
++#endif
++    if (!enabled || !chain || views < 1 || views > 4) return;
++    static DWORD last[5]{};
++    static int taken[5]{};
++    const DWORD now = GetTickCount();
++    if (taken[views] >= 8 || (taken[views] && now - last[views] < 4000)) return;
++    last[views] = now;
++    IDirect3DSurface9 *surface = nullptr;
++    if (SUCCEEDED(chain->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &surface)))
++    {
++        char file[128];
++        std::snprintf(file, sizeof(file), "qa-%lu-%d-%d.png", GetCurrentProcessId(), views, ++taken[views]);
++        D3DXSaveSurfaceToFileA(file, D3DXIFF_PNG, surface, nullptr, nullptr);
++        surface->Release();
++    }
++}
++#endif
+ #include <universal/com_files.h>
+ #include <qcommon/cmd.h>
+ #include "rb_resource.h"
+diff --git a/src/gfx_d3d/r_setstate_d3d.cpp b/src/gfx_d3d/r_setstate_d3d.cpp
+index dc87ee6..4b064ab 100644
+--- a/src/gfx_d3d/r_setstate_d3d.cpp
++++ b/src/gfx_d3d/r_setstate_d3d.cpp
+@@ -3,6 +3,17 @@
+ 
+ void __cdecl R_FinishGpuFence()
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (!dx.flushGpuQuery) return;
++    // Submit once, then poll without making the driver re-submit on every
++    // read. Periodically flush for drivers that defer query completion.
++    for (unsigned tries=0; ;++tries) {
++        const DWORD flags=(tries & 15u) ? 0u : D3DGETDATA_FLUSH;
++        if (dx.flushGpuQuery->GetData(nullptr,0,flags)!=S_FALSE) return;
++        if (tries<8) YieldProcessor();
++        else Sleep(tries>=64 ? 1 : 0);
++    }
++#else
+     ///while ( LODWORD(dx.gpuSyncDelay)
+     ///         && (*(int (__stdcall **)(unsigned int, unsigned int, unsigned int, int))(*(unsigned int *)LODWORD(dx.gpuSyncDelay) + 28))(
+     ///                    dx.gpuSyncDelay,
+@@ -14,12 +25,13 @@ void __cdecl R_FinishGpuFence()
+     //while (dx.gpuSyncDelay->GetData(NULL, 0, D3DGETDATA_FLUSH) == S_FALSE)
+     while (dx.flushGpuQuery->GetData(NULL, 0, D3DGETDATA_FLUSH) == S_FALSE)
+     {
+-#ifdef NX_DXVK
++#if defined(NX_DXVK)
+         // Let DXVK's submission worker complete the fence.
+         Sleep(0);
+ #else
+         /* spin until GPU reaches the fence */
+ #endif
+     }
++#endif
+ }
+ 
+diff --git a/src/gfx_d3d/r_stream.cpp b/src/gfx_d3d/r_stream.cpp
+index 12fbeaa..96ebf40 100644
+--- a/src/gfx_d3d/r_stream.cpp
++++ b/src/gfx_d3d/r_stream.cpp
+@@ -21,25 +21,14 @@
+ #include <xanim/xmodel.h>
+ 
+ #include <algorithm>
++#include <bit>
+ #include <DynEntity/DynEntity_load_obj.h>
+ #include <DynEntity/DynEntity_client.h>
+ #include "r_rendercmds.h"
+ 
+-#define TOTAL_IMAGE_PARTS 4608 // Same as POOLSIZE_IMAGE
+-
+-#ifdef KISAK_64BIT
+-#include <mutex>
+-// nx-port: the sorted image list (sortedImages / totalBytesWanted /
+-// imageInSortedListBits) is appended to by the frontend and the combine job,
+-// and compacted and reordered by the sort job, with no lock between them; on
+-// the Switch they overlapped and left garbage entries (a fault in
+-// R_StreamUpdate_EndQuery_Internal on mp_array, after the "in sorted list"
+-// assert). Every add, the sort and the list walk now take this lock.
+-static std::recursive_mutex s_nxSortedListMutex;
+-#define NX_SORTED_LIST_LOCK() std::lock_guard<std::recursive_mutex> nxSortedListLock(s_nxSortedListMutex)
+-#else
+-#define NX_SORTED_LIST_LOCK() ((void)0)
+-#endif
++// Frontend and worker jobs both update importance. Never hold this lock
++// over allocation, file callbacks or a worker wait.
++std::mutex streamListMutex;
+ 
+ volatile unsigned int r_stream_sortLimit = 1;
+ jqModule r_stream_sortModule =
+@@ -164,8 +153,8 @@ void __cdecl R_StreamSetDefaultConfig(bool clear)
+     streamFrontendGlob.forcedImageImportance = 8.5070587e37f;
+     if (clear)
+     {
+-        memset(streamFrontendGlob.imageInitialBits, 0, 528u);
+-        memset(streamFrontendGlob.imageForceBits, 0, 528u);
++        memset(streamFrontendGlob.imageInitialBits, 0, sizeof(streamFrontendGlob.imageInitialBits));
++        memset(streamFrontendGlob.imageForceBits, 0, sizeof(streamFrontendGlob.imageForceBits));
+         streamFrontendGlob.imageInitialBitsSet = 0;
+         streamFrontendGlob.initialLoadAllocFailures = 0;
+         streamFrontendGlob.preloadCancelled = 0;
+@@ -181,8 +170,8 @@ void __cdecl R_StreamSetUIConfig(bool clear)
+     streamFrontendGlob.initialImageImportance = 8.5070587e37f;
+     if (clear)
+     {
+-        memset(streamFrontendGlob.imageInitialBits, 0, 528u);
+-        memset(streamFrontendGlob.imageForceBits, 0, 528u);
++        memset(streamFrontendGlob.imageInitialBits, 0, sizeof(streamFrontendGlob.imageInitialBits));
++        memset(streamFrontendGlob.imageForceBits, 0, sizeof(streamFrontendGlob.imageForceBits));
+         streamFrontendGlob.imageInitialBitsSet = 0;
+         streamFrontendGlob.initialLoadAllocFailures = 0;
+         streamFrontendGlob.preloadCancelled = 0;
+@@ -205,11 +194,11 @@ double __cdecl R_Stream_GetProgress()
+         return 0.0;
+     total = 0;
+     complete = 0;
+-    for (idx = 0; idx < 132; ++idx)
++    for (idx = 0; idx < STREAM_IMAGE_WORDS; ++idx)
+     {
+         bits = streamFrontendGlob.imageInitialBits[idx] | streamFrontendGlob.imageForceBits[idx];
+         total += CountBitsEnabled(bits);
+-        complete += CountBitsEnabled(streamFrontendGlob.imageUseBits[idx - 4] & bits);
++        complete += CountBitsEnabled(streamFrontendGlob.imageUseBits[idx] & bits);
+     }
+     if (total)
+         return (double)complete / (double)total + 0.001;
+@@ -276,7 +265,7 @@ bool __cdecl R_StreamUpdate_ProcessFileCallbacks()
+                 __debugbreak();
+             }
+             imageIndex = DB_GetImageIndex(image);
+-            if ((streamFrontendGlob.imageLoading[(imageIndex >> 5) - 8] & (1 << (imageIndex & 0x1F))) == 0
++            if ((streamFrontendGlob.imageLoading[(imageIndex >> 5)] & (1 << (imageIndex & 0x1F))) == 0
+                 && !Assert_MyHandler(
+                     "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_stream.cpp",
+                     1192,
+@@ -290,7 +279,7 @@ bool __cdecl R_StreamUpdate_ProcessFileCallbacks()
+                 || request->status == STREAM_STATUS_READFAILED
+                 || request->status == STREAM_STATUS_EOF)
+             {
+-                streamFrontendGlob.imageLoading[(imageIndex >> 5) - 8] &= ~(1 << (imageIndex & 0x1F));
++                streamFrontendGlob.imageLoading[(imageIndex >> 5)] &= ~(1 << (imageIndex & 0x1F));
+                 Z_VirtualFree(request->buffer, 20);
+                 R_Stream_InvalidateRequest(request);
+             }
+@@ -331,7 +320,7 @@ bool __cdecl R_StreamUpdate_ProcessFileCallbacks()
+                 }
+                 if (request->highMip)
+                 {
+-                    if ((streamFrontendGlob.imageUseBits[(imageIndex >> 5) - 4] & (1 << (imageIndex & 0x1F))) != 0
++                    if ((streamFrontendGlob.imageUseBits[(imageIndex >> 5)] & (1 << (imageIndex & 0x1F))) != 0
+                         && !Assert_MyHandler(
+                             "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_stream.cpp",
+                             1227,
+@@ -341,11 +330,11 @@ bool __cdecl R_StreamUpdate_ProcessFileCallbacks()
+                     {
+                         __debugbreak();
+                     }
+-                    streamFrontendGlob.imageUseBits[(imageIndex >> 5) - 4] |= 1 << (imageIndex & 0x1F);
++                    streamFrontendGlob.imageUseBits[(imageIndex >> 5)] |= 1 << (imageIndex & 0x1F);
+                 }
+                 else
+                 {
+-                    if ((streamFrontendGlob.imageUseBits[(imageIndex >> 5) - 4] & (1 << (imageIndex & 0x1F))) == 0
++                    if ((streamFrontendGlob.imageUseBits[(imageIndex >> 5)] & (1 << (imageIndex & 0x1F))) == 0
+                         && !Assert_MyHandler(
+                             "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_stream.cpp",
+                             1232,
+@@ -355,9 +344,9 @@ bool __cdecl R_StreamUpdate_ProcessFileCallbacks()
+                     {
+                         __debugbreak();
+                     }
+-                    streamFrontendGlob.imageUseBits[(imageIndex >> 5) - 4] &= ~(1 << (imageIndex & 0x1F));
++                    streamFrontendGlob.imageUseBits[(imageIndex >> 5)] &= ~(1 << (imageIndex & 0x1F));
+                 }
+-                streamFrontendGlob.imageLoading[(imageIndex >> 5) - 8] &= ~(1 << (imageIndex & 0x1F));
++                streamFrontendGlob.imageLoading[(imageIndex >> 5)] &= ~(1 << (imageIndex & 0x1F));
+                 R_Stream_InvalidateRequest(request);
+             }
+         }
+@@ -379,7 +368,7 @@ void __cdecl R_StreamUpdate_SetupInitialImageList()
+     }
+     else
+     {
+-        memset(streamFrontendGlob.imageForceBits, 0, 0x210u);
++        memset(streamFrontendGlob.imageForceBits, 0, sizeof(streamFrontendGlob.imageForceBits));
+     }
+     streamFrontendGlob.diskOrderImagesNeedSorting = 1;
+     streamFrontendGlob.imageInitialBitsSet = 1;
+@@ -704,7 +693,7 @@ bool __cdecl R_StreamTouchImageAndCheck(GfxImage *image, int level)
+         streamFrontendGlob.imageTouchBits[streamFrontendGlob.activeImageTouchBits][imagePartIndex >> 5] |= 1 << (imagePartIndex & 0x1F);
+         ++imagePartIndex;
+     }
+-    return (streamFrontendGlob.imageUseBits[(levelPartIndex >> 5) - 4] & (1 << (levelPartIndex & 0x1F))) != 0;
++    return (streamFrontendGlob.imageUseBits[(levelPartIndex >> 5)] & (1 << (levelPartIndex & 0x1F))) != 0;
+ }
+ 
+ bool __cdecl R_StreamImageCheck(GfxImage *image, int level)
+@@ -730,7 +719,7 @@ bool __cdecl R_StreamImageCheck(GfxImage *image, int level)
+     else
+         v3 = level;
+     imagePartIndex = DB_GetImageIndex(image);
+-    return (streamFrontendGlob.imageUseBits[((imagePartIndex - v3) >> 5) - 4] & (1 << ((imagePartIndex - v3) & 0x1F))) != 0;
++    return (streamFrontendGlob.imageUseBits[((imagePartIndex - v3) >> 5)] & (1 << ((imagePartIndex - v3) & 0x1F))) != 0;
+ }
+ 
+ void __cdecl R_Stream_ResetHintEntities()
+@@ -749,9 +738,10 @@ void __cdecl R_StreamInit()
+     streamFrontendGlob.queryClient = -1;
+     for (i = 0; i < 10; ++i)
+         R_Stream_InvalidateRequest(&s_pendingRequests[i]);
+-    memset(streamFrontendGlob.imageInSortedListBits, 0, 0x210u);
++    std::lock_guard<std::mutex> guard(streamListMutex);
++    memset(streamFrontendGlob.imageInSortedListBits, 0, sizeof(streamFrontendGlob.imageInSortedListBits));
+     memset(s_preventMaterials, 0, sizeof(s_preventMaterials));
+-    streamFrontendGlob.totalBytesWanted = 0;
++    streamFrontendGlob.sortedImageCount = 0;
+     streamFrontendGlob.diskOrderImagesNeedSorting = 1;
+     streamIsInitialized = 1;
+ }
+@@ -760,8 +750,9 @@ void __cdecl R_StreamShutdown()
+ {
+     R_StreamSetDefaultConfig(1);
+     memset(s_preventMaterials, 0, sizeof(s_preventMaterials));
+-    memset(streamFrontendGlob.imageInSortedListBits, 0, 0x210u);
+-    streamFrontendGlob.totalBytesWanted = 0;
++    std::lock_guard<std::mutex> guard(streamListMutex);
++    memset(streamFrontendGlob.imageInSortedListBits, 0, sizeof(streamFrontendGlob.imageInSortedListBits));
++    streamFrontendGlob.sortedImageCount = 0;
+     streamFrontendGlob.diskOrderImagesNeedSorting = 1;
+ }
+ 
+@@ -879,12 +870,12 @@ void R_Stream_Sync()
+         case STREAM_STATUS_PRE:
+         case STREAM_STATUS_QUEUED:
+             imageIndex = DB_GetImageIndex(request->image);
+-            streamFrontendGlob.imageLoading[(imageIndex >> 5) - 8] &= ~(1 << (imageIndex & 0x1F));
++            streamFrontendGlob.imageLoading[(imageIndex >> 5)] &= ~(1 << (imageIndex & 0x1F));
+             R_Stream_InvalidateRequest(request);
+             break;
+         case STREAM_STATUS_FINISHED:
+             imageIndexa = DB_GetImageIndex(request->image);
+-            streamFrontendGlob.imageLoading[(imageIndexa >> 5) - 8] &= ~(1 << (imageIndexa & 0x1F));
++            streamFrontendGlob.imageLoading[(imageIndexa >> 5)] &= ~(1 << (imageIndexa & 0x1F));
+             Z_VirtualFree(request->buffer, 20);
+             R_Stream_InvalidateRequest(request);
+             break;
+@@ -893,7 +884,7 @@ void R_Stream_Sync()
+                 || s_pendingRequests[i].status > STREAM_STATUS_FINISHED)
+                 NET_Sleep(1u);
+             imageIndexb = DB_GetImageIndex(request->image);
+-            streamFrontendGlob.imageLoading[(imageIndexb >> 5) - 8] &= ~(1 << (imageIndexb & 0x1F));
++            streamFrontendGlob.imageLoading[(imageIndexb >> 5)] &= ~(1 << (imageIndexb & 0x1F));
+             Z_VirtualFree(request->buffer, 20);
+             R_Stream_InvalidateRequest(request);
+             break;
+@@ -999,7 +990,7 @@ char __cdecl R_StreamUpdate(const float *viewPos)
+         }
+         else
+         {
+-            memset(streamFrontendGlob.imageForceBits, 0, 0x210u);
++            memset(streamFrontendGlob.imageForceBits, 0, sizeof(streamFrontendGlob.imageForceBits));
+         }
+         Dvar_ClearModified(r_streamLowDetail);
+         streamFrontendGlob.diskOrderImagesNeedSorting = 1;
+@@ -1018,84 +1009,20 @@ char __cdecl R_StreamUpdate(const float *viewPos)
+ 
+ void __cdecl R_Stream_AddImagePartImportance(int imagePartIndex, float importance)
+ {
+-    float v2; // [esp+0h] [ebp-8h]
+-
+-    NX_SORTED_LIST_LOCK();
+-
+-    bcassert(imagePartIndex, TOTAL_IMAGE_PARTS);
+-
+-    if ((float)(importance - *(float *)&streamFrontendGlob.imageImportanceBits[imagePartIndex - 4064]) < 0.0)
+-        v2 = *(float *)&streamFrontendGlob.imageImportanceBits[imagePartIndex - 4064];
+-    else
+-        v2 = importance;
+-    *(float *)&streamFrontendGlob.imageImportanceBits[imagePartIndex - 4064] = v2;
+-    if ((streamFrontendGlob.dynamicImageImportanceBits[(imagePartIndex >> 5) - 4064] & (1 << (imagePartIndex & 0x1F))) == 0)
+-    {
+-        streamFrontendGlob.dynamicImageImportanceBits[(imagePartIndex >> 5) - 4064] |= 1 << (imagePartIndex & 0x1F);
+-        if ((streamFrontendGlob.imageInSortedListBits[imagePartIndex >> 5] & (1 << (imagePartIndex & 0x1F))) == 0)
+-        {
+-            streamFrontendGlob.imageInSortedListBits[imagePartIndex >> 5] |= 1 << (imagePartIndex & 0x1F);
+-            *(int *)((char *)&streamFrontendGlob.sortedImages[streamFrontendGlob.totalBytesWanted++] + 2) = (__int16)imagePartIndex;
+-        }
+-    }
+-}
+-
+-void __cdecl importance_swap_func(int *a, int *b)
+-{
+-    int temp; // [esp+0h] [ebp-4h]
+-
+-    temp = *a;
+-    *a = *b;
+-    *b = temp;
+-}
+-
+-bool __cdecl importance_compare_func(int a, int b)
+-{
+-    return (signed int)streamFrontendGlob.imageImportanceBits[a - 4064] > (signed int)streamFrontendGlob.imageImportanceBits[b - 4064];
+-}
+-
+-// The list holds image part indices (ints). The x86 source sorted it as
+-// void *, which is 8 bytes here and walked twice the array.
+-int aux_buffer[2113];
+-void __cdecl importance_merge_sort(int *list, int list_count)
+-{
+-    int *t; // [esp+0h] [ebp-14h]
+-    int *b; // [esp+8h] [ebp-Ch]
+-    int *ba; // [esp+8h] [ebp-Ch]
+-    int *a; // [esp+10h] [ebp-4h]
+-    int *aa; // [esp+10h] [ebp-4h]
+-
+-    if ( list_count >= 3 )
+-    {
+-        importance_merge_sort(list, list_count / 2);
+-        importance_merge_sort(&list[list_count / 2], list_count - list_count / 2);
+-        b = &list[list_count / 2];
+-        if ( importance_compare_func(*b, *(b - 1)) )
+-        {
+-            t = aux_buffer;
+-            aux_buffer[0] = *(b - 1);
+-            for ( a = &list[list_count / 2 - 2]; a >= list && importance_compare_func(*b, *a); --a )
+-                *++t = *a;
+-            aa = a + 1;
+-            *aa = *b;
+-            ba = b + 1;
+-            while ( t >= aux_buffer && ba < &list[list_count] )
+-            {
+-                ++aa;
+-                if ( importance_compare_func(*t, *ba) )
+-                    *aa = *t--;
+-                else
+-                    *aa = *ba++;
+-            }
+-            while ( t >= aux_buffer )
+-                *++aa = *t--;
+-        }
+-    }
+-    else if ( list_count == 2 )
+-    {
+-        if ( importance_compare_func(list[1], *list) )
+-            importance_swap_func(list, list + 1);
+-    }
++    if (static_cast<unsigned>(imagePartIndex) >= STREAM_IMAGES) return;
++    std::lock_guard<std::mutex> guard(streamListMutex);
++    auto &g = streamFrontendGlob;
++    const int word = imagePartIndex >> 5;
++    const unsigned mask = 1u << (imagePartIndex & 31);
++    // Ignore NaNs and negative distances so sorting stays a strict order.
++    if (importance > g.imageImportance[imagePartIndex])
++        g.imageImportance[imagePartIndex] = importance;
++    g.imageImportanceBits[word] |= mask;
++    if (g.imageInSortedListBits[word] & mask) return;
++    if (static_cast<unsigned>(g.sortedImageCount) >= STREAM_IMAGES) return;
++    g.sortedImages[g.sortedImageCount++] = imagePartIndex;
++    g.imageInSortedListBits[word] |= mask;
++    g.diskOrderImagesNeedSorting = true;
+ }
+ 
+ void __cdecl R_StreamUpdate_EndQuery()
+@@ -1127,32 +1054,25 @@ void  R_StreamUpdate_EndQuery_Internal()
+     sortedIndex = 0;
+ 
+     PROF_SCOPED("R_Stream EndQuery");
+-#ifdef KISAK_64BIT
+-    // nx-port: walk a copy taken under the list lock (see s_nxSortedListMutex);
+-    // the allocation and read requests below then run without holding it. Its
+-    // only caller holds R_StreamAlloc_Lock, so one static copy is enough.
+-    static int nxSorted[4224];
+-    int nxSortedCount;
+-    {
+-        NX_SORTED_LIST_LOCK();
+-        nxSortedCount = streamFrontendGlob.totalBytesWanted;
+-        if (nxSortedCount < 0)
+-            nxSortedCount = 0;
+-        if (nxSortedCount > 4224)
+-            nxSortedCount = 4224;
+-        memcpy(nxSorted, (char *)streamFrontendGlob.sortedImages + 2, sizeof(int) * nxSortedCount);
+-    }
+-#define NX_SORTED_COUNT nxSortedCount
+-#define NX_SORTED_ENTRY(i) nxSorted[i]
+-#else
+-#define NX_SORTED_COUNT streamFrontendGlob.totalBytesWanted
+-#define NX_SORTED_ENTRY(i) (*(int *)((char *)&streamFrontendGlob.sortedImages[i] + 2))
+-#endif
++    // Called under R_StreamAlloc_Lock. Capture IDs and priorities together.
++    struct Entry { int id; float priority; };
++    static Entry snapshot[STREAM_IMAGES];
++    int count;
++    {
++        std::lock_guard<std::mutex> guard(streamListMutex);
++        count = streamFrontendGlob.sortedImageCount;
++        if (static_cast<unsigned>(count) > STREAM_IMAGES) return;
++        for (int n = 0; n < count; ++n) {
++            const int id = streamFrontendGlob.sortedImages[n];
++            if (static_cast<unsigned>(id) >= STREAM_IMAGES) return;
++            snapshot[n] = {id, streamFrontendGlob.imageImportance[id]};
++        }
++    }
+ 
+     if (Sys_IsRenderThread())
+         R_StreamUpdate_ProcessFileCallbacks();
+ LABEL_3:
+-    while (sortedIndex != NX_SORTED_COUNT)
++    while (sortedIndex != count)
+     {
+         movesPending = CG_IsShowingZombieMap();
+         request = 0;
+@@ -1172,23 +1092,16 @@ LABEL_3:
+         {
+             return;
+         }
+-        while (sortedIndex < NX_SORTED_COUNT)
++        while (sortedIndex < count)
+         {
+-            imagePartIndex = NX_SORTED_ENTRY(sortedIndex);
+-#ifdef KISAK_64BIT
+-            if ( imagePartIndex < 0 || imagePartIndex >= 4224 )   // nx-port: never index with a bad entry
+-            {
+-                ++sortedIndex;
+-                continue;
+-            }
+-#endif
+-            if ((streamFrontendGlob.imageUseBits[(imagePartIndex >> 5) - 4] & (1 << (imagePartIndex & 0x1F))) == 0)
++            imagePartIndex = snapshot[sortedIndex].id;
++            if ((streamFrontendGlob.imageUseBits[(imagePartIndex >> 5)] & (1 << (imagePartIndex & 0x1F))) == 0)
+             {
+                 v0 = imagePartIndex & 0x80000000;
+                 if (imagePartIndex < 0)
+                     v0 = 0;
+                 imagePart = v0;
+-                if ((streamFrontendGlob.imageLoading[(imagePartIndex >> 5) - 8] & (1 << (imagePartIndex & 0x1F))) == 0)
++                if ((streamFrontendGlob.imageLoading[(imagePartIndex >> 5)] & (1 << (imagePartIndex & 0x1F))) == 0)
+                 {
+                     image = DB_GetImageAtIndex(imagePartIndex);
+                     if (image->entry.streaming)
+@@ -1200,7 +1113,7 @@ LABEL_3:
+                                 &image->entry,
+                                 1,
+                                 imagePart,
+-                                *(float *)&streamFrontendGlob.imageImportanceBits[imagePartIndex - 4064]))
++                                snapshot[sortedIndex].priority))
+                             {
+                                 streamFrontendGlob.initialLoadAllocFailures = 0;
+                                 if (CG_IsShowingZombieMap() || R_StreamRequestImageRead(request))
+@@ -1218,8 +1131,6 @@ LABEL_3:
+             ++sortedIndex;
+         }
+     }
+-#undef NX_SORTED_COUNT
+-#undef NX_SORTED_ENTRY
+ }
+ 
+ char __cdecl R_StreamRequestImageAllocation(
+@@ -1289,7 +1200,7 @@ char __cdecl R_StreamRequestImageAllocation(
+         Com_PrintMessage(16, v6, 0);
+     }
+     imageIndex = DB_GetImageIndex(image);
+-    if ((streamFrontendGlob.imageLoading[(imageIndex >> 5) - 8] & (1 << (imageIndex & 0x1F))) != 0
++    if ((streamFrontendGlob.imageLoading[(imageIndex >> 5)] & (1 << (imageIndex & 0x1F))) != 0
+         && !Assert_MyHandler(
+             "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_stream.cpp",
+             786,
+@@ -1299,7 +1210,7 @@ char __cdecl R_StreamRequestImageAllocation(
+     {
+         __debugbreak();
+     }
+-    streamFrontendGlob.imageLoading[(imageIndex >> 5) - 8] |= 1 << (imageIndex & 0x1F);
++    streamFrontendGlob.imageLoading[(imageIndex >> 5)] |= 1 << (imageIndex & 0x1F);
+     request->status = STREAM_STATUS_PRE;
+     request->id[0] = -1;
+     return 1;
+@@ -1334,7 +1245,12 @@ char __cdecl R_StreamRequestImageRead(pendingRequest *request)
+             if (unloadRequest)
+             {
+                 unloadImagePartIndex = DB_GetImageIndex(unloadImage);
+-                if ((streamFrontendGlob.imageUseBits[(unloadImagePartIndex >> 5) - 4] & (1 << (unloadImagePartIndex & 0x1F))) == 0
++                float unloadImportance;
++                {
++                    std::lock_guard<std::mutex> guard(streamListMutex);
++                    unloadImportance = streamFrontendGlob.imageImportance[unloadImagePartIndex];
++                }
++                if ((streamFrontendGlob.imageUseBits[(unloadImagePartIndex >> 5)] & (1 << (unloadImagePartIndex & 0x1F))) == 0
+                     && !Assert_MyHandler(
+                         "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_stream.cpp",
+                         890,
+@@ -1349,7 +1265,7 @@ char __cdecl R_StreamRequestImageRead(pendingRequest *request)
+                     unloadImage,
+                     0,
+                     0,
+-                    *(float *)&streamFrontendGlob.imageImportanceBits[unloadImagePartIndex - 4064])
++                    unloadImportance)
+                     && R_StreamRequestImageRead(unloadRequest))
+                 {
+                     unloadImage = 0;
+@@ -1358,7 +1274,7 @@ char __cdecl R_StreamRequestImageRead(pendingRequest *request)
+         }
+         if (unloadImage)
+         {
+-            streamFrontendGlob.imageLoading[(imageIndex >> 5) - 8] &= ~(1 << (imageIndex & 0x1F));
++            streamFrontendGlob.imageLoading[(imageIndex >> 5)] &= ~(1 << (imageIndex & 0x1F));
+             R_Stream_InvalidateRequest(request);
+             return 0;
+         }
+@@ -1479,7 +1395,7 @@ void __cdecl R_StreamUpdate_AddInitialImages(float importance)
+ {
+     int imagePartIndex; // [esp+4h] [ebp-4h]
+ 
+-    for (imagePartIndex = 0; imagePartIndex < 4224; ++imagePartIndex)
++    for (imagePartIndex = 0; imagePartIndex < STREAM_IMAGES; ++imagePartIndex)
+     {
+         if ((streamFrontendGlob.imageInitialBits[imagePartIndex >> 5] & (1 << (imagePartIndex & 0x1F))) != 0)
+             R_Stream_AddImagePartImportance(imagePartIndex, importance);
+@@ -1491,34 +1407,25 @@ void R_StreamUpdate_AddForcedImages(float forceImportance, float touchImportance
+ {
+     streamFrontendGlob.activeImageTouchBits ^= 1u;
+ 
+-    for (int index = 0; index < 132; ++index)
++    for (int index = 0; index < STREAM_IMAGE_WORDS; ++index)
+     {
+         unsigned int touchBits = streamFrontendGlob.imageTouchBits[1][index] | streamFrontendGlob.imageTouchBits[0][index];
+         unsigned int forceBits = streamFrontendGlob.imageForceBits[index] | touchBits;
+-        unsigned int useBits = streamFrontendGlob.imageUseBits[index - 4] & ~forceBits;
+-
+-        // process forced/touched bits
+-        for (int bitIndex = 0; bitIndex < 32; ++bitIndex)
+-        {
+-            unsigned int mask = 1u << bitIndex;
+-            if (forceBits & mask)
+-            {
+-                forceBits &= ~mask;
++        unsigned int useBits = streamFrontendGlob.imageUseBits[index] & ~forceBits;
+ 
+-                float importance = (touchBits & mask) ? touchImportance : forceImportance;
+-                R_Stream_AddImagePartImportance(bitIndex + 32 * index, importance);
+-            }
+-        }
+-
+-        // process remaining useBits
+-        for (int bitIndex = 0; bitIndex < 32; ++bitIndex)
++        // Walk populated bits only, even with the larger PC pool.
++        for (unsigned bits = forceBits | useBits; bits; bits &= bits - 1)
+         {
+-            unsigned int mask = 1u << bitIndex;
+-            if (useBits & mask)
+-            {
+-                useBits &= ~mask;
+-                R_Stream_AddImagePartImportance(bitIndex + 32 * index, 0.0f);
+-            }
++            unsigned long bit;
++#ifdef _MSC_VER
++            _BitScanForward(&bit, bits);
++#else
++            bit = __builtin_ctz(bits);
++#endif
++            const unsigned mask = 1u << bit;
++            const float priority = (touchBits & mask) ? touchImportance :
++                                   (forceBits & mask) ? forceImportance : 0.0f;
++            R_Stream_AddImagePartImportance(int(bit) + 32 * index, priority);
+         }
+     }
+ 
+@@ -1663,11 +1570,14 @@ char __cdecl R_StreamUpdate_TryBeginQuery()
+         (unsigned __int8 *)streamFrontendGlob.materialImportanceBits,
+         0,
+         sizeof(streamFrontendGlob.materialImportanceBits));
+-    memset(streamFrontendGlob.modelDistance, 0, sizeof(streamFrontendGlob.modelDistance));
++    // The first touch writes the distance before setting its validity bit.
++    // Invalid slots are never read. Clear only the two 512-byte bitsets.
+     memset(streamFrontendGlob.modelDistanceBits, 0, sizeof(streamFrontendGlob.modelDistanceBits));
+-    memset(&streamFrontendGlob.imageImportance[32], 0, 0x4200u);
+-    memset(&streamFrontendGlob.dynamicImageImportance[32], 0, 528u);
+-    memset(streamFrontendGlob.dynamicModelDistance, 0, sizeof(streamFrontendGlob.dynamicModelDistance));
++    {
++        std::lock_guard<std::mutex> guard(streamListMutex);
++        memset(streamFrontendGlob.imageImportance, 0, sizeof(streamFrontendGlob.imageImportance));
++        memset(streamFrontendGlob.imageImportanceBits, 0, sizeof(streamFrontendGlob.imageImportanceBits));
++    }
+     memset(
+         (unsigned __int8 *)streamFrontendGlob.dynamicModelDistanceBits,
+         0,
+@@ -1680,7 +1590,7 @@ void R_StreamUpdateTouchedModels()
+     XAssetPoolEntry<XModel> *model; // [esp+0h] [ebp-8h]
+     signed int modelIndex; // [esp+4h] [ebp-4h]
+ 
+-    for (modelIndex = 0; (unsigned int)modelIndex < 0x3E8; ++modelIndex)
++    for (modelIndex = 0; (unsigned int)modelIndex < STREAM_MODELS; ++modelIndex)
+     {
+         if ((streamFrontendGlob.modelTouchBits[modelIndex >> 5] & (1 << (modelIndex & 0x1F))) != 0)
+         {
+@@ -2080,6 +1990,7 @@ void __cdecl R_StreamUpdate_AddDynamicXModelDistance(
+     float distSq; // [esp+18h] [ebp-4h]
+ 
+     modelIndex = DB_GetXModelIndex(model);
++    if (static_cast<unsigned>(modelIndex) >= STREAM_MODELS) return;
+     distSq = Vec3DistanceSq(viewPos, origin) / scale * distanceScale[visible];
+     if ((streamFrontendGlob.dynamicModelDistanceBits[modelIndex >> 5] & (1 << (modelIndex & 0x1F))) != 0)
+     {
+@@ -2176,6 +2087,7 @@ void __cdecl R_StreamUpdate_AddXModelDistance(
+     float distSq; // [esp+18h] [ebp-4h]
+ 
+     modelIndex = DB_GetXModelIndex(model);
++    if (static_cast<unsigned>(modelIndex) >= STREAM_MODELS) return;
+     distSq = Vec3DistanceSq(viewPos, origin) / scale * distanceScale[visible];
+     if ((streamFrontendGlob.modelDistanceBits[modelIndex >> 5] & (1 << (modelIndex & 0x1F))) != 0)
+     {
+@@ -2325,75 +2237,35 @@ void __cdecl R_Stream_SortCmd(_BYTE *data)
+     R_StreamUpdate_EndQuerySort(cmd->diskOrder);
+ }
+ 
+-// aislop
+-struct importance_and_offset_pred
+-{
+-    bool operator()(int a, int b) const
+-    {
+-        // Compare based on importance stored in streamFrontendGlob
+-        return streamFrontendGlob.imageImportanceBits[a - 4064] > streamFrontendGlob.imageImportanceBits[b - 4064];
+-    }
+-};
+-
+ void __cdecl R_StreamUpdate_EndQuerySort(bool diskOrder)
+ {
+-    int index; // [esp+A0h] [ebp-8h]
+-    int imagePartIndex; // [esp+A4h] [ebp-4h]
+-
+     PROF_SCOPED("R_Stream EndQuerySort");
+-    NX_SORTED_LIST_LOCK();
+-
+-    index = 0;
+-    while (index < streamFrontendGlob.totalBytesWanted)
+-    {
+-        imagePartIndex = *(int *)((char *)&streamFrontendGlob.sortedImages[index] + 2);
+-        // nx-port: a debug-build consistency check (retail ships without it). The
+-        // sort runs on a worker beside the frontend's importance pass, and an entry
+-        // can briefly lack its bit; the next pass re-adds or drops it. Fatal here
+-        // (asserts break on the Switch), it crashed mid-match on mp_array.
+-#ifndef KISAK_64BIT
+-        if ((streamFrontendGlob.imageInSortedListBits[imagePartIndex >> 5]
+-            & (1 << (BYTE2(streamFrontendGlob.sortedImages[index]) & 0x1F))) == 0
+-            && !Assert_MyHandler(
+-                "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_stream.cpp",
+-                4178,
+-                0,
+-                "%s",
+-                "streamFrontendGlob.imageInSortedListBits[ BIT_INDEX_32( imagePartIndex ) ] & BIT_MASK_32( imagePartIndex )"))
+-        {
+-            __debugbreak();
+-        }
+-#endif
+-        if ((streamFrontendGlob.dynamicImageImportanceBits[(imagePartIndex >> 5) - 4064] & (1 << (imagePartIndex & 0x1F))) != 0)
+-        {
+-            ++index;
+-        }
++    std::lock_guard<std::mutex> guard(streamListMutex);
++    auto &g = streamFrontendGlob;
++    // Compact in place. Never turn a malformed entry into a bitset offset.
++    int kept = 0;
++    if (static_cast<unsigned>(g.sortedImageCount) > STREAM_IMAGES) {
++        memset(g.imageInSortedListBits, 0, sizeof(g.imageInSortedListBits));
++        g.sortedImageCount = 0;
++        return;
++    }
++    for (int i = 0; i < g.sortedImageCount; ++i) {
++        const int id = g.sortedImages[i];
++        if (static_cast<unsigned>(id) >= STREAM_IMAGES) continue;
++        const unsigned mask = 1u << (id & 31);
++        if (g.imageImportanceBits[id >> 5] & mask)
++            g.sortedImages[kept++] = id;
+         else
+-        {
+-            *(int *)((char *)&streamFrontendGlob.sortedImages[index] + 2) = *(int *)((char *)&streamFrontendGlob.sortedImages[--streamFrontendGlob.totalBytesWanted]
+-                + 2);
+-            streamFrontendGlob.imageInSortedListBits[imagePartIndex >> 5] &= ~(1 << (imagePartIndex & 0x1F));
+-        }
+-    }
+-    if (diskOrder)
+-    {
+-        if (streamFrontendGlob.diskOrderImagesNeedSorting || streamFrontendGlob.forceDiskOrder)
+-        {
+-            //std::_Sort<int *, int, importance_and_offset_pred>(
+-            //    (int *)((char *)streamFrontendGlob.sortedImages + 2),
+-            //    (int *)((char *)&streamFrontendGlob.sortedImages[streamFrontendGlob.totalBytesWanted] + 2),
+-            //    (4 * streamFrontendGlob.totalBytesWanted) >> 2,
+-            //    0);
+-
+-            std::sort((int *)((char *)streamFrontendGlob.sortedImages + 2), (int *)((char *)&streamFrontendGlob.sortedImages[streamFrontendGlob.totalBytesWanted] + 2), importance_and_offset_pred{});
+-
+-            streamFrontendGlob.diskOrderImagesNeedSorting = 0;
+-        }
+-    }
+-    else
+-    {
+-        importance_merge_sort((int *)((char *)streamFrontendGlob.sortedImages + 2), streamFrontendGlob.totalBytesWanted);
++            g.imageInSortedListBits[id >> 5] &= ~mask;
+     }
++    g.sortedImageCount = kept;
++    if (diskOrder && !g.diskOrderImagesNeedSorting && !g.forceDiskOrder) return;
++    auto higher = [&g](int a, int b) {
++        return g.imageImportance[a] > g.imageImportance[b];
++    };
++    if (!std::is_sorted(g.sortedImages, g.sortedImages + kept, higher))
++        std::sort(g.sortedImages, g.sortedImages + kept, higher);
++    g.diskOrderImagesNeedSorting = false;
+ }
+ 
+ void __cdecl R_Stream_CombineCmd()
+@@ -2402,6 +2274,19 @@ void __cdecl R_Stream_CombineCmd()
+     R_StreamUpdate_CombineImportance();
+ }
+ 
++template<class Visitor>
++static void R_Stream_ForActiveModels(const StreamFrontendGlob &g, Visitor visit)
++{
++    for (unsigned word=0; word<STREAM_MODEL_WORDS; ++word) {
++        unsigned bits=g.modelDistanceBits[word] | g.dynamicModelDistanceBits[word];
++        while (bits) {
++            const unsigned index=word*32u+std::countr_zero(bits);
++            bits &= bits-1u;
++            if (index<STREAM_MODELS) visit(index);
++        }
++    }
++}
++
+ void R_StreamUpdate_CombineImportance()
+ {
+     float distSq; // [esp+4h] [ebp-104h]
+@@ -2413,14 +2298,13 @@ void R_StreamUpdate_CombineImportance()
+     unsigned int staticBit; // [esp+F4h] [ebp-14h]
+     unsigned int dynamicBit; // [esp+F8h] [ebp-10h]
+     unsigned int mask; // [esp+100h] [ebp-8h]
+-    unsigned int modelIndex; // [esp+104h] [ebp-4h]
+ 
+     {
+         PROF_SCOPED("R_Stream combine xmodels");
+ 
+-        for (modelIndex = 0; modelIndex < 1000; ++modelIndex)
++        R_Stream_ForActiveModels(streamFrontendGlob, [&](unsigned modelIndex)
+         {
+-            mask = 1 << (modelIndex & 0x1F);
++            mask = 1u << (modelIndex & 0x1F);
+             staticBit = mask & streamFrontendGlob.modelDistanceBits[modelIndex >> 5];
+             dynamicBit = mask & streamFrontendGlob.dynamicModelDistanceBits[modelIndex >> 5];
+             if ((dynamicBit & staticBit) != 0)
+@@ -2457,7 +2341,7 @@ void R_StreamUpdate_CombineImportance()
+                 }
+                 R_StreamUpdateForXModel(&modelb->entry, streamFrontendGlob.dynamicModelDistance[modelIndex]);
+             }
+-        }
++        });
+     }
+ 
+     {
+diff --git a/src/gfx_d3d/r_stream.h b/src/gfx_d3d/r_stream.h
+index fc5c367..c8d94a9 100644
+--- a/src/gfx_d3d/r_stream.h
++++ b/src/gfx_d3d/r_stream.h
+@@ -39,6 +39,14 @@ struct distance_data // sizeof=0x8
+                                         // R_StreamUpdateForBModel+E8/w ...
+ };
+ 
++// Runtime-only storage. Keep the index domains identical to the asset pools.
++constexpr int STREAM_IMAGES = 9216;
++constexpr int STREAM_MODELS = 4096;
++constexpr int STREAM_IMAGE_WORDS = (STREAM_IMAGES + 31) / 32;
++constexpr int STREAM_MODEL_WORDS = (STREAM_MODELS + 31) / 32;
++#include <mutex>
++extern std::mutex streamListMutex;
++
+ struct StreamFrontendGlob
+ {
+     void *mainBuffer;
+@@ -51,27 +59,19 @@ struct StreamFrontendGlob
+     unsigned int materialImportanceBits[128];
+     unsigned int materialTouchBits[128];
+     unsigned int materialPreventBits[128];
+-    float modelDistance[1000];
+-    _BYTE gap5620[96];
+-    unsigned int modelDistanceBits[32];
+-    float dynamicModelDistance[1000];
+-    _BYTE gap66A0[96];
+-    unsigned int dynamicModelDistanceBits[32];
+-    unsigned int modelTouchBits[32];
+-    unsigned int imageInSortedListBits[128];
+-    float imageImportance[4096];
+-    unsigned int imageImportanceBits[128];
+-    float dynamicImageImportance[4096];
+-    unsigned int dynamicImageImportanceBits[128];
+-    unsigned int dummy;
+-    _BYTE gapEE04[1440];
+-    unsigned int imageLoading[128];
+-    unsigned int imageUseBits[128];
+-    unsigned int imageForceBits[128];
+-    _BYTE gapF9A4[16];
+-    unsigned int imageInitialBits[128];
+-    _BYTE gapFBB4[16];
+-    unsigned int imageTouchBits[2][132];
++    float modelDistance[STREAM_MODELS];
++    unsigned int modelDistanceBits[STREAM_MODEL_WORDS];
++    float dynamicModelDistance[STREAM_MODELS];
++    unsigned int dynamicModelDistanceBits[STREAM_MODEL_WORDS];
++    unsigned int modelTouchBits[STREAM_MODEL_WORDS];
++    unsigned int imageInSortedListBits[STREAM_IMAGE_WORDS];
++    float imageImportance[STREAM_IMAGES];
++    unsigned int imageImportanceBits[STREAM_IMAGE_WORDS];
++    unsigned int imageLoading[STREAM_IMAGE_WORDS];
++    unsigned int imageUseBits[STREAM_IMAGE_WORDS];
++    unsigned int imageForceBits[STREAM_IMAGE_WORDS];
++    unsigned int imageInitialBits[STREAM_IMAGE_WORDS];
++    unsigned int imageTouchBits[2][STREAM_IMAGE_WORDS];
+     int activeImageTouchBits;
+     float touchedImageImportance;
+     float initialImageImportance;
+@@ -81,14 +81,9 @@ struct StreamFrontendGlob
+     int initialLoadAllocFailures;
+     bool preloadCancelled;
+     bool diskOrderImagesNeedSorting;
+-    __declspec(align(1)) int sortedImages[4096];
+-    _declspec(align(1)) int sortedImageCount;
+-    bool calculateTotalBytesWanted;
+-    _BYTE gap14003[74];
+-    _BYTE gap1400311[435];
+-    int totalBytesWanted;
++    int sortedImages[STREAM_IMAGES];
++    int sortedImageCount;
+     char syncThing;
+-    __declspec(align(4)) _BYTE gap14208[4];
+     volatile int queryClient;
+     volatile int queryInProgress;
+     bool diskOrder;
+@@ -181,9 +176,6 @@ void __cdecl R_StreamUpdate_Idle();
+ void __cdecl R_StreamUpdate_CompletePreload(void (__cdecl *pumpfunc)());
+ char __cdecl R_StreamUpdate(const float *viewPos);
+ void __cdecl R_Stream_AddImagePartImportance(int imagePartIndex, float importance);
+-void __cdecl importance_swap_func(int *a, int *b);
+-bool __cdecl importance_compare_func(int a, int b);
+-void __cdecl importance_merge_sort(void **list, int list_count);
+ void __cdecl R_StreamUpdate_EndQuery();
+ void R_StreamUpdate_EndQuery_Internal();
+ char __cdecl R_StreamRequestImageAllocation(
+@@ -264,4 +256,4 @@ int __cdecl r_stream_combineCallback(jqBatch *batch);
+ int __cdecl r_stream_updateCallback(jqBatch *batch);
+ void __cdecl R_StreamUpdateStatic(const float *viewPos, float maxDistSq, float *distanceScale);
+ 
+-extern StreamFrontendGlob streamFrontendGlob;
+\ No newline at end of file
++extern StreamFrontendGlob streamFrontendGlob;
+diff --git a/src/gfx_d3d/r_streamalloc.cpp b/src/gfx_d3d/r_streamalloc.cpp
+index d583b95..90d1bd1 100644
+--- a/src/gfx_d3d/r_streamalloc.cpp
++++ b/src/gfx_d3d/r_streamalloc.cpp
+@@ -102,7 +102,12 @@ void __cdecl R_StreamAlloc_Unlock()
+ char __cdecl R_StreamAlloc_CanAllocate(int size, float importance, GfxImage **unloadImage)
+ {
+     *unloadImage = 0;
++#ifdef BO1_LOCAL_MODULES
++    if (static_cast<long long>(size)+Image_TrackBytes <= InterlockedCompareExchange(
++        reinterpret_cast<volatile LONG*>(&streamFrontendGlob.mainBufferSize),0,0))
++#else
+     if ( size + Image_TrackBytes <= streamFrontendGlob.mainBufferSize )
++#endif
+         return 1;
+     else
+         return R_StreamAlloc_FreeImageByImportance(size, importance, unloadImage);
+@@ -115,17 +120,20 @@ char __cdecl R_StreamAlloc_FreeImageByImportance(int size, float importance, Gfx
+     signed int imagePartIndex; // [esp+8h] [ebp-18h]
+     int sortIndex; // [esp+Ch] [ebp-14h]
+ 
++    std::lock_guard<std::mutex> guard(streamListMutex);
++    if (static_cast<unsigned>(streamFrontendGlob.sortedImageCount) > STREAM_IMAGES) return 0;
+     sacrificeImage = 0;
+-    for ( sortIndex = streamFrontendGlob.totalBytesWanted - 1; sortIndex >= 0; --sortIndex )
++    for ( sortIndex = streamFrontendGlob.sortedImageCount - 1; sortIndex >= 0; --sortIndex )
+     {
+-        imagePartIndex = *(int *)((char *)&streamFrontendGlob.sortedImages[sortIndex] + 2);
+-        if ( (streamFrontendGlob.imageUseBits[(imagePartIndex >> 5) - 4] & (1 << (imagePartIndex & 0x1F))) != 0
++        imagePartIndex = streamFrontendGlob.sortedImages[sortIndex];
++        if (static_cast<unsigned>(imagePartIndex) >= STREAM_IMAGES) continue;
++        if ( (streamFrontendGlob.imageUseBits[(imagePartIndex >> 5)] & (1 << (imagePartIndex & 0x1F))) != 0
+             && (importance == 3.4028235e38
+              || (streamFrontendGlob.imageForceBits[imagePartIndex >> 5] & (1 << (imagePartIndex & 0x1F))) == 0) )
+         {
+-            if ( *(float *)&streamFrontendGlob.imageImportanceBits[imagePartIndex - 4064] >= importance )
++            if ( streamFrontendGlob.imageImportance[imagePartIndex] >= importance )
+                 break;
+-            if ( (streamFrontendGlob.imageLoading[(imagePartIndex >> 5) - 8] & (1 << (imagePartIndex & 0x1F))) == 0 )
++            if ( (streamFrontendGlob.imageLoading[(imagePartIndex >> 5)] & (1 << (imagePartIndex & 0x1F))) == 0 )
+             {
+                 image = DB_GetImageAtIndex(imagePartIndex);
+                 if ( image->entry.streaming )
+@@ -161,28 +169,13 @@ unsigned __int8 *__cdecl R_StreamAlloc_FreeImage(GfxImage *image, int imagePart,
+     int imagePartIndex; // [esp+0h] [ebp-4h]
+ 
+     imagePartIndex = DB_GetImageIndex(image);
+-    streamFrontendGlob.imageUseBits[(imagePartIndex >> 5) - 4] &= ~(1 << (imagePartIndex & 0x1F));
++    streamFrontendGlob.imageUseBits[(imagePartIndex >> 5)] &= ~(1 << (imagePartIndex & 0x1F));
+     *freedSize = 0;
+     return 0;
+ }
+ 
+ void __cdecl R_StreamAlloc_Flush()
+ {
+-    unsigned int useBits; // [esp+0h] [ebp-10h]
+-    int bitIndex; // [esp+4h] [ebp-Ch]
+-    int index; // [esp+Ch] [ebp-4h]
+-
+-    for ( index = 0; index < 132; ++index )
+-    {
+-        useBits = streamFrontendGlob.imageUseBits[index - 4];
+-        if ( useBits )
+-        {
+-            for ( bitIndex = 0; bitIndex < 32; ++bitIndex )
+-            {
+-                if ( (useBits & (1 << (bitIndex & 0x1F))) != 0 )
+-                    streamFrontendGlob.imageUseBits[((bitIndex + 32 * index) >> 5) - 4] &= ~(1 << ((bitIndex + 32 * index) & 0x1F));
+-            }
+-        }
+-    }
++    memset(streamFrontendGlob.imageUseBits, 0, sizeof(streamFrontendGlob.imageUseBits));
+ }
+ 
+diff --git a/src/gfx_d3d/r_texturemem.cpp b/src/gfx_d3d/r_texturemem.cpp
+index 124b697..98b5e3b 100644
+--- a/src/gfx_d3d/r_texturemem.cpp
++++ b/src/gfx_d3d/r_texturemem.cpp
+@@ -3,6 +3,76 @@
+ #include "r_init.h"
+ #include <qcommon/common.h>
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <dxgi1_4.h>
++#include <win32/bo1_local.h>
++#include "r_stream.h"
++#include "r_image.h"
++#include <algorithm>
++#include <mutex>
++namespace {
++IDXGIAdapter3* budgetAdapter() {
++    D3DADAPTER_IDENTIFIER9 id{};
++    if (!dx.d3d9 || FAILED(dx.d3d9->GetAdapterIdentifier(dx.adapterIndex,0,&id))) return nullptr;
++    IDXGIFactory1 *f=nullptr;
++    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return nullptr;
++    IDXGIAdapter3 *chosen=nullptr;
++    for(UINT i=0;!chosen;++i) {
++        IDXGIAdapter1 *a=nullptr;
++        if(f->EnumAdapters1(i,&a)!=S_OK) break;
++        DXGI_ADAPTER_DESC1 desc{};
++        if(SUCCEEDED(a->GetDesc1(&desc)) && desc.VendorId==id.VendorId &&
++           desc.DeviceId==id.DeviceId && desc.SubSysId==id.SubSysId)
++            a->QueryInterface(IID_PPV_ARGS(&chosen));
++        a->Release();
++    }
++    f->Release();
++    return chosen;
++}
++}
++// Only called during renderer setup and from the main frame. Streaming
++// workers read a single atomic value; they never call the display driver.
++unsigned BO1_TextureRoom(bool init) {
++    static std::mutex lock;
++    static DWORD sampled;
++    static IDXGIAdapter3* adapter;
++    constexpr unsigned long long mb=1048576;
++    if (!BO1_Local()) return 0;
++    std::unique_lock<std::mutex> guard(lock,std::defer_lock);
++    if(init) guard.lock();
++    else if(!guard.try_lock()) return 0;
++    if(!dx.device || (!init && !adapter)) return 0;
++    const DWORD now=GetTickCount();
++    if (!init && now-sampled<2000) return 0;
++    sampled=now;
++    if(init) {
++        if(adapter) adapter->Release();
++        adapter=budgetAdapter();
++    }
++    MEMORYSTATUSEX ram{sizeof(ram)};
++    if(!GlobalMemoryStatusEx(&ram)) return 0;
++    DXGI_QUERY_VIDEO_MEMORY_INFO gpu{};
++    const bool valid=adapter && SUCCEEDED(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&gpu)) && gpu.Budget;
++    if(!valid && !init) return 0;
++    const auto used=static_cast<unsigned long long>((std::max)(Image_TrackBytes,0));
++    // Leave room for non-texture resources, host copies and contiguous
++    // allocations in this 32-bit engine. A budget is not a reservation.
++    const auto limit=valid ? gpu.Budget*3/4 : static_cast<unsigned long long>(dx.device->GetAvailableTextureMem())*3/4;
++    const auto occupied=valid ? gpu.CurrentUsage : 0ull;
++    const auto available=limit>occupied ? used+(limit-occupied) : used-(std::min)(used,occupied-limit);
++    const auto host=used+(std::min)(ram.ullAvailVirtual/3,ram.ullAvailPhys/4);
++    const auto bytes=(std::min)(0x7fffffffull,(std::min)(available,host));
++    const int stream=int((std::max)(bytes,mb));
++    InterlockedExchange(reinterpret_cast<volatile LONG*>(&streamFrontendGlob.mainBufferSize),stream);
++    if(init) {
++        char msg[128];
++        sprintf_s(msg,"textures %s budgetMB=%llu usageMB=%llu streamMB=%d",valid?"DXGI":"D3D9",
++                  gpu.Budget/mb,gpu.CurrentUsage/mb,stream>>20);
++        BO1_Trace(msg);
++    }
++    return unsigned((std::max)(1ull,available/mb));
++}
++#endif
+ DDraw ddraw;
+ 
+ DDraw *DDraw::Instance()
+@@ -34,6 +104,9 @@ unsigned int __cdecl R_AvailableTextureMemory()
+     {
+         __debugbreak();
+     }
++#ifdef BO1_LOCAL_MODULES
++    if (auto mb=BO1_TextureRoom(true)) return mb;
++#endif
+     vidMemInMegs = R_VideoMemory();
+     //texMemInMegs = (unsigned int)((int (__thiscall *)(IDirect3DDevice9 *, IDirect3DDevice9 *))dx.device->GetAvailableTextureMem)(
+     //                                                             dx.device,
+diff --git a/src/gfx_d3d/rb_backend.cpp b/src/gfx_d3d/rb_backend.cpp
+index e574f5d..110b88f 100644
+--- a/src/gfx_d3d/rb_backend.cpp
++++ b/src/gfx_d3d/rb_backend.cpp
+@@ -1,4 +1,21 @@
+ #include "rb_backend.h"
++#ifdef BO1_LOCAL_MODULES
++#include <database/db_registry.h>
++#include "r_rendercmds.h"
++#include <cstdlib>
++extern bool BO1_WaitDisplay();
++extern bool BO1_Closing();
++extern bool BO1_ParkedMenu();
++static volatile LONG qaPresents, qaPresentUs, qaSynced;
++int BO1_PresentSample(int &n, int &us) {
++    n=InterlockedExchange(&qaPresents,0);
++    us=InterlockedExchange(&qaPresentUs,0);
++    return InterlockedExchange(&qaSynced,0);
++}
++#endif
++#ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
++#include <win32/bo1_local.h>
++#endif
+ #ifdef NX_DXVK
+ #include <nx/nx_saltynx.h>
+ #endif
+@@ -458,6 +475,10 @@ void __cdecl RB_DrawSW4Quads(const Material *material, int ParticleCount)
+     RB_EndTessSurface();
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_buttons.inl"
++#include "bo1_sampling.inl"
++#endif
+ void __cdecl RB_DrawStretchPic(
+                 const Material *material,
+                 float x,
+@@ -475,6 +496,10 @@ void __cdecl RB_DrawStretchPic(
+ 
+     iassert(gfxCmdBufSourceState.viewMode == VIEW_MODE_2D);
+ 
++#ifdef BO1_LOCAL_MODULES
++    material=bo1pad::chartHD(material);
++    if(!material)return;
++#endif
+     RB_SetTessTechnique(material, 4u);
+     R_TrackPrims(&gfxCmdBufState.prim, statsTarget);
+     RB_CheckTessOverflow(4, 6);
+@@ -514,6 +539,10 @@ void __cdecl RB_DrawStretchPicW(
+ 
+     iassert(gfxCmdBufSourceState.viewMode == VIEW_MODE_2D);
+ 
++#ifdef BO1_LOCAL_MODULES
++    material=bo1pad::chartHD(material);
++    if(!material)return;
++#endif
+     RB_SetTessTechnique(material, 4u);
+     R_TrackPrims(&gfxCmdBufState.prim, statsTarget);
+     RB_CheckTessOverflow(4, 6);
+@@ -2797,7 +2826,7 @@ void __cdecl GetShiftColor(
+     }
+ }
+ 
+-#ifdef KISAK_NX
++#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
+ static float RB_TextGlyphTop(Font_s *font, const Glyph *glyph, unsigned int letter)
+ {
+     if (ValidGamePadButtonIcon(letter) && ValidGamePadButtonIcon(glyph->letter))
+@@ -3402,7 +3431,13 @@ void __cdecl DrawText2D(
+                             deltaX = (float)glyphOriginal->dx;
+                         }
+                         xAdj = (float)((float)glyph->x0 + decayOffset) * xScale;
+-#ifdef KISAK_NX
++#ifdef BO1_LOCAL_MODULES
++                        const bool padGlyph=bo1pad::padLetter(letter) && glyph->letter==letter;
++                        if(padGlyph) {
++                            xAdj=(decayOffset+.5f*(glyph->dx-glyph->pixelWidth))*xScale;
++                            yAdj=RB_TextGlyphTop(font,glyph,letter)*yScale;
++                        } else yAdj=glyph->y0*yScale;
++#elif defined(KISAK_NX)
+                         yAdj = RB_TextGlyphTop(font, glyph, letter) * yScale;
+ #else
+                         yAdj = (float)glyph->y0 * yScale;
+@@ -3437,6 +3472,21 @@ void __cdecl DrawText2D(
+                         }
+                         if ( !skipDrawing )
+                         {
++#ifdef BO1_LOCAL_MODULES
++                            Material *button=padGlyph ? bo1pad::glyphHD(font,glyph,letter) : nullptr;
++                            if(button) {
++                                if(!passIdx && (!bFlash || bFlashToggle)) {
++                                    const float side=float(glyph->dx<font->pixelHeight ? glyph->dx : font->pixelHeight);
++                                    const float px=xa+xAdj+.5f*(glyph->pixelWidth-side)*xScale;
++                                    const float py=ya+yAdj+.5f*(glyph->pixelHeight-side)*yScale;
++                                    RotateXY(cosAngle,sinAngle,startX,startY,px,py,&xRot,&yRot);
++                                    if(sinAngle==0 && cosAngle==1) {xRot=floorf(xRot+.5f);yRot=floorf(yRot+.5f);}
++                                    RB_DrawStretchPicRotate(button,xRot,yRot,w,side*xScale,
++                                        side*yScale,0,0,1,1,sinAngle,cosAngle,
++                                        finalColor.packed|0x00ffffffu,GFX_PRIM_STATS_HUD);
++                                }
++                            } else
++#endif
+                             if ( passIdx )
+                             {
+                                 if ( passIdx == 1 && ((renderFlags & 0x100) == 0 || subtitleAllowGlow) )
+@@ -3822,6 +3872,27 @@ double __cdecl RB_DrawHudIcon(
+     {
+         __debugbreak();
+     }
++#ifdef BO1_LOCAL_MODULES
++    if (bo1pad::tagged(text)) {
++        const auto *cap=R_GetCharacterGlyph(font,'H');
++        ya=y+(cap->y0+.5f*cap->pixelHeight)*yScale-.5f*h;
++        if(sinAngle==0 && cosAngle==1) {x=floorf(x+.5f);ya=floorf(ya+.5f);}
++        if (auto *icon=bo1pad::getIcon(bo1pad::iconId(text)))
++            RB_DrawStretchPicRotate(icon,x,ya,1.0f,w,h,0,0,1,1,sinAngle,cosAngle,
++                color|0x00ffffffu,GFX_PRIM_STATS_HUD);
++        else {
++            // Even without the optional atlas, preserve the Xbox equivalent.
++            static constexpr unsigned buttons[]={1,2,3,4,15,14,5,6,18,19,16,17,20,21,22,23};
++            unsigned t=bo1pad::iconId(text);
++            if(t>=bo1pad::xboxBase && t<bo1pad::fullTiles)t-=bo1pad::xboxBase;
++            unsigned button=t<16 ? buttons[t] : t>=24 && t<28 ? buttons[4+(t&1)] : t<20 ? 16 : 17;
++            auto *g=R_GetCharacterGlyph(font,button);
++            RB_DrawStretchPicRotate(font->material,x,ya,1.0f,w,h,g->s0,g->t0,g->s1,g->t1,
++                sinAngle,cosAngle,color|0x00ffffffu,GFX_PRIM_STATS_HUD);
++        }
++        return w;
++    }
++#endif
+     unsigned int iconHandle;   // nx-port: a R_TextIconHandle slot, not the pointer
+     memcpy(&iconHandle, text + 3, 4);
+     Material *iconMaterial = R_TextIconMaterial(iconHandle);
+@@ -4853,6 +4924,7 @@ void RB_SetVSync(bool enabled)
+ }
+ #endif
+ 
++static thread_local int n4FinishedViews;
+ void RB_SwapBuffers()
+ {
+     unsigned __int8 stereoActivated; // [esp+2Fh] [ebp-2Dh] BYREF
+@@ -4881,7 +4953,37 @@ void RB_SwapBuffers()
+             hr = 0;
+         else
+         {
+-            hr = dx.windows[dx.targetWindowIndex].swapChain->Present(0, 0, 0, 0, presentFlags);
++#if defined(KISAK_EXPERIMENTAL_SPLITSCREEN) && !defined(KISAK_NX)
++            extern void N4_Capture(IDirect3DSwapChain9 *, int);
++            N4_Capture(dx.windows[dx.targetWindowIndex].swapChain, n4FinishedViews);
++            n4FinishedViews = 0;
++#endif
++#ifdef BO1_LOCAL_MODULES
++            if (BO1_Local() && dx.targetWindowIndex==0) {
++                static const bool qa=std::getenv("BO1_N4_QA")!=nullptr;
++                // Submit the hidden loader's command queue as well. A parked
++                // menu sleeps in standby() and does not render any frames.
++                if (BO1_Closing() || BO1_ParkedMenu()) hr=D3D_OK;
++                else if (BO1_Standby()) hr=dx.device->Present(nullptr,nullptr,nullptr,nullptr);
++                else {
++                    LARGE_INTEGER start,finish,f;
++                    if (qa) QueryPerformanceCounter(&start);
++                    hr=dx.device->Present(nullptr,nullptr,nullptr,nullptr);
++                    if (SUCCEEDED(hr)) {
++                        const bool synced=BO1_WaitDisplay();
++                        if (qa) {
++                            QueryPerformanceCounter(&finish);
++                            QueryPerformanceFrequency(&f);
++                            if (synced) InterlockedIncrement(&qaSynced);
++                            InterlockedExchangeAdd(&qaPresentUs,LONG((finish.QuadPart-start.QuadPart)*1000000/f.QuadPart));
++                            InterlockedIncrement(&qaPresents);
++                        }
++                    }
++                }
++            }
++            else
++#endif
++                hr = dx.windows[dx.targetWindowIndex].swapChain->Present(0, 0, 0, 0, presentFlags);
+ #ifdef NX_DXVK
+             if (hr == D3D_OK)
+                 NX_SaltyNXFrame(vidConfig.sceneWidth, vidConfig.sceneHeight);
+@@ -4895,12 +4997,26 @@ void RB_SwapBuffers()
+ 
+     if ( dx.resizeWindow )
+     {
++#ifdef BO1_LOCAL_MODULES
++        if(BO1_Local()) BO1_Trace("device resize requested");
++#endif
+         R_ResizeWindow();
+         hr = -2005530520;
+     }
++#ifdef BO1_LOCAL_MODULES
++    // A final blank frame during teardown must not start another device
++    // recovery. The main thread is already stopping the resource workers.
++    if (hr!=D3D_OK && BO1_Closing()) {
++        Sys_SetD3DDeviceOKEvent();
++        return;
++    }
++#endif
+ 
+     if ( hr == -2005530520 )
+     {
++#ifdef BO1_LOCAL_MODULES
++        if(BO1_Local()) BO1_Trace(dx.resizeWindow ? "device resizing" : "device lost on present");
++#endif
+         Sys_ClearD3DDeviceOKEvent();
+         if ( !r_glob.isRenderingRemoteUpdate )
+         {
+@@ -4914,10 +5030,21 @@ void RB_SwapBuffers()
+ 
+     {
+         PROF_SCOPED("Win32 Msg Pump"); // LWSS ADD
++#ifdef BO1_LOCAL_PC
++        BO1_WindowFrame();
++#endif
+ 
+-        desiredShow = g_showCursor - 1;
+-        for (actualShow = ShowCursor(g_showCursor); actualShow != desiredShow; actualShow = ShowCursor(actualShow < desiredShow))
+-            ;
++#ifdef BO1_LOCAL_MODULES
++        static thread_local int lastCursor = -1;
++        if (lastCursor != int(g_showCursor)) {
++            lastCursor = int(g_showCursor);
++#endif
++            desiredShow = g_showCursor - 1;
++            for (actualShow = ShowCursor(g_showCursor); actualShow != desiredShow; actualShow = ShowCursor(actualShow < desiredShow))
++                ;
++#ifdef BO1_LOCAL_MODULES
++        }
++#endif
+         while (PeekMessageA(&msg, 0, 0, 0, 0))
+         {
+             if (!GetMessageA(&msg, 0, 0, 0))
+@@ -4946,6 +5073,17 @@ void RB_SwapBuffers()
+     {
+         while ( hr )
+         {
++#ifdef BO1_LOCAL_MODULES
++            if (BO1_Closing()) {
++                if (assets_released) {
++                    DB_EndRecoverLostDevice();
++                    R_AbortRenderCommands();
++                }
++                Sys_SetD3DDeviceOKEvent();
++                BO1_Trace("leaving device recovery on exit");
++                return;
++            }
++#endif
+             hr = dx.device->TestCooperativeLevel();
+             if ( dx.resizeWindow )
+             {
+@@ -4972,11 +5110,15 @@ void RB_SwapBuffers()
+                 }
+                 if ( R_RecoverLostDevice() )
+                     assets_released = 0;
++#ifdef BO1_LOCAL_MODULES
++                else if (BO1_Local()) Sleep(50);
++#endif
+             }
+-            else if ( hr )
++            else if ( FAILED(hr) )
+             {
+                 Com_Error(ERR_FATAL, "Direct3DDevice9::Present failed: %s (%d)\n", R_ErrorDescription(hr), hr);
+             }
++            else hr=D3D_OK;
+ 
+             PROF_SCOPED("(#2) Win32 Msg Pump"); // LWSS ADD
+ 
+@@ -4991,7 +5133,7 @@ void RB_SwapBuffers()
+         }
+         Sys_SetD3DDeviceOKEvent();
+     }
+-    else if ( hr )
++    else if ( FAILED(hr) )
+     {
+         if ( r_glob.isRenderingRemoteUpdate )
+             Sys_LeaveCriticalSection(CRITSECT_DBHASH);
+@@ -5467,7 +5609,12 @@ void     RB_RenderThread(unsigned int threadContext)
+         Sys_StopRenderer();
+         Sys_StartRenderer();
+ 
++#ifdef BO1_LOCAL_MODULES
++        extern bool BO1_WaitRenderWork(bool);
++        if (BO1_Local() ? BO1_WaitRenderWork(BO1_ParkedMenu() && !BO1_Closing()) : Sys_WaitBackendEvent(1))
++#else
+         if ( Sys_WaitBackendEvent(1) )
++#endif
+         {
+             data = Sys_RendererSleep();
+             if (data)
+@@ -5588,6 +5735,7 @@ void __cdecl RB_RenderCommandFrame(const GfxBackEndData *data)
+         RB_BeginFrame((GfxBackEndData *)data);
+         RB_DrawComposites();
+         RB_Draw3D();
++        n4FinishedViews = data->viewInfoCount;
+         drawType = backEndData->drawType;
+         RB_CallExecuteRenderCommands();
+         rb_execCmdsMS = Sys_Milliseconds() - renderStartMS;
+diff --git a/src/gfx_d3d/rb_corona.cpp b/src/gfx_d3d/rb_corona.cpp
+index 92d6a6e..e1ebf36 100644
+--- a/src/gfx_d3d/rb_corona.cpp
++++ b/src/gfx_d3d/rb_corona.cpp
+@@ -486,8 +486,21 @@ void __cdecl RB_DrawCoronaQuerySprite(Corona *corona)
+             error = 0;
+             if ( corona->queryIssued[queryIndex] )
+             {
++#ifdef BO1_LOCAL_MODULES
++                // Keep the previous visibility while either half of the
++                // sample is pending. Do not flush or reuse a pending query.
++                const HRESULT visible=corona->query[queryIndex]->GetData(&numVisible,sizeof(numVisible),0);
++                if (visible==S_FALSE) return;
++                const HRESULT total=corona->queryMax[queryIndex]->GetData(&totalPixels,sizeof(totalPixels),0);
++                if (total==S_FALSE) return;
++                if (FAILED(visible) || FAILED(total)) {
++                    corona->queryIssued[queryIndex]=0;
++                    return;
++                }
++#else
+                 numVisible = RB_HW_ReadOcclusionQuery(corona->query[queryIndex]);
+                 totalPixels = RB_HW_ReadOcclusionQuery(corona->queryMax[queryIndex]);
++#endif
+                 if ( numVisible == -1 || totalPixels == -1 )
+                     error = 1;
+                 if ( numVisible > totalPixels )
+@@ -787,4 +800,4 @@ void __cdecl RB_DrawWaypoint(
+         if (tess.indexCount)
+             RB_EndTessSurface();
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/src/gfx_d3d/rb_sky.cpp b/src/gfx_d3d/rb_sky.cpp
+index 9ad666e..e137fcb 100644
+--- a/src/gfx_d3d/rb_sky.cpp
++++ b/src/gfx_d3d/rb_sky.cpp
+@@ -214,6 +214,16 @@ void __cdecl RB_DrawSunQuerySprite(SunFlareDynamic *sunFlare)
+         RB_UpdateSunVisibilityWithoutQuery(sunFlare);
+         return;
+     }
++#ifdef BO1_LOCAL_MODULES
++    // Leave this slot in flight and keep the last good visibility. Do this
++    // before emitting any geometry so a pending query cannot leak a quad.
++    unsigned samples=0;
++    if (sunFlare->sunQueryIssued[queryIndex]) {
++        HRESULT status=sunFlare->sunQuery[queryIndex]->GetData(&samples,sizeof(samples),0);
++        if (status==S_FALSE) return;
++        if (FAILED(status)) samples=~0u;
++    }
++#endif
+     RB_SetTessTechnique(rgp.additiveMaterial, 4u);
+     R_TrackPrims(&gfxCmdBufState.prim, GFX_PRIM_STATS_FX);
+     RB_SetIdentity();
+@@ -223,7 +233,11 @@ void __cdecl RB_DrawSunQuerySprite(SunFlareDynamic *sunFlare)
+         (GfxColor)-16777216);
+     if (sunFlare->sunQueryIssued[queryIndex])
+     {
++#ifdef BO1_LOCAL_MODULES
++        drawnSampleCount = samples;
++#else
+         drawnSampleCount = RB_HW_ReadOcclusionQuery(sunFlare->sunQuery[queryIndex]);
++#endif
+         if (drawnSampleCount == -1)
+             sunFlare->error = 1;
+         sunSpriteSamples = dx.sunSpriteSamples;

@@ -1,0 +1,287 @@
+diff --git a/src/EffectsCore/fx_marks.cpp b/src/EffectsCore/fx_marks.cpp
+index 944c818..a554c6e 100644
+--- a/src/EffectsCore/fx_marks.cpp
++++ b/src/EffectsCore/fx_marks.cpp
+@@ -1,5 +1,6 @@
+ #include <universal/local_client_limits.h>
+ #include "fx_marks.h"
++#include <gfx_d3d/mark_bones.h>
+ #include <cstddef>
+ #include <universal/assertive.h>
+ #include <universal/q_shared.h>
+@@ -79,8 +80,68 @@ unsigned __int8 __cdecl FX_MarkGetFadedAlpha(const FxMark *mark)
+     return v1;
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <win32/native4_qa.h>
++#include <win32/bo1_local.h>
++// Run against the actual Release conversion functions, without modifying any live skeleton.
++static bool TestMarkPose()
++{
++    DObjAnimMat base{}, pose[2]{};
++    base.quat[3] = 1.f;
++    base.transWeight = 2.f;
++    pose[1] = base;
++    pose[1].trans[0] = 17.f;
++    XModel first{}, second{};
++    first.numBones = second.numBones = 1;
++    second.baseMat = &base;
++    XModel *parts[] = {&first, &second};
++    DObj obj{};
++    obj.localModels = parts;
++    obj.numBones = obj.numModels = 2;
++    FxMark mark{};
++    mark.context.modelTypeAndSurf = 0xc1;
++    float transform[4][3]{};
++    auto draw = [&]() {
++        return FX_GenerateMarkVertsForMark_MatrixFromAnim(&mark, &obj, pose, obj.hidePartBits, transform);
++    };
++    if (!draw() || transform[3][0] != 17.f) return false;
++    unsigned nan = 0x7fc00001u, inf = 0x7f800000u;
++    for (float &q : base.quat) {
++        float original = q;
++        std::memcpy(&q, &nan, sizeof(nan));
++        if (draw()) return false;
++        q = original;
++    }
++    std::memcpy(&pose[1].transWeight, &inf, sizeof(inf));
++    if (draw()) return false;
++    pose[1] = base;
++    std::memcpy(&pose[1].trans[1], &nan, sizeof(nan));
++    if (draw()) return false;
++    pose[1] = base;
++    obj.hidePartBits[0] = 0x40000000u;
++    if (draw()) return false;
++    obj.hidePartBits[0] = 0;
++    mark.context.lmapIndex = 1;
++    if (draw()) return false;
++    mark.context.lmapIndex = 0;
++    obj.numBones = 1;
++    if (draw()) return false;
++    obj.numBones = 2;
++    second.baseMat = nullptr;
++    if (draw()) return false;
++    second.baseMat = &base;
++    return draw();
++}
++#endif
++
+ void __cdecl FX_InitMarksSystem(FxMarksSystem *marksSystem)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (N4_BackgroundTest() && std::getenv("BO1_QA_MARKS")) {
++        if (!TestMarkPose()) N4_TestFailure("mark pose regression failed");
++        BO1_Trace("mark pose regression OK");
++    }
++#endif
+     int pointIndex; // [esp+8h] [ebp-10h]
+     unsigned int markIndex; // [esp+Ch] [ebp-Ch]
+     int triIndex; // [esp+10h] [ebp-8h]
+@@ -1504,18 +1565,7 @@ void __cdecl FX_MarkEntDetachMatchingBones(
+         if ( (mark->context.modelTypeAndSurf & 0xC0) == 0xC0 )
+         {
+             markBoneIndex = mark->context.lmapIndex;
+-            if ( markBoneIndex >> 5 >= 5
+-                && !Assert_MyHandler(
+-                            "C:\\projects_pc\\cod\\codsrc\\src\\EffectsCore\\fx_marks.cpp",
+-                            1284,
+-                            0,
+-                            "%s\n\t(markBoneIndex) = %i",
+-                            "((markBoneIndex >> 5) < DOBJ_MAX_PART_BITS)",
+-                            markBoneIndex) )
+-            {
+-                __debugbreak();
+-            }
+-            if ( (mark->context.modelTypeAndSurf & 0x3F) != 0 )
++            if (markBoneIndex >= 160 || (mark->context.modelTypeAndSurf & 0x3F) != 0)
+             {
+                 FX_FreeMark(marksSystem, mark);
+             }
+@@ -2618,6 +2668,7 @@ void __cdecl FX_GenerateMarkVertsForEntDObj(
+         system = (FxSystem *)FX_GetSystem(localClientNum);
+         camera = system;
+         R_MarkUtil_GetDObjAnimMatAndHideParts(dobj, pose, &boneMtxList, hidePartBits);
++        if (!boneMtxList) return;
+         FX_GenerateMarkVertsForList_EntDObj(
+             marksSystem,
+             entMarkListHead,
+@@ -2646,7 +2697,6 @@ char __cdecl FX_GenerateMarkVertsForList_EntDObj(
+                 const GfxLight *visibleLights,
+                 int visibleLightCount)
+ {
+-    int dObjModelIndexForMark; // [esp+158h] [ebp-68h]
+     int frameTime; // [esp+15Ch] [ebp-64h]
+     FxMark *mark; // [esp+160h] [ebp-60h]
+     FxActiveMarkSurf drawSurf; // [esp+164h] [ebp-5Ch] BYREF
+@@ -2662,19 +2712,14 @@ char __cdecl FX_GenerateMarkVertsForList_EntDObj(
+         mark->ageMsec += frameTime;
+         if ( !FX_MarkIsAlphaFadedOut(mark) && (mark->context.modelTypeAndSurf & 0xC0) == 0xC0 )
+         {
+-            dObjModelIndexForMark = mark->context.modelTypeAndSurf & 0x3F;
+-            if ( dObjModelIndexForMark < DObjGetNumModels(dobj) )
++            // Validate before Begin reserves vertices or advances the draw counters.
++            // A hidden or stale mark cannot prevent the rest of the list rendering.
++            if (FX_GenerateMarkVertsForMark_MatrixFromAnim(mark, dobj, boneMtxList, hidePartBits, transformMatrix))
+             {
+                 if ( !FX_GenerateMarkVertsForMark_Begin(marksSystem, mark, indexCount, &baseVertex, &drawSurf) )
+                     return 0;
+                 FX_GenerateMarkVertsForMark_SetLightHandle(&drawSurf, lightHandleOverride);
+                 FX_GenerateMarkVertsForMark_SetReflectionProbeIndex(&drawSurf, reflectionProbeIndexOverride);
+-                FX_GenerateMarkVertsForMark_MatrixFromAnim(
+-                    mark,
+-                    dobj,
+-                    boneMtxList,
+-                    camera->origin,
+-                    transformMatrix);
+                 FX_GenerateMarkVertsForMark_FinishAnimated(
+                     marksSystem,
+                     mark,
+@@ -2689,42 +2734,45 @@ char __cdecl FX_GenerateMarkVertsForList_EntDObj(
+     return 1;
+ }
+ 
+-void    FX_GenerateMarkVertsForMark_MatrixFromAnim(
++bool FX_GenerateMarkVertsForMark_MatrixFromAnim(
+                 const FxMark *mark,
+                 const DObj *dobj,
+                 const DObjAnimMat *boneMtxList,
+-                const float *viewOffset,
++                const unsigned int *hidePartBits,
+                 float (*outTransform)[3])
+ {
+-    // Both modes need full, separately owned skeletal matrices. The old MP
+-    // decompilation cast the last row of a 4x3 matrix to a 64-byte skeletal
+-    // matrix and 3-float vectors to 4x3 outputs, overwriting the stack.
+-    if (!dobj && !Assert_MyHandler(__FILE__, __LINE__, 0, "%s", "dobj"))
+-        __debugbreak();
+-    if (!boneMtxList && !Assert_MyHandler(__FILE__, __LINE__, 0, "%s", "boneMtxList"))
+-        __debugbreak();
++    if (!mark || !dobj || !dobj->localModels || !boneMtxList || !outTransform) return false;
+     const int modelIndex = mark->context.modelTypeAndSurf & 0x3F;
+-    if (modelIndex >= DObjGetNumModels(dobj)
+-        && !Assert_MyHandler(__FILE__, __LINE__, 0, "%s", "modelIndex < DObjGetNumModels(dobj)"))
+-        __debugbreak();
++    if (modelIndex >= dobj->numModels || dobj->numModels > 32) return false;
+     const int boneIndex = mark->context.lmapIndex;
+     int baseBoneIndex = 0;
+-    for (int modelIter = 0; modelIter != modelIndex; ++modelIter)
+-        baseBoneIndex += XModelNumBones(DObjGetModel(dobj, modelIter));
++    for (int i = 0; i < modelIndex; ++i) {
++        const XModel *part = DObjGetModel(dobj, i);
++        if (!part) return false;
++        baseBoneIndex += part->numBones;
++    }
++    const XModel *model = DObjGetModel(dobj, modelIndex);
++    if (!model || !model->baseMat ||
++        !MarkBones::visible(baseBoneIndex, boneIndex, model->numBones, dobj->numBones, hidePartBits)) return false;
++    // Convert exactly the snapshots we checked, even when poses are updated concurrently.
++    const DObjAnimMat base = model->baseMat[boneIndex];
++    const DObjAnimMat pose = boneMtxList[baseBoneIndex + boneIndex];
++    if (!MarkBones::valid(base) || !MarkBones::valid(pose)) return false;
+ 
+     DObjSkelMat boneSkelMat;
+     float bonePoseMatrix[4][3];
+-    ConvertQuatToSkelMat(&boneMtxList[baseBoneIndex + boneIndex], &boneSkelMat);
++    ConvertQuatToSkelMat(&pose, &boneSkelMat);
+     DObjSkelMatToMatrix43(&boneSkelMat, bonePoseMatrix);
+ 
+-    const XModel *model = DObjGetModel(dobj, modelIndex);
+-    const DObjAnimMat *basePose = XModelGetBasePose(model);
+     DObjSkelMat inverseBaseSkelMat;
+     float inverseBasePoseMatrix[4][3];
+-    ConvertQuatToInverseSkelMat(&basePose[boneIndex], &inverseBaseSkelMat);
++    ConvertQuatToInverseSkelMat(&base, &inverseBaseSkelMat);
+     DObjSkelMatToMatrix43(&inverseBaseSkelMat, inverseBasePoseMatrix);
+     MatrixMultiply43(inverseBasePoseMatrix, bonePoseMatrix, outTransform);
+-    (void)viewOffset;
++    for (int row = 0; row < 4; ++row)
++        for (int col = 0; col < 3; ++col)
++            if (!MarkBones::finite(outTransform[row][col])) return false;
++    return true;
+ }
+ 
+ void __cdecl ConvertQuatToInverseSkelMat(const DObjAnimMat *mat, DObjSkelMat *skelMat)
+diff --git a/src/EffectsCore/fx_marks.h b/src/EffectsCore/fx_marks.h
+index 1aff675..96a10cc 100644
+--- a/src/EffectsCore/fx_marks.h
++++ b/src/EffectsCore/fx_marks.h
+@@ -346,11 +346,11 @@ char __cdecl FX_GenerateMarkVertsForList_EntDObj(
+                 const GfxLight *visibleLights,
+                 int visibleLightCount);
+ // local variable allocation has failed, the output may be wrong!
+-void    FX_GenerateMarkVertsForMark_MatrixFromAnim(
++bool FX_GenerateMarkVertsForMark_MatrixFromAnim(
+                 const FxMark *mark,
+                 const DObj *dobj,
+                 const DObjAnimMat *boneMtxList,
+-                const float *viewOffset,
++                const unsigned int *hidePartBits,
+                 float (*outTransform)[3]);
+ void __cdecl ConvertQuatToInverseSkelMat(const DObjAnimMat *mat, DObjSkelMat *skelMat);
+ void __cdecl FX_GenerateMarkVertsForEntBrush(
+diff --git a/src/EffectsCore/fx_shared_guest.cpp b/src/EffectsCore/fx_shared_guest.cpp
+index dd4a5ad..e3a702e 100644
+--- a/src/EffectsCore/fx_shared_guest.cpp
++++ b/src/EffectsCore/fx_shared_guest.cpp
+@@ -1,3 +1,4 @@
++#include <client/splitscreen.h>
+ #include "fx_shared_guest.h"
+ #include "fx_system.h"
+ #include "fx_update.h"
+@@ -25,10 +26,14 @@
+ // threads. Private muzzle ownership is modified only after their worker wait.
+ static thread_local bool s_drawingGuestFx;
+ struct GuestMuzzleHandle { unsigned short owner = 0xFFFF; unsigned int unique = 0; };
+-static GuestMuzzleHandle s_guestMuzzles[64];
+-static unsigned int s_nextGuestMuzzle;
+-static bool s_haveGuestFireSequence;
+-static unsigned short s_guestFireSequence;
++static GuestMuzzleHandle muzzleSlots[MAX_LOCAL_CLIENTS][64];
++#define s_guestMuzzles (muzzleSlots[N4_Slot()])
++static unsigned int s_nextGuestMuzzleSlots[MAX_LOCAL_CLIENTS]{};
++#define s_nextGuestMuzzle (s_nextGuestMuzzleSlots[N4_Slot()])
++static bool s_haveGuestFireSequenceSlots[MAX_LOCAL_CLIENTS]{};
++#define s_haveGuestFireSequence (s_haveGuestFireSequenceSlots[N4_Slot()])
++static unsigned short fireSequenceSlots[MAX_LOCAL_CLIENTS];
++#define s_guestFireSequence (fireSequenceSlots[N4_Slot()])
+ 
+ bool FX_SplitGuestIsDrawing()
+ {
+@@ -42,13 +47,14 @@ bool FX_SplitGuestEffectVisible(const FxSystem *system, const FxEffect *effect)
+     // The upper gun's bolted flash belongs only to the upper view.
+     if (s_drawingGuestFx && effect->boltAndSortOrder.dobjHandle == 1536)
+         return false;
+-    for (const GuestMuzzleHandle &entry : s_guestMuzzles)
++    for (int slot = 1; slot < MAX_LOCAL_CLIENTS; ++slot)
++    for (const GuestMuzzleHandle &entry : muzzleSlots[slot])
+     {
+         if (entry.unique && effect->owner == entry.owner)
+         {
+             const FxEffectContainer *root = UniqueHandleToEffect(const_cast<FxSystem *>(system), entry.unique);
+             if (root && root->effect.uniqueHandle == entry.unique)
+-                return s_drawingGuestFx;
++                return s_drawingGuestFx && slot == N4_Slot();
+         }
+     }
+     return true;
+@@ -72,7 +78,7 @@ void FX_SplitGuestReset()
+ 
+ void FX_SplitGuestMuzzleFlash(const refdef_s *view)
+ {
+-    const playerState_s &ps = clients[1].snap.ps;
++    const playerState_s &ps = clients[N4_Slot()].snap.ps;
+     const unsigned short sequence = static_cast<unsigned short>(ps.predictableEventSequence);
+     if (!s_haveGuestFireSequence)
+     {
+@@ -85,8 +91,8 @@ void FX_SplitGuestMuzzleFlash(const refdef_s *view)
+     s_guestFireSequence = sequence;
+     if (!count)
+         return;
+-    cg_s *game = CG_GetLocalClientGlobals(1);
+-    const ViewModelInfo *model = CG_GetLocalClientViewModelInfo(1);
++    cg_s *game = CG_GetLocalClientGlobals(N4_Slot());
++    const ViewModelInfo *model = CG_GetLocalClientViewModelInfo(N4_Slot());
+     const int weapon = BG_GetViewmodelWeaponIndex(&game->predictedPlayerState);
+     if (!model->viewModelDObj || weapon <= 0 || weapon >= BG_GetNumWeapons())
+         return;

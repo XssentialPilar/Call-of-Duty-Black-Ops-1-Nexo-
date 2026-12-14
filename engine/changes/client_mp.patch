@@ -1,0 +1,244 @@
+diff --git a/src/client_mp/cl_cgame_mp.cpp b/src/client_mp/cl_cgame_mp.cpp
+index 7cae597..84d30c2 100644
+--- a/src/client_mp/cl_cgame_mp.cpp
++++ b/src/client_mp/cl_cgame_mp.cpp
+@@ -840,6 +840,91 @@ void __cdecl CL_DrawStretchPicW(
+     }
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <gfx_d3d/r_material.h>
++#include <client/splitscreen.h>
++#include <ui/bo1_buttons.h>
++namespace bo1pad {
++Material *dpadTicket(Material *base,bool sony);
++// Record only decorative HUD layout from the current pass. All stateful
++// counters, action icons and minimap contents come from the guest itself.
++struct Decoration {
++    float x,y,w,h; int ha,va; float s1,t1,s2,t2; float color[4]; Material *mat;
++};
++static Decoration frame[24];
++static int used;
++static Decoration compassBacking{}, compassRim{};
++static Material *padLayers[3]{};
++void resetFrame() {
++    used=0;
++    compassBacking.mat=compassRim.mat=nullptr;
++    for(auto &m:padLayers) m=nullptr;
++}
++static bool collecting;
++void layoutPass(bool begin) {
++    collecting=begin && CL_SplitScreenSessionRequested() && CL_SplitGuestHasViewport();
++    if(begin) {
++        used=0;
++        compassBacking.mat=compassRim.mat=nullptr;
++    }
++}
++static bool decoration(const char *s) {
++    if(!s) return false;
++    return !strncmp(s,"faction_128_",12) || !strncmp(s,"hud_dpad_",9) || !strcmp(s,"hud_faction_back_light") ||
++        !strcmp(s,"hud_frame_faction_fade") ||
++        !strcmp(s,"hud_frame_faction_lines") || !strcmp(s,"hud_faction_backing") ||
++        !strcmp(s,"hud_frame_arrow");
++}
++static void drawCompassLayer(int slot,const Decoration &d) {
++    CL_DrawStretchPic(&scrPlaceView[slot],d.x,d.y,d.w,d.h,d.ha,d.va,
++        d.s1,d.t1,d.s2,d.t2,d.color,d.mat);
++}
++void drawCompassRim(int slot) {
++    if(compassRim.mat) drawCompassLayer(slot,compassRim);
++}
++void drawFrame(int slot) {
++    // Only the plain fill directly below the native map, matched against
++    // its frame in virtual units. Never mirror arbitrary menu rectangles.
++    const auto &b=compassBacking;
++    const auto &r=compassRim;
++    if(b.mat && r.mat && b.ha==r.ha && b.va==r.va &&
++       fabsf(b.x-r.x)<=2 && fabsf(b.y-r.y)<=2 &&
++       fabsf(b.w-r.w)<=2 && fabsf(b.h-r.h)<=2) drawCompassLayer(slot,b);
++
++    for(int i=0;i<used;++i) {
++        auto &d=frame[i];
++        auto *mat=d.mat;
++#ifndef KISAK_SP
++        if(!strncmp(mat->info.name,"faction_128_",12)) {
++            auto *world=CG_GetLocalClientGlobals(0);
++            const int id=CG_GetLocalClientGlobals(slot)->predictedPlayerState.clientNum;
++            if(unsigned(id)>=32 || !world->bgs.clientinfo[id].infoValid) continue;
++            const int team=world->bgs.clientinfo[id].team;
++            if(team!=1 && team!=2) continue;
++            const char *name=Dvar_GetString(team==1?"g_TeamIcon_Axis":"g_TeamIcon_Allies");
++            if(!name || !*name || !(mat=Material_RegisterHandle(name,7))) continue;
++        }
++#endif
++        CL_DrawStretchPic(&scrPlaceView[slot],d.x,d.y,d.w,d.h,d.ha,d.va,
++            d.s1,d.t1,d.s2,d.t2,d.color,mat);
++        // Keyboard P1 never paints the controller centre. Use native T5
++        // material geometry relative to this map's actual 92-unit rim.
++        if(N4_Port(0)<0 && N4_Port(slot)>=0 && !strcmp(mat->info.name,"hud_dpad_outer_frame_rim")) {
++            const char *names[]={"hud_dpad_xenon","hud_dpad_overlay_x","hud_dpad_overlay_circle"};
++            for(int layer=0;layer<3;++layer) {
++                auto &image=padLayers[layer];
++                if(!image) image=Material_RegisterHandle(names[layer],7);
++                if(!image) continue;
++                const float offset=layer?0.f:.25f, size=layer?1.f:45.f/92.f;
++                const float white[]={1.f,1.f,1.f,layer?.50f:1.f};
++                CL_DrawStretchPic(&scrPlaceView[slot],d.x+d.w*offset,d.y+d.h*offset,
++                    d.w*size,d.h*size,d.ha,d.va,0,0,1,1,white,image);
++            }
++        }
++    }
++}
++}
++#endif
+ void __cdecl CL_DrawStretchPic(
+                 const ScreenPlacement *scrPlace,
+                 float x,
+@@ -857,6 +942,32 @@ void __cdecl CL_DrawStretchPic(
+ {
+     if ( !color || color[3] != 0.0 )
+     {
++#ifdef BO1_LOCAL_MODULES
++        if(bo1pad::collecting && scrPlace==&scrPlaceView[0] && material && material->info.name) {
++            auto *name=material->info.name;
++            bo1pad::Decoration *d=nullptr;
++#ifndef KISAK_SP
++            if(!strcmp(name,"compass_map_border")) d=&bo1pad::compassRim;
++            else if(!bo1pad::compassRim.mat && color && color[0]==0 && color[1]==0 && color[2]==0 &&
++                    w>0 && h>0 && fabsf(w-h)<1 && !strcmp(name,"white")) d=&bo1pad::compassBacking;
++            else
++#endif
++            if(bo1pad::used<24 && bo1pad::decoration(name)) d=&bo1pad::frame[bo1pad::used++];
++            if(d) {
++                *d={x,y,w,h,horzAlign,vertAlign,s1,t1,s2,t2,{1,1,1,1},material};
++                if(color) memcpy(d->color,color,sizeof d->color);
++            }
++        }
++        // Capture the owner AFTER recording the common geometry, so the
++        // guests do not inherit player one's choice of controller artwork.
++        if(material && material->info.name && !strcmp(material->info.name,"hud_dpad_xenon")) {
++            int port=bo1pad::host();
++            if(CL_SplitScreenSessionRequested()) {
++                for(int s=0;s<N4_Count();++s) if(scrPlace==&scrPlaceView[s]){port=N4_Port(s);break;}
++            }
++            if(port>=0)material=bo1pad::dpadTicket(material,bo1pad::promptFamily(port)!=bo1pad::Xbox);
++        }
++#endif
+         ScrPlace_ApplyRect(scrPlace, &x, &y, &w, &h, horzAlign, vertAlign);
+         CL_DrawStretchPicPhysical(x, y, w, h, s1, t1, s2, t2, color, material);
+     }
+diff --git a/src/client_mp/cl_input_mp.cpp b/src/client_mp/cl_input_mp.cpp
+index 9894502..bcbb237 100644
+--- a/src/client_mp/cl_input_mp.cpp
++++ b/src/client_mp/cl_input_mp.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#endif
+ #include <universal/local_client_limits.h>
+ #include "cl_input_mp.h"
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+@@ -105,6 +108,9 @@ bool __cdecl IN_IsTalkKeyHeld()
+ 
+ int __cdecl CL_MouseEvent(int x, int y, int dx, int dy)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if(!bo1pad::keyboard(dx>2 || dx< -2 || dy>2 || dy< -2)) return 1;
++#endif
+ #if defined(KISAK_NX) && !defined(KISAK_NX2)
+     return 0;
+ #else
+@@ -518,6 +524,10 @@ void __cdecl CL_CreateNewCommands(int localClientNum)
+         cmdNum = ++LocalClientGlobals->cmdNumber & 0x7F;
+         memcpy(v2, CL_CreateCmd(&result, localClientNum), sizeof(v2));
+         memcpy(&LocalClientGlobals->cmds[cmdNum], v2, sizeof(LocalClientGlobals->cmds[cmdNum]));
++#ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
++        extern void N4_TestInput(int, usercmd_s *);
++        if (localClientNum == 0) N4_TestInput(0, &LocalClientGlobals->cmds[cmdNum]);
++#endif
+     }
+ }
+ 
+@@ -532,6 +542,14 @@ usercmd_s *__cdecl CL_CreateCmd(usercmd_s *result, int localClientNum)
+     for ( i = 0; i < 2; ++i )
+         cmd.button_bits.array[i] = 0;
+     LocalClientGlobals = CL_GetLocalClientGlobals(localClientNum);
++#ifdef BO1_LOCAL_MODULES
++    if(bo1pad::paused(localClientNum)) {
++        memset(&cmd,0,sizeof cmd);
++        CL_FinishMove(localClientNum,&cmd);
++        cmd.button_bits.array[0]=cmd.button_bits.array[1]=0;
++        *result=cmd;return result;
++    }
++#endif
+     oldAngles = LocalClientGlobals->viewangles[0];
+     CL_AdjustAngles(localClientNum);
+     memset(&cmd, 0, sizeof(cmd));
+@@ -542,8 +560,12 @@ usercmd_s *__cdecl CL_CreateCmd(usercmd_s *result, int localClientNum)
+ #if !defined(KISAK_NX) || defined(KISAK_NX2)
+         CL_MouseMove(localClientNum, &cmd);
+ #endif
++#ifdef BO1_LOCAL_MODULES
++        ControllerIndex = bo1pad::host();
++#else
+         ControllerIndex = Com_LocalClient_GetControllerIndex(localClientNum);
+-        if ( GPad_IsActive(ControllerIndex)
++#endif
++        if ( ControllerIndex>=0 && GPad_IsActive(ControllerIndex)
+ #ifdef KISAK_NX
+             && (!Key_IsCatcherActive(localClientNum, 16) || UI_GetActiveMenu(localClientNum) == UIMENU_SCOREBOARD
+ #ifdef KISAK_SP
+diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
+index f878805..aaf5e8a 100644
+--- a/src/client_mp/cl_main_mp.cpp
++++ b/src/client_mp/cl_main_mp.cpp
+@@ -31,7 +31,10 @@
+ #include <gfx_d3d/r_rendercmds.h>
+ #include <qcommon/mem_track.h>
+ #include <live/live_storage_win.h>
+-#include <client/splitscreen.h>
++#include <client/bo1_layout.h>
++#ifdef KISAK_SP
++#include <win32/bo1_local.h>
++#endif
+ #include <sound/snd_public_async.h>
+ #include <server_mp/sv_init_mp.h>
+ #ifdef KISAK_SP
+@@ -2769,9 +2772,10 @@ char    CL_DispatchConnectionlessPacket(int localClientNum, netadr_t from, msg_t
+         // Error text follows the command line in the packet, whereas a
+         // disconnect reason is an argument on the command line itself.
+         const char *reason = !I_stricmp(c, "error") ? MSG_ReadBigString(msg) : Cmd_Argv(1);
++        Native4GuestScope scope(localClientNum);
+         CL_SplitGuestLog(va("Server %s: %s", c, reason));
+         Com_PrintWarning(14, "Local guest rejected/disconnected: %s\n", reason);
+-        CL_SplitGuestRemove(false);
++        N4_RemoveOne(false);
+         return 1;
+     }
+ #endif
+@@ -3871,10 +3875,10 @@ void __cdecl CL_SetupViewport()
+         for (localClientNum = 0; localClientNum < MAX_LOCAL_CLIENTS; ++localClientNum)
+         {
+             LocalClientViewport viewport;
+-            if (CL_CalculateLocalClientViewport(displayWidth, displayHeight,
++            if (BO1_Viewport(displayWidth, displayHeight,
+                 localClientNum,
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+-                CL_SplitGuestHasViewport() ? 2 :
++                CL_SplitGuestHasViewport() ? N4_Count() :
+ #endif
+                 CL_LocalClient_GetActiveCount(), &viewport))
+                 ScrPlace_SetupViewport(&scrPlaceView[localClientNum], viewport.x,
+@@ -4889,6 +4893,12 @@ static bool CL_ZombiesHostQuitEndsGame()
+     if (!Dvar_GetBool("zombiemode") || Dvar_GetBool("zombietron"))
+         return false;
+     bool shared = Dvar_GetBool("onlinegame") || Dvar_GetBool("systemlink") || Dvar_GetBool("bo1_directory_publish");
++#ifdef BO1_LOCAL_MODULES
++    // The private menu also sets onlinegame for Solo. Only wait for the
++    // group game-over sequence if this local host actually has guests.
++    if (BO1_Local() && svs.clients && sv_maxclients && !Dvar_GetBool("bo1_directory_publish"))
++        shared = CL_SplitScreenSessionRequested() || CL_SplitGuestHasViewport();
++#endif
+     for (int i = 1; !shared && svs.clients && i < sv_maxclients->current.integer; ++i)
+         shared = svs.clients[i].header.state >= CS_CONNECTED;
+     if (!shared || !G_RequestZombiesEndGame_SP())

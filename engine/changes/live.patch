@@ -1,0 +1,137 @@
+diff --git a/src/live/live_steam.cpp b/src/live/live_steam.cpp
+index a45c9a8..ea356b8 100644
+--- a/src/live/live_steam.cpp
++++ b/src/live/live_steam.cpp
+@@ -1,3 +1,4 @@
++#include <win32/native4_qa.h>
+ #include "live_steam.h"
+ #include <win32/win_splash.h>
+ #include <qcommon/common.h>
+@@ -36,7 +37,7 @@ void __cdecl    LiveSteam_Quit(bool showErrorMessage)
+     {
+         v2 = Win_LocalizeRef("WIN_ERROR");
+         v1 = Win_LocalizeRef("WIN_NO_STEAM");
+-        MessageBoxA(0, v1, v2, 0x10u);
++        (N4_BackgroundTest() ? (N4_TestFailure(v1), 0) : MessageBoxA(0, v1, v2, 0x10u));
+     }
+     Sys_Quit();
+ }
+diff --git a/src/live/live_storage.cpp b/src/live/live_storage.cpp
+index ece6230..d7333a3 100644
+--- a/src/live/live_storage.cpp
++++ b/src/live/live_storage.cpp
+@@ -29,6 +29,7 @@
+ #include <bgame/bg_unlockable_items.h>
+ #include <universal/com_files.h>
+ #include "offline_profile_store.h"
++#include <win32/bo1_local.h>
+ 
+ extern playerNetworkData controllerNetworkData[1];
+ 
+@@ -136,6 +137,9 @@ static void LiveStorage_LoadOfflineProfile(int controllerIndex)
+     s_offlineProfileLastCheck = 0;
+     if (result == openblops::OfflineProfileStore::LoadResult::Loaded)
+     {
++#ifdef BO1_LOCAL_MODULES
++        BO1_Trace("MP profile restored");
++#endif
+         for (int index = 0; index < 3; ++index)
+             memcpy(LiveStorage_OfflineProfileRecord(controllerIndex, index)->statsBuffer,
+                 snapshot.Stats(index), STATS_BUFFER_SIZE);
+diff --git a/src/live/live_win.cpp b/src/live/live_win.cpp
+index 5a25d00..1b876ec 100644
+--- a/src/live/live_win.cpp
++++ b/src/live/live_win.cpp
+@@ -613,7 +613,14 @@ int __cdecl Live_GetControllerFromXUID(unsigned __int64 player)
+ void __cdecl Live_GiveAchievement(int localControllerIndex, const char *achievementName)
+ {
+     if ( !fs_gameDirVar || !*(_BYTE *)fs_gameDirVar->current.string )
++#if defined(BO1_LOCAL_MODULES) && defined(OPENBLOPS_NO_STEAM_AUTH)
++    {
++        extern void NexoLocalAward(int,const char *);
++        NexoLocalAward(localControllerIndex,achievementName);
++    }
++#else
+         LiveSteam_GiveAchievement(achievementName);
++#endif
+ }
+ 
+ bool __cdecl Live_IsInLiveGame()
+diff --git a/src/live/offline_profile_store.h b/src/live/offline_profile_store.h
+index 029677c..94e5d07 100644
+--- a/src/live/offline_profile_store.h
++++ b/src/live/offline_profile_store.h
+@@ -7,6 +7,9 @@
+ #include <cstring>
+ #include <string>
+ #include <vector>
++#ifdef BO1_LOCAL_MODULES
++#include <io.h>
++#endif
+ 
+ namespace openblops
+ {
+@@ -41,6 +44,9 @@ public:
+         blocked = false;
+         lastSaved.clear();
+         bool found = false;
++#ifdef BO1_LOCAL_MODULES
++        validCopies=0;
++#endif
+         for (int slot = 0; slot < 2; ++slot)
+         {
+             OfflineProfileSnapshot candidate;
+@@ -49,6 +55,9 @@ public:
+             const bool valid = Read(paths[slot].c_str(), candidate, sequence, exists)
+                 && (!validate || validate(candidate));
+             found = found || exists;
++#ifdef BO1_LOCAL_MODULES
++            if (valid) ++validCopies;
++#endif
+             if (valid && (activeSlot < 0 || sequence > generation))
+             {
+                 snapshot = candidate;
+@@ -71,7 +80,11 @@ public:
+         if (blocked || paths[0].empty() || generation == UINT64_MAX
+             || snapshot.bytes.size() != OfflineProfileSnapshot::PayloadBytes)
+             return false;
+-        if (snapshot.bytes == lastSaved)
++        if (snapshot.bytes == lastSaved
++#ifdef BO1_LOCAL_MODULES
++            && validCopies==2
++#endif
++            )
+             return true;
+         const int target = activeSlot == 0 ? 1 : 0;
+         std::vector<unsigned char> file(HeaderBytes + snapshot.bytes.size() + 4);
+@@ -88,9 +101,20 @@ public:
+             return false;
+         bool ok = std::fwrite(file.data(), 1, file.size(), stream) == file.size();
+         ok = std::fflush(stream) == 0 && ok;
++#ifdef BO1_LOCAL_MODULES
++        if (ok) ok = _commit(_fileno(stream)) == 0;
++#endif
+         ok = std::fclose(stream) == 0 && ok;
+         if (!ok)
+             return false;
++#ifdef BO1_LOCAL_MODULES
++        OfflineProfileSnapshot check;
++        uint64_t written=0;
++        bool exists=false;
++        if (!Read(paths[target].c_str(),check,written,exists) || written!=generation+1 || check.bytes!=snapshot.bytes)
++            return false;
++        if (validCopies<2) ++validCopies;
++#endif
+         // The previous valid slot is untouched, even if this write fails partway.
+         activeSlot = target;
+         ++generation;
+@@ -99,6 +123,9 @@ public:
+     }
+ 
+ private:
++#ifdef BO1_LOCAL_MODULES
++    int validCopies=0;
++#endif
+     static constexpr size_t HeaderBytes = 32;
+     std::string paths[2];
+     std::vector<unsigned char> lastSaved;

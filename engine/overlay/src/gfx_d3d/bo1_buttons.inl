@@ -1,0 +1,78 @@
+// Adapted from MW3 Native Split Screen, split_pad_icons.hpp.
+// T5 uses its own material layout. Do not alter the live white material.
+#include <ui/bo1_buttons.h>
+namespace bo1pad {
+struct Icon {
+    Material material{};
+    MaterialTextureDef table{};
+    GfxImage image{};
+    IDirect3DTexture9 *texture{};
+    bool failed{};
+};
+static Icon icons[tiles];
+static void clearHD();
+void release() {
+    clearHD();
+    for (auto &i:icons) {
+        if (i.texture) i.texture->Release();
+        i=Icon{};
+    }
+}
+static Material *getIcon(unsigned index) {
+    auto *white=rgp.whiteMaterial;
+    if (index>=tiles || !dx.device || !white || white->textureCount!=1 ||
+        !white->textureTable || !white->textureTable[0].u.image) return nullptr;
+    auto &i=icons[index];
+    if (i.failed) return nullptr;
+    if (!i.texture) {
+        i.failed=true;
+        char name[MAX_PATH]{};
+        DWORD length=GetModuleFileNameA(nullptr,name,MAX_PATH);
+        if (!length || length>=MAX_PATH) return nullptr;
+        char *slash=strrchr(name,'\\');
+        if (!slash || strcpy_s(slash+1, sizeof name-(slash+1-name),"NexoBO1\\BO1-Prompts.bgra")) return nullptr;
+        FILE *file=nullptr;
+        if (fopen_s(&file,name,"rb") || !file) return nullptr;
+        const int bytes=index<fullTiles ? stride : smallStride;
+        const int side0=index<fullTiles ? 128 : 64;
+        const int levels=index<fullTiles ? 4 : 3;
+        const long offset=index<fullTiles ? index*stride : fullTiles*stride+(index-fullTiles)*smallStride;
+        unsigned char data[stride];
+        bool ok=!fseek(file,0,SEEK_END) && ftell(file)==atlasBytes &&
+            !fseek(file,offset,SEEK_SET) && fread(data,1,bytes,file)==bytes;
+        fclose(file);
+        if (!ok) return nullptr;
+        IDirect3DTexture9 *texture=nullptr;
+        if (FAILED(dx.device->CreateTexture(side0,side0,levels,0,D3DFMT_A8R8G8B8,
+                    D3DPOOL_MANAGED,&texture,nullptr))) return nullptr;
+        auto *p=data;
+        for(int mip=0; mip<levels; ++mip) {
+            D3DLOCKED_RECT lock{};
+            if(FAILED(texture->LockRect(mip,&lock,nullptr,0))) {texture->Release();return nullptr;}
+            int side=side0>>mip;
+            for(int y=0;y<side;++y,p+=4*side)
+                memcpy(static_cast<unsigned char*>(lock.pBits)+y*lock.Pitch,p,4*side);
+            if(FAILED(texture->UnlockRect(mip))) {texture->Release();return nullptr;}
+        }
+        i.texture=texture;
+        i.failed=false;
+        i.material=*white;
+        i.material.info.name="bo1_prompt";
+        i.table=white->textureTable[0];
+        i.table.samplerState=0x72;
+        i.image=*i.table.u.image;
+        i.image.name="bo1_prompt";
+        i.image.texture.map=texture;
+        i.image.width=i.image.height=static_cast<unsigned short>(side0);
+        i.image.levelCount=static_cast<unsigned char>(levels);
+        if(getenv("BO1_N4_QA")) {
+            char note[64];snprintf(note,sizeof note,"MW3 icon=%u size=%d",index,side0);BO1_Trace(note);
+        }
+        i.image.streaming=0;
+        i.image.pixels=nullptr;
+        i.table.u.image=&i.image;
+        i.material.textureTable=&i.table;
+    }
+    return &i.material;
+}
+}

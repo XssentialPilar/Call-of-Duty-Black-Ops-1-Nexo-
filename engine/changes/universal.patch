@@ -1,0 +1,256 @@
+diff --git a/src/universal/assertive.cpp b/src/universal/assertive.cpp
+index 7c0fe71..358178e 100644
+--- a/src/universal/assertive.cpp
++++ b/src/universal/assertive.cpp
+@@ -1,3 +1,7 @@
++#include <win32/native4_qa.h>
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_local.h>
++#endif
+ #include "assertive.h"
+ 
+ #include <Windows.h>
+@@ -495,7 +499,7 @@ void __cdecl ParseError(const char *msg)
+     HWND ActiveWindow; // eax
+ 
+     ActiveWindow = GetActiveWindow();
+-    MessageBoxA(ActiveWindow, msg, ".map parse error", 0x10u);
++    (N4_BackgroundTest() ? (N4_TestFailure(msg), 0) : MessageBoxA(ActiveWindow, msg, ".map parse error", 0x10u));
+ }
+ 
+ char __cdecl ReadLine(_iobuf *fp)
+@@ -592,7 +596,21 @@ bool Assert_MyHandler(const char *filename, int line, int type, const char *fmt,
+ {
+ #if defined(OPENBLOPS_NO_STEAM_AUTH) && !defined(KISAK_NX)
+     char diagnosticPath[MAX_PATH];
+-    const DWORD pathLength = GetModuleFileNameA(NULL, diagnosticPath, sizeof(diagnosticPath));
++    DWORD pathLength = 0;
++#ifdef BO1_LOCAL_MODULES
++    if (!N4_BackgroundTest()) {
++        const char *home = BO1_Home();
++        if (!home || !*home) home = std::getenv("LOCALAPPDATA");
++        if (home && strlen(home) < MAX_PATH - 50) {
++            sprintf_s(diagnosticPath, "%s\\Registros", home);
++            if (CreateDirectoryA(diagnosticPath, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS) {
++                strcat_s(diagnosticPath, "\\");
++                pathLength = DWORD(strlen(diagnosticPath));
++            }
++        }
++    } else
++#endif
++    pathLength = GetModuleFileNameA(NULL, diagnosticPath, sizeof(diagnosticPath));
+     if (pathLength && pathLength < sizeof(diagnosticPath))
+     {
+         char *leaf = strrchr(diagnosticPath, '\\');
+@@ -605,6 +623,11 @@ bool Assert_MyHandler(const char *filename, int line, int type, const char *fmt,
+                 fprintf(file, "\nASSERTBEGIN\nFile: %s\nLine: %d\nType: %d\nPID: %lu\nImage base: %p\n",
+                     filename, line, type, GetCurrentProcessId(), GetModuleHandleA(NULL));
+                 fflush(file);
++#ifdef BO1_LOCAL_MODULES
++                MEMORY_BASIC_INFORMATION module{};
++                if (VirtualQuery(reinterpret_cast<const void *>(&Assert_MyHandler), &module, sizeof(module)))
++                    fprintf(file, "Engine base: %p\n", module.AllocationBase);
++#endif
+                 void *frames[24];
+                 const unsigned short count = CaptureStackBackTrace(0, 24, frames, NULL);
+                 for (unsigned short frame = 0; frame < count; ++frame)
+@@ -848,7 +871,7 @@ char __cdecl AssertNotify(int type, AssertOccurance occurance)
+         }
+         ShowCursor(1);
+         ActiveWindow = GetActiveWindow();
+-        if ( MessageBoxA(ActiveWindow, assertMessage, msg, 0x12011u) == 1 )
++        if ( (N4_BackgroundTest() ? (N4_TestFailure(assertMessage), 0) : MessageBoxA(ActiveWindow, assertMessage, msg, 0x12011u)) == 1 )
+         {
+             if ( occurance != RECURSIVE )
+             {
+diff --git a/src/universal/com_expressions_eval.cpp b/src/universal/com_expressions_eval.cpp
+index abb1339..93bae78 100644
+--- a/src/universal/com_expressions_eval.cpp
++++ b/src/universal/com_expressions_eval.cpp
+@@ -3023,7 +3023,7 @@ void __cdecl IsInGame(int localClientNum, itemDef_s *item, OperandStack *dataSta
+ 
+     result.dataType = VAL_INT;
+     result.internals.intVal = CL_AllLocalClientsDisconnected() == 0;
+-#if defined(KISAK_NX) && defined(KISAK_SP)
++#if (defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)) && defined(KISAK_SP)
+     // SP's main menu is a running level (frontend) the client is connected to,
+     // so this said "in game" there: options_graphics showed its locked, in-game
+     // variants (texture settings greyed out). The main menu is not a game.
+@@ -14355,8 +14355,22 @@ double __cdecl GetExpressionFloat(int localClientNum, itemDef_s *item, Expressio
+ {
+     Operand result; // [esp+0h] [ebp-8h] BYREF
+ 
+-    if ( EvaluateExpression(localClientNum, item, statement, &result, 1) )
+-        return GetSourceFloat(&result);
++    if ( EvaluateExpression(localClientNum, item, statement, &result, 1) ) {
++        double value=GetSourceFloat(&result);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++        // The PC options tab strip and Back share a width expression.
++        // Anchor both the hit test and the draw to the inner panel edge.
++        if(item && item->rectExpData && statement==&item->rectExpData->rectXExp &&
++           item->parent && item->parent->window.name && !I_strnicmp(item->parent->window.name,"options_",8)
++           && statement->numRpn>=6 && statement->rpn && item->parent->itemCount>=2) {
++            const auto *r=statement->rpn;
++            auto is=[&](int i,int n){return !r[i].type && r[i].data.constant.dataType==VAL_INT && r[i].data.constant.internals.intVal==n;};
++            const float x=item->parent->items[1]->window.rectClient.x;
++            if(is(0,377) && is(1,854) && is(2,566) && x<-150 && value>-150)value+=x;
++        }
++#endif
++        return value;
++    }
+     else
+         return 0.0;
+ }
+diff --git a/src/universal/com_files.cpp b/src/universal/com_files.cpp
+index 55497a1..811f457 100644
+--- a/src/universal/com_files.cpp
++++ b/src/universal/com_files.cpp
+@@ -1,4 +1,5 @@
+ #include "com_files.h"
++#include <win32/bo1_local.h>
+ #include "assertive.h"
+ #include "q_shared.h"
+ 
+@@ -2247,6 +2248,9 @@ void __cdecl FS_AddIwdFilesForGameDirectory(char *path, char *pszGameFolder)
+     FS_FreeFileList((const char **)list);
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_index.inl"
++#endif
+ iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
+ {
+     char v3; // [esp+17h] [ebp-1DDh]
+@@ -2268,16 +2272,23 @@ iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
+ 
+     fs_numHeaderLongs = 0;
+     uf = (unsigned __int8 *)unzOpen(zipfile);
+-    if ( unzGetGlobalInfo(uf, &gi) )
++    if ( !uf || unzGetGlobalInfo(uf, &gi) )
+         return 0;
+     fs_iwdFileCount += gi.number_entry;
+     len = 0;
++#ifdef BO1_LOCAL_MODULES
++    std::vector<BO1Index::Entry> directory;
++    const bool indexed=BO1Index::get(zipfile,uf,gi.number_entry,directory,len);
++    if(!indexed)
++#endif
++    {
+     unzGoToFirstFile(uf);
+     for ( i = 0; i < gi.number_entry && !unzGetCurrentFileInfo(uf, &file_info, filename_inzip, 0x100u, 0, 0, 0, 0); ++i )
+     {
+         len += &filename_inzip[strlen(filename_inzip) + 1] - &filename_inzip[1] + 1;
+         unzGoToNextFile(uf);
+     }
++    }
+     buildBuffer = (fileInIwd_s *)Z_Malloc(len + sizeof(fileInIwd_s) * gi.number_entry, "FS_LoadZipFile1", 3);
+     namePtr = (char *)&buildBuffer[gi.number_entry];
+     fs_headerLongs = (int *)Z_Malloc(4 * gi.number_entry, "FS_LoadZipFile2", 3);
+@@ -2301,9 +2312,22 @@ iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
+     iwd->handle = uf;
+     iwd->numFiles = gi.number_entry;
+     iwd->hasOpenFile = 0;
+-    unzGoToFirstFile(uf);
+-    for ( i = 0; i < gi.number_entry && !unzGetCurrentFileInfo(uf, &file_info, filename_inzip, 0x100u, 0, 0, 0, 0); ++i )
+-    {
++#ifdef BO1_LOCAL_MODULES
++    if(!indexed)
++#endif
++        unzGoToFirstFile(uf);
++    for (i=0; i<gi.number_entry; ++i)
++    {
++#ifdef BO1_LOCAL_MODULES
++        if (indexed) {
++            const auto &e=directory[i];
++            memcpy(filename_inzip,e.name,sizeof(filename_inzip));
++            file_info.uncompressed_size=e.size;
++            file_info.crc=e.crc;
++            buildBuffer[i].pos=e.pos;
++        } else
++#endif
++        if(unzGetCurrentFileInfo(uf,&file_info,filename_inzip,0x100u,0,0,0,0)) break;
+         if ( file_info.uncompressed_size )
+             fs_headerLongs[fs_numHeaderLongs++] = file_info.crc;
+         I_strlwr(filename_inzip);
+@@ -2318,10 +2342,16 @@ iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
+         }
+         while ( v3 );
+         namePtr += &filename_inzip[strlen(filename_inzip) + 1] - &filename_inzip[1] + 1;
+-        unzGetCurrentFileInfoPosition(uf, (unsigned long*)&buildBuffer[i].pos);
++#ifdef BO1_LOCAL_MODULES
++        if(!indexed)
++#endif
++        {
++            unzGetCurrentFileInfoPosition(uf,(unsigned long*)&buildBuffer[i].pos);
++            unzGoToNextFile(uf);
++        }
+         buildBuffer[i].next = iwd->hashTable[hash];
+         iwd->hashTable[hash] = &buildBuffer[i];
+-        unzGoToNextFile(uf);
++
+     }
+     iwd->checksum = Com_BlockChecksumKey32((const unsigned __int8 *)fs_headerLongs, 4 * fs_numHeaderLongs, 0);
+     if ( fs_checksumFeed )
+@@ -2526,7 +2556,7 @@ void __cdecl FS_Startup(const char *gameName, bool allow_devraw)
+     if ( *(_BYTE *)fs_cdpath->current.string && I_stricmp(fs_basepath->current.string, fs_cdpath->current.string) )
+         FS_AddLocalizedGameDirectory((char *)fs_cdpath->current.string, gameName);
+     if ( *(_BYTE *)fs_basepath->current.string )
+-        FS_AddLocalizedGameDirectory((char *)fs_basepath->current.string, "players");
++        FS_AddLocalizedGameDirectory((char *)(BO1_Local() ? fs_homepath : fs_basepath)->current.string, "players");
+     if ( *(_BYTE *)fs_basepath->current.string )
+     {
+         v3 = va("%s_shared", gameName);
+@@ -2560,6 +2590,9 @@ void __cdecl FS_Startup(const char *gameName, bool allow_devraw)
+     FS_Path_f();
+     Dvar_ClearModified(fs_gameDirVar);
+     Com_Printf(10, "----------------------\n");
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_Local()) BO1Index::report();
++#endif
+     Com_Printf(10, "%d files in iwd files\n", fs_iwdFileCount);
+ }
+ 
+@@ -2678,7 +2711,11 @@ void FS_RegisterDvars()
+     fs_gameDirVar = _Dvar_RegisterString("fs_game", "", 0x11Cu, "");
+     fs_usermapDir = _Dvar_RegisterString("fs_usermapdir", "", 0x14Cu, "");
+     fs_ignoreLocalized = _Dvar_RegisterBool("fs_ignoreLocalized", false, 0xA0u, "");
++#ifdef BO1_LOCAL_MODULES
++    fs_homepath = _Dvar_RegisterString("fs_homepath", BO1_Home(), 0x210u, "");
++#else
+     fs_homepath = _Dvar_RegisterString("fs_homepath", fs_basepath->reset.string, 0x210u, "");
++#endif
+     FS_GetOsFolderPath(5, ospathPersonalDocuments);
+     fs_userDocuments = _Dvar_RegisterString("fs_userDocuments", ospathPersonalDocuments, 0x10u, "");
+     fs_restrict = _Dvar_RegisterBool("fs_restrict", false, 0x10u, "");
+@@ -2706,6 +2743,9 @@ void FS_RegisterDvars()
+     homePath = (char *)RETURN_ZERO32();
+     if ( !homePath || !*homePath )
+         homePath = (char *)fs_basepath->reset.string;
++#ifdef BO1_LOCAL_MODULES
++    homePath = const_cast<char *>(BO1_Home());
++#endif
+     fs_homepath = _Dvar_RegisterString("fs_h", homePath, 0x210u, "Game home path");
+     FS_GetOsFolderPath(5, ospathPersonalDocuments);
+     fs_userDocuments = _Dvar_RegisterString(
+diff --git a/src/universal/dvar.cpp b/src/universal/dvar.cpp
+index 68579c4..c1a8828 100644
+--- a/src/universal/dvar.cpp
++++ b/src/universal/dvar.cpp
+@@ -1,4 +1,5 @@
+ #include "dvar.h"
++#include <win32/bo1_local.h>
+ #include <database/db_registry.h>
+ 
+ #include <algorithm>
+@@ -2139,7 +2140,10 @@ void __cdecl Dvar_SetVariant(dvar_s *dvar, DvarValue value, DvarSetSource source
+ #endif
+     if ( dvar && dvar->name && *dvar->name )
+     {
+-        if ( Com_LogFileOpen() && !Dvar_ValuesEqual(dvar->type, dvar->current, value) && (dvar->flags & 0x20000) == 0 )
++        // Internal values (exposure, map UI, etc.) can change on every
++        // frame. Retain explicit user changes and all validation errors.
++        if ( !(source == DVAR_SOURCE_INTERNAL && BO1_Local()) &&
++             Com_LogFileOpen() && !Dvar_ValuesEqual(dvar->type, dvar->current, value) && (dvar->flags & 0x20000) == 0 )
+         {
+             v3 = Dvar_ValueToString(dvar, value);
+             Com_sprintf(string, 0x400u, "            dvar set %s %s\n", dvar->name, v3);

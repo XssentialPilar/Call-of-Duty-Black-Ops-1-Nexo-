@@ -1,0 +1,85 @@
+diff --git a/cmake/splitscreen.cmake b/cmake/splitscreen.cmake
+index 15797b5..2d9f73d 100644
+--- a/cmake/splitscreen.cmake
++++ b/cmake/splitscreen.cmake
+@@ -18,5 +18,5 @@ if(KISAK_EXPERIMENTAL_SPLITSCREEN)
+         "${SRC_DIR}/cgame/cg_splitscreen_hud.cpp"
+         "${SRC_DIR}/cgame/cg_splitscreen_hud_mp.cpp"
+         "${SRC_DIR}/EffectsCore/fx_shared_guest.cpp")
+-    target_compile_definitions(${BIN_NAME} PRIVATE KISAK_EXPERIMENTAL_SPLITSCREEN MAX_LOCAL_CLIENTS=2)
++    target_compile_definitions(${BIN_NAME} PRIVATE KISAK_EXPERIMENTAL_SPLITSCREEN MAX_LOCAL_CLIENTS=4)
+ endif()
+diff --git a/cmake/windows.cmake b/cmake/windows.cmake
+index a116479..e0962d0 100644
+--- a/cmake/windows.cmake
++++ b/cmake/windows.cmake
+@@ -72,10 +72,17 @@ target_link_libraries(${BIN_NAME} PUBLIC
+     dxguid.lib
+     dsound.lib
+     winmm.lib
+-    xinput.lib
+     xapobase.lib
+ )
+ 
++# Use the inbox XInput runtime for the local Windows 10/11 modules.
++# Do not pick up June 2010's XInput 1.3 ahead of the Windows SDK.
++if(BO1_LOCAL_MODULES AND OPENBLOPS_WIN_ARCH STREQUAL "x86")
++    target_link_libraries(${BIN_NAME} PUBLIC "$(WindowsSdkDir)Lib/$(WindowsTargetPlatformVersion)/um/x86/xinput9_1_0.lib")
++else()
++    target_link_libraries(${BIN_NAME} PUBLIC xinput.lib)
++endif()
++
+ if(OPENBLOPS_WIN_ARCH STREQUAL "x86")
+     if(DEFINED ENV{DXSDK_DIR})
+         set(DXSDK_DIR "$ENV{DXSDK_DIR}" CACHE PATH "DirectX SDK directory")
+@@ -193,7 +200,24 @@ endif()
+ # /DEBUG - PDB for both configs
+ target_link_options(${BIN_NAME} PRIVATE /DEBUG)
+ 
+-set_target_properties(${BIN_NAME} PROPERTIES WIN32_EXECUTABLE TRUE)
++if(BO1_LOCAL_MODULES)
++    if(NOT KISAK_EXPERIMENTAL_SPLITSCREEN OR NOT OPENBLOPS_WIN_ARCH STREQUAL "x86")
++        message(FATAL_ERROR "The local modules require the x86 PC split-screen build")
++    endif()
++    target_link_options(${BIN_NAME} PRIVATE /DYNAMICBASE /NXCOMPAT)
++    if(KISAK_SP)
++        set(OPENBLOPS_PC_NAME BO1-Story)
++        add_executable(BO1Host WIN32 "${SRC_DIR}/win32/bo1_host.cpp" "${SRC_DIR}/win32/bo1_host.rc")
++        target_include_directories(BO1Host PRIVATE "${SRC_DIR}/win32")
++        set_property(TARGET BO1Host PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
++        target_link_options(BO1Host PRIVATE /LARGEADDRESSAWARE /DYNAMICBASE /NXCOMPAT)
++        set_target_properties(BO1Host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${OPENBLOPS_PC_OUTPUT_DIR}>")
++    else()
++        set(OPENBLOPS_PC_NAME BO1-Multiplayer)
++    endif()
++else()
++    set_target_properties(${BIN_NAME} PROPERTIES WIN32_EXECUTABLE TRUE)
++endif()
+ 
+ # Set the VS debugger's working directory to the build-output dir for whichever config is active
+ set_target_properties(${BIN_NAME} PROPERTIES
+@@ -202,3 +226,4 @@ set_target_properties(${BIN_NAME} PROPERTIES
+     PDB_OUTPUT_DIRECTORY "$<1:${OPENBLOPS_PC_OUTPUT_DIR}>"
+     VS_DEBUGGER_WORKING_DIRECTORY "${OPENBLOPS_PC_OUTPUT_DIR}"
+ )
++
+diff --git a/cmake_files.cmake b/cmake_files.cmake
+index 89d18cd..f592da4 100644
+--- a/cmake_files.cmake
++++ b/cmake_files.cmake
+@@ -2882,7 +2882,14 @@ set(TL_PHYSICS_FILES
+ # Build target
+ # ======================================================================
+ 
+-add_executable(${BIN_NAME}
++option(BO1_LOCAL_MODULES "Build the PC modes as modules of one local application" OFF)
++if(WIN32 AND BO1_LOCAL_MODULES)
++    add_library(${BIN_NAME} SHARED)
++    target_compile_definitions(${BIN_NAME} PRIVATE BO1_LOCAL_MODULES=1)
++else()
++    add_executable(${BIN_NAME})
++endif()
++target_sources(${BIN_NAME} PRIVATE
+ 	${DW_DEMONWAREROOT_FILES}
+ 	${DW_BDCORE_FILES}
+ 	${DW_BDPLATFORM_FILES}

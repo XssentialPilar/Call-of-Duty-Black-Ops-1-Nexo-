@@ -1,0 +1,25 @@
+Nexo BO1 1.0.1 · Vistas frontales de Gamepad
+
+Ilustraciones generadas con la herramienta de imágenes de OpenAI a partir de capturas aportadas por el usuario y de las referencias que siguen. Recreación frontal sobre fondo transparente, con ajustes de color e iluminación. Las adaptaciones de referencias CC BY-SA se ofrecen bajo CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
+
+DualShock3  ·  Tillion_23  ·  CC0 1.0
+https://commons.wikimedia.org/wiki/File:PlayStation_3_DualShock_3_Controller_(53279128907).jpg
+
+DualShock4 y DualShock4V2  ·  ITEagle Europe - Sebastiaan Broekhoven  ·  CC BY-SA 4.0
+https://commons.wikimedia.org/wiki/File:Sony_DualShock_4_wireless_controller_for_PlayStation_4_(black)_-_top_view.jpg
+
+DualSense  ·  Chris Woodrich  ·  CC BY-SA 4.0
+https://commons.wikimedia.org/wiki/File:Playstation_5_DualSense_controller_in_Midnight_Black%2C_2026-02-07_(front).jpg
+
+XboxSeries  ·  uKER  ·  CC BY-SA 4.0
+https://commons.wikimedia.org/wiki/File:Xbox_Series_Controller_Carbon_Black.jpg
+
+XboxOne  ·  Evan-Amos  ·  Dominio público
+https://commons.wikimedia.org/wiki/File:Microsoft-Xbox-One-controller.jpg
+
+DualSenseEdge  ·  Sonson2  ·  CC0 1.0
+https://commons.wikimedia.org/wiki/File:DualSense_Edge_Controller.jpg
+
+Xbox360 · Referencia visual de la guía provista por el usuario.
+Iconos de botones adaptados de Kenney Input Prompts 1.5A, CC0. https://kenney.nl/assets/input-prompts
+

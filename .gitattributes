@@ -1,0 +1,9 @@
+* -text
+*.md text eol=lf
+*.yml text eol=lf
+*.py text eol=lf
+*.patch -text diff
+*.png binary
+*.webp binary
+*.ico binary
+*.bgra binary

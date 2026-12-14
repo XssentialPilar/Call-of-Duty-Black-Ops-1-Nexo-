@@ -1,0 +1,400 @@
+diff --git a/src/qcommon/cmd.cpp b/src/qcommon/cmd.cpp
+index 69875ec..c5beba9 100644
+--- a/src/qcommon/cmd.cpp
++++ b/src/qcommon/cmd.cpp
+@@ -1,4 +1,7 @@
+ #include "cmd.h"
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_local.h>
++#endif
+ 
+ #include <stdlib.h>
+ #include <win32/win_common.h>
+@@ -1312,9 +1315,12 @@ cmd_function_s Cmd_ExecAddText_f_VAR;
+ cmd_function_s Cmd_Vstr_f_VAR;
+ cmd_function_s Cmd_Wait_f_VAR;
+ 
+-#ifdef KISAK_NX
++#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
+ static void Cmd_UnsupportedPlatformAction_f()
+ {
++#ifdef BO1_LOCAL_MODULES
++    BO1_MenuNotice(!_stricmp(Cmd_Argv(0),"xstopprivateparty"));
++#endif
+ }
+ #endif
+ 
+@@ -1328,11 +1334,14 @@ void __cdecl Cmd_Init()
+     Cmd_AddCommandInternal("exec_addtext", Cmd_ExecAddText_f, &Cmd_ExecAddText_f_VAR);
+     Cmd_AddCommandInternal("vstr", Cmd_Vstr_f, &Cmd_Vstr_f_VAR);
+     Cmd_AddCommandInternal("wait", Cmd_Wait_f, &Cmd_Wait_f_VAR);
+-#ifdef KISAK_NX
++#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
++    // The local menu can return from Solo without an online console party.
+     static const char *const legacyPlatformCommands[] = {
++#ifdef KISAK_NX
+         "xstartprivateparty",
+-        "xstopprivateparty",
+         "xstartparty",
++#endif
++        "xstopprivateparty",
+         "xstopparty",
+     };
+     static cmd_function_s legacyPlatformCommandEntries[ARRAY_COUNT(legacyPlatformCommands)];
+@@ -1365,7 +1374,7 @@ void __cdecl Cmd_Exec_f()
+         pathname = (char *)Com_GetFilenameSubString(filename);
+         if ( I_stricmp(pathname, "config_mp.cfg") )
+         {
+-#if defined(KISAK_NX) && !defined(KISAK_SP)
++#if (defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)) && !defined(KISAK_SP)
+             // The devgui_*.cfg developer-menu configs are in no retail zone, and a
+             // rawfile lookup of a name no zone has waits for every queued zone:
+             // the MP main menu sat behind ui_viewer_mp for them. Disk only. MP
+diff --git a/src/qcommon/common.cpp b/src/qcommon/common.cpp
+index 264dd9d..8eadcff 100644
+--- a/src/qcommon/common.cpp
++++ b/src/qcommon/common.cpp
+@@ -1,4 +1,5 @@
+ #include <openblops_directory/directory_engine.h>
++#include <win32/bo1_local.h>
+ #include "common.h"
+ #ifdef KISAK_NX
+ #include <switch.h>
+@@ -654,16 +655,26 @@ void Com_PrintWarning(int channel, const char *fmt, ...)
+     Com_PrintMessage(channel, dest, 2);
+ }
+ 
++static void LocalShutdownTrace(const char *stage)
++{
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_Local() && getenv("BO1_N4_QA")) BO1_Trace(stage);
++#endif
++}
++
+ void __cdecl Com_Shutdown(const char *finalmsg)
+ {
+     // SP note (Ghidra 0x0069d250, hand-verified, bootchain2 slice): body order
+     // (Com_ShutdownInternal -> CL_InitRenderer -> Com_AssetLoadUI, with finalmsg passed through
+     // unchanged) matches this MP source exactly. No KISAK_SP-specific code needed here.
++    LocalShutdownTrace("shutdown begin");
+     Com_ShutdownInternal(finalmsg);
++    LocalShutdownTrace("shutdown resources released");
+ 
+     if (!IsDedicatedServer())
+     {
+         CL_InitRenderer();
++        LocalShutdownTrace("renderer initialized");
+         Com_AssetLoadUI();
+     }
+ }
+@@ -680,8 +691,10 @@ void __cdecl Com_ShutdownInternal(const char *finalmsg)
+         CL_Disconnect(localClientNum, 0);
+     SV_AllowPackets(0);
+     CL_ShutdownAll();
++    LocalShutdownTrace("client stopped");
+     CL_ShutdownDemo();
+     SV_Shutdown(finalmsg);
++    LocalShutdownTrace("server stopped");
+ #ifdef KISAK_SP
+     if (!fs_gameDirVar || !fs_gameDirVar->current.string[0])
+     {
+@@ -692,6 +705,7 @@ void __cdecl Com_ShutdownInternal(const char *finalmsg)
+     }
+ #endif
+     Com_Restart();
++    LocalShutdownTrace("restarted");
+     Com_UnloadFrontEnd();
+     CL_FreePerLocalClientMemory();
+ }
+@@ -955,6 +969,10 @@ void __cdecl    Com_Quit_f()
+     Com_Printf(0, "quitting...\n");
+     R_PopRemoteScreenUpdate();
+     Com_SyncThreads();
++#ifdef BO1_LOCAL_MODULES
++    if (!com_errorEntered && com_fullyInitialized && BO1_Local()) BO1_SaveExit();
++    else
++#endif
+     if (!com_errorEntered)
+         LiveStorage_SaveOfflineStats(0);
+     Sys_EnterCriticalSection(CRITSECT_COM_ERROR);
+@@ -1862,6 +1880,11 @@ void __cdecl Com_InitUIAndCommonXAssets()
+ 
+ unsigned int __cdecl Com_CalculateStreamBuffer()
+ {
++#ifdef BO1_LOCAL_MODULES
++    MEMORYSTATUSEX ram{sizeof(ram)};
++    if(GlobalMemoryStatusEx(&ram))
++        return unsigned((std::min)(ram.ullAvailVirtual/4,ram.ullAvailPhys/8));
++#endif
+     return 402653184;
+ }
+ 
+@@ -1994,7 +2017,11 @@ void __cdecl Com_Init(char *commandLine)
+             UI_SetActiveMenuSp(0, UISP_FULLSCREEN_ERROR);
+             return;
+         }
+-        if ( !com_startupIntroPlayed->current.enabled )
++        if ( !com_skipMovies->current.enabled && (!com_startupIntroPlayed->current.enabled
++#ifdef BO1_LOCAL_MODULES
++             || (BO1_Local() && (!getenv("BO1_N4_QA") || getenv("BO1_QA_INTRO")))
++#endif
++        ))
+         {
+             R_Cinematic_SetNextPlayback("number_lady_intro", 0);
+             Dvar_SetBool((dvar_s *)com_startupIntroPlayed, true);
+@@ -2304,6 +2331,9 @@ void __cdecl Com_Init_Try_Block_Function(char *commandLine)
+     R_StreamSetInitData(Com_CalculateStreamBuffer());
+     com_recommendedSet = _Dvar_RegisterBool("com_recommendedSet", 0, 1u, "Use recommended settings");
+     Com_CheckSetRecommended(0);
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_Local()) BO1_LoadPreferences(true);
++#endif
+     SEH_ApplyInstalledLanguage();
+ #ifdef KISAK_NX
+     Com_NX_ApplySettingsRevisions();
+@@ -2808,7 +2838,7 @@ void Com_InitDvars()
+                                             0x7FFFFFFF,
+                                             0,
+                                             "Target menu to navigate to when possible");
+-    com_skipMovies = _Dvar_RegisterBool("com_skipMovies", 0, 0, "Skip intro movies");
++    com_skipMovies = _Dvar_RegisterBool("com_skipMovies", 0, 1u, "Skip intro movies");
+     com_animCheck = _Dvar_RegisterBool("com_animCheck", 0, 0, "Check anim tree");
+     com_hiDef = _Dvar_RegisterBool("hiDef", 1, 0x40u, "True if the game video is running in high-def.");
+     com_wideScreen = _Dvar_RegisterBool(
+@@ -2871,6 +2901,9 @@ void __cdecl Com_StartupConfigs(int localClientNum)
+     // array. The note above is exactly right. Con_Restricted_
+     // ValidateConfig/"config_mp.cfg" has no retail counterpart on the SP boot path.
+     Com_ExecStartupConfigs(localClientNum, "config.cfg");
++#ifdef BO1_LOCAL_MODULES
++    BO1_ImportProgress();
++#endif
+ #else
+     if ( Con_Restricted_ValidateConfig("config_mp.cfg") )
+         Com_ExecStartupConfigs(localClientNum, "config_mp.cfg");
+@@ -2948,6 +2981,18 @@ void __cdecl Com_WriteConfigToFile(int localClientNum, char *filename)
+ {
+     int f; // [esp+4h] [ebp-4h]
+ 
++#ifdef BO1_LOCAL_MODULES
++#ifdef KISAK_SP
++    const bool profile=!I_stricmp(filename,"config.cfg");
++#else
++    const bool profile=!I_stricmp(filename,"config_mp.cfg");
++#endif
++    char pending[64]{};
++    if (profile) {
++        sprintf_s(pending,"%s.pending",filename);
++        filename=pending;
++    }
++#endif
+     f = FS_FOpenFileWriteToDir(filename, (char*)"players", fs_homepath->current.string);
+     if ( f )
+     {
+@@ -2965,7 +3010,16 @@ void __cdecl Com_WriteConfigToFile(int localClientNum, char *filename)
+         Directory_BeforeConfigWrite();
+         Dvar_WriteVariables(f);
+         Con_WriteFilterConfigString(f);
++#ifdef BO1_LOCAL_MODULES
++        if (profile) FS_Printf(f,(char*)"// BO1 complete\n");
++#endif
+         FS_FCloseFile(f);
++#ifdef BO1_LOCAL_MODULES
++        if (profile && !BO1_CommitConfig()) {
++            BO1_Trace("config commit failed");
++            Com_PrintError(16,"Failed to save local config. Previous version preserved.\n");
++        }
++#endif
+     }
+     else
+     {
+@@ -3100,6 +3154,14 @@ void Com_LoadUiFastFile()
+         ScreenPlacement *scrPlace = R_UI3D_ScrPlaceFromTextureWindow(0);
+         ScrPlace_SetupUI3DForFullscreen(scrPlace, &scrPlaceFull);
+ 
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++        // This module returns through "map frontend". Keep the shared client
++        // allocation and UI3D setup, but never queue the other engine's zones.
++        if (BO1_Local()) {
++            BO1_Trace("frontend SP only");
++            return;
++        }
++#endif
+         zone = 0;
+ #ifdef KISAK_DEDICATED
+         zoneInfo[zone].name = "ui_mp";
+@@ -3512,7 +3574,9 @@ void __cdecl Com_AssetLoadUI()
+ #endif
+     if ( useFastFile->current.enabled )
+     {
++        LocalShutdownTrace("common load begin");
+         Com_LoadCommonFastFile();
++        LocalShutdownTrace("common load end");
+         Com_LoadUiFastFile();
+     }
+     UI_SetMap((char *)"", "");
+@@ -3522,12 +3586,67 @@ void __cdecl Com_AssetLoadUI()
+     Com_LoadFrontEnd();
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++static LONGLONG localFrameTick;
++struct LocalFrameTimer {
++    HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* high resolution */, TIMER_MODIFY_STATE | SYNCHRONIZE);
++    ~LocalFrameTimer() { if (handle) CloseHandle(handle); }
++    void wait(LONGLONG microseconds) const {
++        if (microseconds <= 150) { SwitchToThread(); return; }
++        LARGE_INTEGER due;
++        due.QuadPart = -10 * (microseconds - 100);
++        if (handle && SetWaitableTimer(handle,&due,0,nullptr,nullptr,FALSE) &&
++            WaitForSingleObject(handle,10)==WAIT_OBJECT_0) return;
++        if (microseconds >= 2000) Sleep(1);
++        else SwitchToThread();
++    }
++};
++// The clock advances only by elapsed wall time. Never borrow a future
++// millisecond from the next frame, even when the requested rate changes.
++static int Com_LocalFrameTime(int rate, int &previous, bool synchronized = false)
++{
++    static const LONGLONG frequency = [] {
++        LARGE_INTEGER f;
++        QueryPerformanceFrequency(&f);
++        return f.QuadPart;
++    }();
++    static const LocalFrameTimer timer;
++    const LONGLONG interval = rate > 0 ? (frequency+rate-1) / rate : 0;
++    const LONGLONG deadline = localFrameTick ? localFrameTick + interval : 0;
++    Com_EventLoop();
++    for (;;) {
++        LARGE_INTEGER now;
++        QueryPerformanceCounter(&now);
++        com_frameTime = Sys_Milliseconds();
++        const int elapsed = int(unsigned(com_frameTime) - unsigned(previous));
++        const LONGLONG remaining = deadline - now.QuadPart;
++        if (elapsed < 0 || (elapsed > 0 && remaining <= 0)) {
++            // Present already waited for a retrace. Allow the CPU to prepare
++            // at most one frame ahead, without drifting past the monitor rate
++            // when the driver ignores VSync. Never accumulate a catch-up queue.
++            if (synchronized && interval && elapsed >= 0)
++                localFrameTick = (std::max)(deadline,now.QuadPart-interval);
++            else
++                localFrameTick = remaining < -interval/8 ? now.QuadPart : deadline;
++            previous = com_frameTime;
++            return elapsed > 0 ? elapsed : 1;
++        }
++        const auto delay=(std::min)(remaining*1000000/frequency,4000LL);
++        timer.wait(delay);
++        if (delay>=1000) Com_EventLoop();
++    }
++}
++#endif
++
+ void __cdecl Com_ResetFrametime()
+ {
+     unsigned int timeMsec; // [esp+0h] [ebp-8h]
+     unsigned int lastFrameIndex; // [esp+4h] [ebp-4h]
+ 
+     timeMsec = Sys_Milliseconds();
++#ifdef BO1_LOCAL_MODULES
++    localFrameTick = 0;
++#endif
+ #ifdef KISAK_NX
+     com_lastClientFrameTick = armGetSystemTick();
+ #endif
+@@ -3654,6 +3773,10 @@ unsigned int Com_Frame_Try_Block_Function()
+ #endif
+     PROF_SCOPED("Com_Frame");
+ 
++#ifdef BO1_LOCAL_MODULES
++    extern unsigned BO1_TextureRoom(bool);
++    BO1_TextureRoom(false);
++#endif
+     Directory_Frame();
+     Com_WriteConfiguration(0);
+     Sys_UpdateHotkeyBlock();
+@@ -3662,6 +3785,14 @@ unsigned int Com_Frame_Try_Block_Function()
+     minMsec = 1;
+ #ifdef KISAK_NX
+     maxFPS = Com_GetFrameRateLimit();
++#elif defined(BO1_LOCAL_MODULES)
++    maxFPS = BO1_Local() ? BO1_DisplayHz() : com_maxfps->current.integer;
++    // A hidden loader still pumps messages and finalizes DB work. It does
++    // not need to prepare a frame for each refresh of a fast display.
++    if (BO1_Standby() && maxFPS>45) maxFPS=45;
++    // Leave CPU/GPU time for asset registration while the second client
++    // starts. Input, window messages and the progress animation stay live.
++    if (BO1_LoadingMode() && maxFPS>40) maxFPS=40;
+ #else
+     maxFPS = com_maxfps->current.integer;
+ #endif
+@@ -3711,6 +3842,9 @@ unsigned int Com_Frame_Try_Block_Function()
+     {
+ #ifdef KISAK_NX
+         msec = Com_WaitForClientFrame(maxFPS, com_lastFrameTime[lastFrameIndex]);
++#elif defined(BO1_LOCAL_MODULES)
++        msec = Com_LocalFrameTime(maxFPS, com_lastFrameTime[lastFrameIndex],
++            BO1_Local() && r_vsync && r_vsync->current.enabled && !BO1_Standby());
+ #else
+         // adapted from kcod4
+         for (int i = 0; i < 50; ++i)
+diff --git a/src/qcommon/dvar_cmds.cpp b/src/qcommon/dvar_cmds.cpp
+index c66e2b4..114170f 100644
+--- a/src/qcommon/dvar_cmds.cpp
++++ b/src/qcommon/dvar_cmds.cpp
+@@ -1,4 +1,5 @@
+ #include "dvar_cmds.h"
++#include <win32/bo1_local.h>
+ #include "cmd.h"
+ #include "common.h"
+ #include <cstring>
+@@ -591,6 +592,10 @@ void __cdecl Dvar_ListSingle(const dvar_s *dvar, const char *userData)
+ 
+ void __cdecl Com_DvarDump(int channel, const char *match)
+ {
++    // Keep explicit console commands and verbose diagnostics. Skip automatic
++    // multi-thousand-line dumps during normal map changes.
++    if (channel==6 && !match && BO1_Local() && com_logfile && com_logfile->current.integer==1)
++        return;
+     DvarDumpInfo dumpInfo; // [esp+0h] [ebp-94h] BYREF
+     char summary[132]; // [esp+Ch] [ebp-88h] BYREF
+ 
+@@ -671,6 +676,9 @@ void __cdecl SV_SetConfigDvar(const dvar_s *dvar, int *userData)
+     }
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#endif
+ char *__cdecl Dvar_InfoString(int localClientNum, int bit)
+ {
+     const char *Username; // eax
+@@ -698,6 +706,9 @@ char *__cdecl Dvar_InfoString(int localClientNum, int bit)
+     {
+         index = localClientNum;
+         Username = CL_ControllerIndex_GetUsername();
++#ifdef BO1_LOCAL_MODULES
++        if(const auto *user=bo1pad::profileName(localClientNum)) Username=user;
++#endif
+         Info_SetValueForKey(info1, (char*)"name", Username);
+         if ( clanName && *(_BYTE *)clanName->current.string )
+         {
+diff --git a/src/qcommon/threads.cpp b/src/qcommon/threads.cpp
+index e88c70a..7693ce5 100644
+--- a/src/qcommon/threads.cpp
++++ b/src/qcommon/threads.cpp
+@@ -745,6 +745,16 @@ void __cdecl Sys_SetWorkerCmdEvent()
+     Sys_SetEvent(backendEvent);
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++// A resource request wakes the renderer without consuming a frame event.
++// The resource event is manual-reset and is cleared by the resource queue.
++bool BO1_WaitRenderWork(bool parked) {
++    HANDLE events[]={backendEvent[1],resourcesQueuedEvent};
++    DWORD result=WaitForMultipleObjects(2,events,FALSE,parked ? 100 : 1);
++    if(result==WAIT_FAILED) return Sys_WaitBackendEvent(1);
++    return result==WAIT_OBJECT_0;
++}
++#endif
+ bool __cdecl Sys_WaitBackendEvent(unsigned int msec)
+ {
+     return Sys_WaitForSingleObjectTimeout(&backendEvent[1], msec);

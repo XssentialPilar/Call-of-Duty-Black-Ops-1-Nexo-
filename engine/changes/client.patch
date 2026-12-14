@@ -1,0 +1,1667 @@
+diff --git a/src/client/cl_console.cpp b/src/client/cl_console.cpp
+index d0d0c44..f12e201 100644
+--- a/src/client/cl_console.cpp
++++ b/src/client/cl_console.cpp
+@@ -1,6 +1,9 @@
+ #include <qcommon/common.h>
+ #include <gfx_d3d/r_font.h>
+ #include "screen_placement.h"
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++#include <win32/bo1_local.h>
++#endif
+ #include "cl_console.h"
+ 
+ #include "cl_main.h"
+@@ -1011,10 +1014,15 @@ void __cdecl Con_InitMessageBuffer()
+     }
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_caption_text.h>
++#endif
+ void __cdecl CL_ConsolePrint(int localClientNum, int channel, const char *txt, int duration, int pixelWidth, int flags)
+ {
+     iassert(txt);
+-
++#ifdef BO1_LOCAL_MODULES
++    if(channel==4 && !(txt=bo1captions::display(txt))) return;
++#endif
+     if ( cl_noprint && !cl_noprint->current.enabled && channel != 6 )
+     {
+         if ( !con.initialized )
+@@ -2617,6 +2625,15 @@ void __cdecl Con_DrawMessageLineOnHUD(
+         xAdj = (float)x;
+         yAdj = (float)y;
+         ScrPlace_ApplyRect(scrPlace, &xAdj, &yAdj, &xScale, &yScale, horzAlign, vertAlign);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++        // Channel 4 goes to game window 2, including dialogue with no
++        // subtitle shader flag. Translate all its lines as a single group.
++        if (msgwnd == &con.messageBuffer[localClientNum].gamemsgWindows[2] &&
++            (vertAlign == 1 || vertAlign == 8) && BO1_Local()) {
++            const float extra = scrPlace->realViewportSize[1] - 480.f * scrPlace->scaleVirtualToReal[1];
++            if (extra > 0.f) yAdj += extra;
++        }
++#endif
+         if ( (line->flags & 1) != 0 )
+         {
+             if ( (line->flags & 0x40) != 0 )
+diff --git a/src/client/cl_gamepad.cpp b/src/client/cl_gamepad.cpp
+index c97c926..ec8102a 100644
+--- a/src/client/cl_gamepad.cpp
++++ b/src/client/cl_gamepad.cpp
+@@ -575,6 +575,9 @@ static bool CL_NX_IsPauseMenu(uiMenuCommand_t menu)
+ }
+ #endif
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#endif
+ void __cdecl CL_GamepadButtonEvent(
+                 int localClientNum,
+                 int controllerIndex,
+@@ -822,7 +825,11 @@ void __cdecl CL_GamepadButtonEvent(
+                                                     if ( gamePadButton )
+                                                     {
+                                                         v10 = Com_LocalClient_GetControllerIndex(localClientNum);
+-                                                        Button = GPad_GetButton(v10, gamePadButton);
++                                                        Button = GPad_GetButton(
++#ifdef BO1_LOCAL_MODULES
++                                                        !localClientNum && bo1pad::host()>=0 ? bo1pad::host() :
++#endif
++                                                        v10, gamePadButton);
+                                                     }
+                                                     Com_sprintf(cmd, 0x400u, "%s %i %i %0.3f\n", kba, key, time, Button);
+                                                     Cbuf_AddText(localClientNum, cmd);
+@@ -857,7 +864,11 @@ void __cdecl CL_GamepadButtonEvent(
+                                             tempControllerIndex = Com_LocalClient_GetControllerIndex(localClientNum);
+                                             if ( tempControllerIndex == -1 )
+                                                 tempControllerIndex = controllerIndex;
+-                                            keyDown = GPad_GetButton(tempControllerIndex, gamePadButton);
++                                            keyDown = GPad_GetButton(
++#ifdef BO1_LOCAL_MODULES
++                                                        !localClientNum && bo1pad::host()>=0 ? bo1pad::host() :
++#endif
++                                                        tempControllerIndex, gamePadButton);
+                                         }
+                                         Com_sprintf(cmd, 0x400u, "-%s %i %i %0.3f\n", kba + 1, key, time, keyDown);
+                                         Cbuf_AddText(localClientNum, cmd);
+@@ -922,7 +933,7 @@ bool __cdecl CL_CheckForIgnoreDueToRepeat(int localClientNum, int key, int repea
+     return repeatCount > 1;
+ }
+ 
+-#ifdef KISAK_NX
++#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
+ void CL_GamepadUpdateMenuStick(float x, float y, unsigned int time)
+ {
+     static int heldKey;
+@@ -934,7 +945,7 @@ void CL_GamepadUpdateMenuStick(float x, float y, unsigned int time)
+ 
+     const float threshold = gpad_stick_pressed->current.value;
+     const float hysteresis = gpad_stick_pressed_hysteresis->current.value;
+-    const float releaseThreshold = std::max(0.0f, threshold - hysteresis);
++    const float releaseThreshold = threshold>hysteresis ? threshold-hysteresis : 0.f;
+     const bool stillHeld = (heldKey == K_APAD_UP && y > releaseThreshold)
+         || (heldKey == K_APAD_DOWN && -y > releaseThreshold)
+         || (heldKey == K_APAD_RIGHT && x > releaseThreshold)
+diff --git a/src/client/cl_gamepad.h b/src/client/cl_gamepad.h
+index b9a2f75..8a018bf 100644
+--- a/src/client/cl_gamepad.h
++++ b/src/client/cl_gamepad.h
+@@ -129,7 +129,7 @@ const char *__cdecl Gamepad_VirtualAxisName(GamepadVirtualAxis axis);
+ const char *__cdecl Gamepad_InputTypeName(GamepadMapping mapType);
+ void __cdecl CL_GamepadEvent(int portIndex, unsigned int physicalAxis, int value);
+ void __cdecl CL_GamepadGenerateAPad(int localClientNum, int portIndex, unsigned int physicalAxis);
+-#ifdef KISAK_NX
++#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
+ void CL_GamepadUpdateMenuStick(float x, float y, unsigned int time);
+ #endif
+ double __cdecl CL_GamepadAxisValue(int localClientNum, unsigned int virtualAxis);
+diff --git a/src/client/cl_keys.cpp b/src/client/cl_keys.cpp
+index 81155bf..18146b6 100644
+--- a/src/client/cl_keys.cpp
++++ b/src/client/cl_keys.cpp
+@@ -1,5 +1,12 @@
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#endif
+ #include <universal/local_client_limits.h>
+ #include "cl_keys.h"
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_local.h>
++#include <ui/ui_main.h>
++#endif
+ #ifdef KISAK_NX
+ #include <ui/keycodes.h>
+ #endif
+@@ -1882,6 +1889,13 @@ void __cdecl CL_KeyEvent(int localClientNum, int key, int down, unsigned int tim
+         return;
+ #endif
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
++#ifdef BO1_LOCAL_MODULES
++    if(!localClientNum && !IsGamepadKey(key)) {
++        if(down && !bo1pad::keyboard(true)) return;
++        if(bo1pad::pauseKey(key,down)) return;
++        if(down && bo1pad::paused(0) && !Key_IsCatcherActive(0,16)) return;
++    }
++#endif
+     if (down && CL_SplitGuestOwnsMenu())
+         return;
+ #endif
+@@ -2265,6 +2279,12 @@ bool __cdecl CL_MouseInputShouldBypassMenus(int localClientNum, int key)
+ {
+     if ( UI_GetActiveMenu(localClientNum) == UIMENU_SCOREBOARD )
+         return 1;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++    // The TV takes mouse motion for looking around, but its focused row
++    // still needs the button events even when cl_bypassMouseInput is set.
++    if ((key==200 || key==201) && cls.uiStarted && BO1_Local() &&
++        UI_MenuIsUI3D(localClientNum)) return false;
++#endif
+     if ( !cl_bypassMouseInput || !cl_bypassMouseInput->current.enabled )
+         return 0;
+     if ( key == 200 || key == 201 || key == 202 )
+@@ -2409,7 +2429,7 @@ int __cdecl CL_GetKeyBindingInternal(
+     int bindCount; // [esp+8h] [ebp-4h]
+ 
+     Sys_EnterCriticalSection(CRITSECT_KEY_BINDINGS);
+-    (*keyNames)[128] = 0;
++    keyNames[1][0] = 0;
+     bindCount = Key_GetCommandAssignmentInternal(localClientNum, command, keys, gamePadOnly, bindNum);
+     if ( (unsigned int)bindCount > 2
+         && !Assert_MyHandler(
+@@ -2427,7 +2447,7 @@ int __cdecl CL_GetKeyBindingInternal(
+     {
+         Key_KeynumToStringBuf(keys[0], (char *)keyNames, 128);
+         if ( bindCount == 2 )
+-            Key_KeynumToStringBuf(keys[1], &(*keyNames)[128], 128);
++            Key_KeynumToStringBuf(keys[1], keyNames[1], 128);
+     }
+     else
+     {
+diff --git a/src/client/screen_placement.cpp b/src/client/screen_placement.cpp
+index 4c392dd..ac8ca32 100644
+--- a/src/client/screen_placement.cpp
++++ b/src/client/screen_placement.cpp
+@@ -3,6 +3,9 @@
+ #include <cstring>
+ #include <gfx_d3d/r_init.h>
+ #include <client_mp/cl_main_mp.h>
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_local.h>
++#endif
+ 
+ ScreenPlacement scrPlaceView[MAX_LOCAL_CLIENTS];
+ ScreenPlacement scrPlaceFull;
+@@ -38,6 +41,32 @@ void __cdecl ScrPlace_SetupUI3DForFullscreen(ScreenPlacement *ui3DScrPlace, Scre
+     }
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++// Pixel coordinates are local to each viewport except for subScreen, which
++// includes the origin. Keep full-bleed effects and the cursor on alignment 4.
++static void BO1_FitViewport(ScreenPlacement &p, float x, float y, float w, float h, bool safe)
++{
++    const float extent[] = {w,h}, origin[] = {x,y}, units[] = {640.f,480.f};
++    const float scale = w/640.f < h/480.f ? w/640.f : h/480.f;
++    const float inv = 1.f/scale;
++    for (int i=0; i!=2; ++i) {
++        // Anchor to the actual viewport, independently of camera or video aspect.
++        const float inset = safe ? extent[i]*(i ? .03f : .025f) : 0.f;
++        p.realViewportBase[i] = origin[i];
++        p.realViewportSize[i] = extent[i];
++        p.realViewportMid[i] = extent[i]*.5f;
++        p.scaleVirtualToReal[i] = scale;
++        p.scaleRealToVirtual[i] = inv;
++        p.scaleVirtualToFull[i] = extent[i]/units[i];
++        p.subScreen[i] = origin[i]+(extent[i]-scale*units[i])*.5f;
++        p.realTweakableMin[i] = p.realViewableMin[i] = inset;
++        p.realTweakableMax[i] = p.realViewableMax[i] = extent[i]-inset;
++        p.virtualTweakableMin[i] = p.virtualViewableMin[i] = inset*inv;
++        p.virtualTweakableMax[i] = p.virtualViewableMax[i] = (extent[i]-inset)*inv;
++    }
++}
++#endif
++
+ void __cdecl ScrPlace_SetupFloatViewport(
+                 ScreenPlacement *scrPlace,
+                 float viewportX,
+@@ -47,6 +76,13 @@ void __cdecl ScrPlace_SetupFloatViewport(
+ {
+     float adjustedRealWidth; // [esp+84h] [ebp-10h]
+ 
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_Local() && viewportWidth > 0 && viewportHeight > 0) {
++        BO1_FitViewport(*scrPlace,viewportX,viewportY,viewportWidth,viewportHeight,
++                        scrPlace != &scrPlaceFullUnsafe);
++        return;
++    }
++#endif
+     memset(scrPlace, 0xB0u, sizeof(ScreenPlacement));
+     scrPlace->realViewportBase[0] = viewportX;
+     scrPlace->realViewportBase[1] = viewportY;
+@@ -295,6 +331,14 @@ double __cdecl ScrPlace_ApplyXinverse(const ScreenPlacement *scrPlace, float x,
+     }
+     switch ( horzAlign )
+     {
++        case 2: case 3: case 7: case 8: case 9: case 10:
++            return (x - scrPlace->realViewportBase[0] -
++                (horzAlign==3 ? scrPlace->realViewableMax[0] :
++                 horzAlign==8 ? scrPlace->realTweakableMin[0] :
++                 horzAlign==10 ? scrPlace->realTweakableMax[0] : .5f*scrPlace->realViewportSize[0]))
++                * scrPlace->scaleRealToVirtual[0];
++        case 6:
++            return x / scrPlace->scaleRealToVirtual[0];
+         case 1:
+             return (x - scrPlace->realViewportBase[0] - scrPlace->realViewableMin[0]) / scrPlace->scaleVirtualToReal[0];
+         case 4:
+@@ -327,6 +371,13 @@ double __cdecl ScrPlace_ApplyYinverse(const ScreenPlacement *scrPlace, float y,
+     }
+     switch ( vertAlign )
+     {
++        case 1: case 2: case 3: case 7: case 8: case 9: case 10:
++            return (y - scrPlace->realViewportBase[1] -
++                (vertAlign==1 ? scrPlace->realViewableMin[1] :
++                 vertAlign==3 ? scrPlace->realViewableMax[1] :
++                 vertAlign==8 ? scrPlace->realTweakableMin[1] :
++                 vertAlign==10 ? scrPlace->realTweakableMax[1] : .5f*scrPlace->realViewportSize[1]))
++                * scrPlace->scaleRealToVirtual[1];
+         case 4:
+             return (y - scrPlace->realViewportBase[1]) / scrPlace->scaleVirtualToFull[1];
+         case 5:
+diff --git a/src/client/splitscreen.cpp b/src/client/splitscreen.cpp
+index d53f1c3..01d9b8a 100644
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -1,7 +1,10 @@
+ #ifdef KISAK_NX
+ #include <nx/nx_stall_scope.h>
+ #endif
+-#include "splitscreen.h"
++#include <client/bo1_layout.h>
++#ifdef BO1_LOCAL_MODULES
++#include <win32/native4_qa.h>
++#endif
+ #include <universal/assertive.h>
+ #include <ui/ui_main.h>
+ #include <qcommon/com_clients.h>
+@@ -119,17 +122,28 @@ const char *__cdecl CL_ControllerIndex_GetUsername()
+ #include <universal/com_workercmds.h>
+ #include <gfx_d3d/r_rendercmds.h>
+ #include <universal/com_math_anglevectors.h>
++#include <client/cl_keys.h>
++#include <client/cl_gamepad.h>
++#include <ui/keycodes.h>
+ 
+-static bool s_splitGuestConnected;
++thread_local int native4GuestSlot = 1;
++static bool s_splitGuestConnectedSlots[MAX_LOCAL_CLIENTS]{};
++#define s_splitGuestConnected (s_splitGuestConnectedSlots[N4_Slot()])
+ static unsigned int s_splitGuestSerial;
+-static int s_splitGuestStartTime;
+-static bool s_splitGuestViewSubmitted;
+-static bool s_splitGuestAutoAttempted;
++static int s_splitGuestStartTimeSlots[MAX_LOCAL_CLIENTS]{};
++#define s_splitGuestStartTime (s_splitGuestStartTimeSlots[N4_Slot()])
++static bool s_splitGuestViewSubmittedSlots[MAX_LOCAL_CLIENTS]{};
++#define s_splitGuestViewSubmitted (s_splitGuestViewSubmittedSlots[N4_Slot()])
++static bool s_splitGuestAutoAttemptedSlots[MAX_LOCAL_CLIENTS]{};
++#define s_splitGuestAutoAttempted (s_splitGuestAutoAttemptedSlots[N4_Slot()])
+ 
+ // Native file I/O keeps diagnostics beside this executable, independent of
+ // the shared asset junction, pure filesystem and in-game console filters.
+ void CL_SplitGuestLog(const char *event)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (!N4_BackgroundTest()) return; // verbose guest state is test output only
++#endif
+     char path[MAX_PATH];
+     const DWORD length = GetModuleFileNameA(nullptr, path, sizeof(path));
+     if (!length || length >= sizeof(path))
+@@ -145,14 +159,15 @@ void CL_SplitGuestLog(const char *event)
+     FILE *file = std::fopen(path, "a");
+     if (!file)
+         return;
+-    const int state = clientUIActives[1].connectionState;
++    const int state = clientUIActives[N4_Slot()].connectionState;
++    std::fprintf(file, "J%d ", N4_Slot() + 1);
+     std::fprintf(file, "[%lu:%d] %s | enabled=%d host=%d map=%s allocated=%d camera_submitted=%d\n",
+         GetCurrentProcessId(), cls.realtime, event, s_splitGuestConnected,
+         clientUIActives[0].connectionState, Dvar_GetString("mapname"), cl_maxLocalClients, s_splitGuestViewSubmitted);
+     if (s_splitGuestConnected && clients && clientConnections)
+     {
+-        const clientActive_t &guest = clients[1];
+-        const clientConnection_t &connection = clientConnections[1];
++        const clientActive_t &guest = clients[N4_Slot()];
++        const clientConnection_t &connection = clientConnections[N4_Slot()];
+         const char *guestName = "(connecting)";
+         if (svs.clients && com_maxclients && state >= CA_PRIMED
+             && connection.clientNum >= 0 && connection.clientNum < com_maxclients->current.integer)
+@@ -175,9 +190,9 @@ void CL_SplitGuestLog(const char *event)
+                 ? svs.clients[connection.clientNum].header.state : -1);
+ #endif
+     }
+-    if (s_splitGuestConnected && clients && clients[1].snap.valid)
++    if (s_splitGuestConnected && clients && clients[N4_Slot()].snap.valid)
+     {
+-        const playerState_s &ps = clients[1].snap.ps;
++        const playerState_s &ps = clients[N4_Slot()].snap.ps;
+         std::fprintf(file, "  guest_hud weapon=%u weapon_state=%d weapon_flags=%x hint=%d hint_string=%d host_mode=%d\n",
+             static_cast<unsigned int>(ps.weapon), ps.weaponstate, ps.weapFlags,
+             ps.cursorHint, ps.cursorHintString, CG_GetLocalClientGlobals(0)->predictedPlayerState.pm_type);
+@@ -200,17 +215,17 @@ int CL_SplitGuestExpectedPlayers()
+     const bool supported = !Dvar_GetBool("onlinegame") && !std::strncmp(map, "mp_", 3);
+ #endif
+     return CL_SplitScreenSessionRequested() && Dvar_GetBool("systemlink")
+-        && supported && com_maxclients && com_maxclients->current.integer >= 2 ? 2 : 1;
++        && supported && com_maxclients && com_maxclients->current.integer >= N4_Count() ? N4_Count() : 1;
+ }
+ 
+ bool CL_IsSplitGuest(int localClientNum)
+ {
+-    return localClientNum == 1 && s_splitGuestConnected;
++    return localClientNum > 0 && localClientNum < MAX_LOCAL_CLIENTS && s_splitGuestConnectedSlots[localClientNum];
+ }
+ 
+ // The shared viewport layout starts before MP class selection. Rendering a
+ // camera still requires a valid snapshot; SP also waits for a spawned player.
+-bool CL_SplitGuestHasViewport()
++static bool Native4HasViewportOne()
+ {
+ #ifdef KISAK_SP
+     return CL_SplitGuestHasView();
+@@ -224,18 +239,28 @@ bool CL_SplitGuestHasViewport()
+ #endif
+ }
+ 
++bool CL_SplitGuestHasViewport()
++{
++    for (int slot = 1; slot < N4_Count(); ++slot)
++    {
++        Native4GuestScope scope(slot);
++        if (Native4HasViewportOne()) return true;
++    }
++    return false;
++}
++
+ bool CL_SplitGuestHasView()
+ {
+     return s_splitGuestConnected && clients && clientConnections
+         && CL_GetLocalClientConnectionState(0) == CA_ACTIVE
+-        && CL_GetLocalClientConnectionState(1) == CA_ACTIVE
+-        && clients[1].snap.valid && !(clients[1].snap.snapFlags & 2)
++        && CL_GetLocalClientConnectionState(N4_Slot()) == CA_ACTIVE
++        && clients[N4_Slot()].snap.valid && !(clients[N4_Slot()].snap.snapFlags & 2)
+ #ifdef KISAK_SP
+-        && clients[1].snap.ps.pm_type != 4 /* spectator */
++        && clients[N4_Slot()].snap.ps.pm_type != 4 /* spectator */
+ #endif
+-        && clients[1].snap.ps.pm_type != 5 /* intermission */
+-        && (clients[1].snap.ps.clientNum == clientConnections[1].clientNum
+-            || ((clients[1].snap.ps.otherFlags & 2) && clients[1].snap.ps.clientNum < 32)
++        && clients[N4_Slot()].snap.ps.pm_type != 5 /* intermission */
++        && (clients[N4_Slot()].snap.ps.clientNum == clientConnections[N4_Slot()].clientNum
++            || ((clients[N4_Slot()].snap.ps.otherFlags & 2) && clients[N4_Slot()].snap.ps.clientNum < 32)
+ #ifndef KISAK_SP
+             || CL_SplitGuestOwnsMenu() /* waiting spectators still need a menu draw target */
+ #endif
+@@ -259,7 +284,7 @@ bool CL_SplitGuestGetWorldCamera(float *origin, float (*axis)[3])
+         AnglesToAxis(angles, axis);
+         return true;
+     }
+-    const playerState_s &player = clients[1].snap.ps;
++    const playerState_s &player = clients[N4_Slot()].snap.ps;
+     std::memcpy(origin, player.origin, sizeof(player.origin));
+     origin[2] += player.viewHeightCurrent;
+     if (!CL_SplitGuestGetViewAngles(angles))
+@@ -268,22 +293,23 @@ bool CL_SplitGuestGetWorldCamera(float *origin, float (*axis)[3])
+     return true;
+ }
+ 
+-void CL_SplitGuestUpdateSound()
++static void Native4UpdateSoundOne()
+ {
+-    static bool listening = false;
++    static bool listeningSlots[MAX_LOCAL_CLIENTS]{};
++#define listening (listeningSlots[N4_Slot()])
+     float origin[3], axis[3][3];
+     if (CL_SplitGuestGetWorldCamera(origin, axis))
+     {
+-        const int clientNum = clients[1].snap.ps.clientNum;
++        const int clientNum = clients[N4_Slot()].snap.ps.clientNum;
+         const cg_s *world = CG_GetLocalClientGlobals(0);
+         const team_t team = clientNum >= 0 && clientNum < 32
+             ? world->bgs.clientinfo[clientNum].team : TEAM_FREE;
+-        SND_SetListener(1, clientNum, team, origin, axis);
++        SND_SetListener(N4_Slot(), clientNum, team, origin, axis);
+         listening = true;
+     }
+     else if (listening)
+     {
+-        SND_DisconnectListener(1);
++        SND_DisconnectListener(N4_Slot());
+         listening = false;
+     }
+ }
+@@ -291,41 +317,43 @@ void CL_SplitGuestUpdateSound()
+ void CL_SplitGuestApplyHostViewport(refdef_s *view)
+ {
+     LocalClientViewport bounds;
+-    if (!CL_SplitGuestHasViewport() || !CL_CalculateLocalClientViewport(
+-        cls.vidConfig.displayWidth, cls.vidConfig.displayHeight, 0, 2, &bounds))
++    if (!CL_SplitGuestHasViewport() || !BO1_Viewport(
++        cls.vidConfig.displayWidth, cls.vidConfig.displayHeight, 0, N4_Count(), &bounds))
+         return;
+     // Preserve the vertical field of view and account for non-square pixels.
+     const float fullAspect = CG_GetLocalClientStaticGlobals(0)->viewAspect;
+     view->tanHalfFovX = view->tanHalfFovY * fullAspect
+-        * cls.vidConfig.displayHeight / bounds.height;
++        * cls.vidConfig.displayHeight / bounds.height * bounds.width / cls.vidConfig.displayWidth;
+     view->x = bounds.x; view->y = bounds.y;
+     view->width = bounds.width; view->height = bounds.height;
+     view->useScissorViewport = false;
+     view->splitscreen = true;
+ }
+ 
+-void CL_SplitGuestRender()
++static void Native4RenderOne()
+ {
+ #ifdef KISAK_NX
+     NX_STALL_SCOPED("P2 render");
+ #endif
+ 
+-    if (!CL_SplitGuestHasView() || frontEndDataOut->viewInfoCount != 1)
++    const int before = frontEndDataOut->viewInfoCount;
++    if (!CL_SplitGuestHasView() || before < 1 || before >= 4)
+         return;
+     LocalClientViewport bounds;
+-    if (!CL_CalculateLocalClientViewport(cls.vidConfig.displayWidth,
+-        cls.vidConfig.displayHeight, 1, 2, &bounds))
++    if (!BO1_Viewport(cls.vidConfig.displayWidth,
++        cls.vidConfig.displayHeight, N4_Slot(), N4_Count(), &bounds))
+         return;
+     // refdef is large. Give this camera its own persistent storage rather than
+     // copying an entire cg_s (which owns animation trees and snapshot pointers).
+-    static refdef_s view;
++    static refdef_s views[MAX_LOCAL_CLIENTS];
++    refdef_s &view = views[N4_Slot()];
+     const cg_s *host = CG_GetLocalClientGlobals(0);
+     view = host->refdef;
+     view.x = bounds.x; view.y = bounds.y;
+     view.width = bounds.width; view.height = bounds.height;
+     view.tanHalfFovX = view.tanHalfFovY * CG_GetLocalClientStaticGlobals(0)->viewAspect
+-        * cls.vidConfig.displayHeight / bounds.height;
+-    const playerState_s &player = clients[1].snap.ps;
++        * cls.vidConfig.displayHeight / bounds.height * bounds.width / cls.vidConfig.displayWidth;
++    const playerState_s &player = clients[N4_Slot()].snap.ps;
+     std::memcpy(view.vieworg, player.origin, sizeof(view.vieworg));
+     view.vieworg[2] += player.viewHeightCurrent;
+     view.playerTeleported = !s_splitGuestViewSubmitted;
+@@ -336,9 +364,9 @@ void CL_SplitGuestRender()
+         std::memcpy(angles, player.viewangles, sizeof(angles));
+     AnglesToAxis(angles, view.viewaxis);
+     view.yaw = angles[1];
+-    SND_SetListener(1, player.clientNum, host->bgs.clientinfo[player.clientNum].team,
++    SND_SetListener(N4_Slot(), player.clientNum, host->bgs.clientinfo[player.clientNum].team,
+         view.vieworg, view.viewaxis);
+-    std::memcpy(CG_GetLocalClientGlobals(1)->predictedPlayerState.viewangles,
++    std::memcpy(CG_GetLocalClientGlobals(N4_Slot())->predictedPlayerState.viewangles,
+         angles, sizeof(angles));
+     view.useScissorViewport = false;
+     view.extraCamPosValid = false;
+@@ -350,14 +378,14 @@ void CL_SplitGuestRender()
+     std::memset(&view.doubleVision, 0, sizeof(view.doubleVision));
+     std::memset(&view.saveScreenFx, 0, sizeof(view.saveScreenFx));
+     CL_SplitGuestApplyVision(&view);
+-    CG_GetLocalClientGlobals(1)->refdef = view;
++    CG_GetLocalClientGlobals(N4_Slot())->refdef = view;
+     if (!CG_SplitGuestDrawHud(&view))
+         R_ClearClientCmdList2D();
+     R_RenderSharedGuestView(&view, host->frametime, player.clientNum);
+-    if (!s_splitGuestViewSubmitted && frontEndDataOut->viewInfoCount == 2)
++    if (!s_splitGuestViewSubmitted && frontEndDataOut->viewInfoCount == before + 1)
+     {
+         s_splitGuestViewSubmitted = true;
+-        CL_SplitGuestLog("First guest snapshot camera submitted (host top, guest bottom)");
++        CL_SplitGuestLog("First guest snapshot camera submitted");
+     }
+ }
+ 
+@@ -367,21 +395,21 @@ static void CL_SplitGuestDrainPackets()
+     msg_t message;
+     netadr_t from;
+     MSG_Init(&message, data, sizeof(data));
+-    while (NET_GetLoopPacket(Com_LocalClient_GetNetworkID(1), &from, &message))
++    while (NET_GetLoopPacket(Com_LocalClient_GetNetworkID(N4_Slot()), &from, &message))
+         ;
+ }
+ 
+-void CL_SplitGuestRemove(bool notifyServer)
++void N4_RemoveOne(bool notifyServer)
+ {
+     if (!s_splitGuestConnected)
+         return;
+     if (notifyServer && clients && clientConnections && com_sv_running->current.enabled
+-        && CL_GetLocalClientConnectionState(1) >= CA_CONNECTED)
++        && CL_GetLocalClientConnectionState(N4_Slot()) >= CA_CONNECTED)
+     {
+-        CL_AddReliableCommand(1, "disconnect");
+-        CL_WritePacket(1);
+-        CL_WritePacket(1);
+-        CL_WritePacket(1);
++        CL_AddReliableCommand(N4_Slot(), "disconnect");
++        CL_WritePacket(N4_Slot());
++        CL_WritePacket(N4_Slot());
++        CL_WritePacket(N4_Slot());
+     }
+     CL_SplitGuestLog("Removing guest");
+     CL_SplitGuestResetMenu();
+@@ -394,16 +422,16 @@ void CL_SplitGuestRemove(bool notifyServer)
+     CG_SplitGuestFreeViewmodel();
+     // Do not use CL_Disconnect: its audio/profile/cinematic teardown is shared.
+     if (clientConnections)
+-        std::memset(&clientConnections[1], 0, sizeof(clientConnections[1]));
++        std::memset(&clientConnections[N4_Slot()], 0, sizeof(clientConnections[N4_Slot()]));
+     if (clients)
+-        std::memset(&clients[1], 0, sizeof(clients[1]));
+-    std::memset(&clientUIActives[1], 0, sizeof(clientUIActives[1]));
+-    Com_LocalClient_SetBeingUsed(1, false);
++        std::memset(&clients[N4_Slot()], 0, sizeof(clients[N4_Slot()]));
++    std::memset(&clientUIActives[N4_Slot()], 0, sizeof(clientUIActives[N4_Slot()]));
++    Com_LocalClient_SetBeingUsed(N4_Slot(), false);
+     CL_SplitGuestDrainPackets();
+     Com_Printf(14, "Local guest removed; host resources retained.\n");
+ }
+ 
+-void CL_SplitGuestBeginMap()
++static void Native4BeginMapOne()
+ {
+     // A full map load retains the server's network clients. Retire the old
+     // local guest before its client state is cleared, otherwise its new join
+@@ -412,7 +440,7 @@ void CL_SplitGuestBeginMap()
+     if (s_splitGuestConnected && com_sv_running->current.enabled && svs.clients
+         && clientConnections && com_maxclients)
+     {
+-        const auto &connection = clientConnections[1];
++        const auto &connection = clientConnections[N4_Slot()];
+         // The qport and return queue identify P2 even before its first
+         // gamestate assigns clientNum. Never retire the host or a remote peer.
+         for (int slot = 0; slot < com_maxclients->current.integer; ++slot)
+@@ -422,7 +450,7 @@ void CL_SplitGuestBeginMap()
+             const auto &channel = serverGuest->header.netchan;
+             if (serverGuest->header.state >= CS_CONNECTED && channel.qport == connection.qport
+                 && channel.remoteAddress.type == NA_LOOPBACK
+-                && channel.remoteAddress.port == Com_LocalClient_GetNetworkID(1))
++                && channel.remoteAddress.port == Com_LocalClient_GetNetworkID(N4_Slot()))
+             {
+                 CL_SplitGuestLog("Retiring old local server guest before map reload");
+                 SV_DropClient(serverGuest, "EXE_DISCONNECTED", false, false);
+@@ -430,7 +458,7 @@ void CL_SplitGuestBeginMap()
+             }
+         }
+     }
+-    CL_SplitGuestRemove(false);
++    N4_RemoveOne(false);
+     s_splitGuestAutoAttempted = false;
+ }
+ 
+@@ -456,13 +484,13 @@ static void CL_SplitGuestAdd_f()
+     const bool supportedMap = !Dvar_GetBool("onlinegame") && Dvar_GetBool("systemlink")
+         && !std::strncmp(Dvar_GetString("mapname"), "mp_", 3);
+ #endif
+-    if (!supportedMap || com_maxclients->current.integer < 2)
++    if (!supportedMap || com_maxclients->current.integer < N4_Count())
+     {
+         CL_SplitGuestLog("Add rejected: Supported local map or server capacity missing");
+         Com_Printf(14, "The prototype needs a supported local map and systemlink 1.\n");
+         return;
+     }
+-    if (cl_maxLocalClients < 2)
++    if (cl_maxLocalClients < N4_Count())
+     {
+         CL_SplitGuestLog("Add rejected: fewer than two allocated local clients");
+         Com_Printf(14, "Two local-client slots were not allocated; restart with the experimental build.\n");
+@@ -471,13 +499,13 @@ static void CL_SplitGuestAdd_f()
+     CL_SplitGuestDrainPackets();
+     CL_SplitGuestResetInput();
+     CL_SplitGuestResetPresentation();
+-    std::memset(&clients[1], 0, sizeof(clients[1]));
+-    std::memset(&clientConnections[1], 0, sizeof(clientConnections[1]));
+-    std::memset(&clientUIActives[1], 0, sizeof(clientUIActives[1]));
++    std::memset(&clients[N4_Slot()], 0, sizeof(clients[N4_Slot()]));
++    std::memset(&clientConnections[N4_Slot()], 0, sizeof(clientConnections[N4_Slot()]));
++    std::memset(&clientUIActives[N4_Slot()], 0, sizeof(clientUIActives[N4_Slot()]));
+     // The physical guest pad is separate; account/profile settings remain shared.
+-    Com_LocalClient_SetControllerIndex(1, Com_LocalClient_GetControllerIndex(0));
+-    Com_LocalClient_SetBeingUsed(1, false);
+-    clientConnection_t *guest = &clientConnections[1];
++    Com_LocalClient_SetControllerIndex(N4_Slot(), Com_LocalClient_GetControllerIndex(0));
++    Com_LocalClient_SetBeingUsed(N4_Slot(), false);
++    clientConnection_t *guest = &clientConnections[N4_Slot()];
+     const unsigned int hostQport = static_cast<unsigned int>(clientConnections[0].qport) & 0xFFFF;
+     unsigned int qport = 1 + ((hostQport + ++s_splitGuestSerial) % 65535);
+     if (qport == hostQport)
+@@ -489,13 +517,16 @@ static void CL_SplitGuestAdd_f()
+     guest->connectTime = cls.realtime - 3000;
+     guest->lastPacketSentTime = -9999;
+     NET_StringToAdr("localhost", &guest->serverAddress);
+-    clientUIActives[1].flags = 2 | 4;
+-    CL_SetLocalClientConnectionState(1, CA_CHALLENGING);
++    clientUIActives[N4_Slot()].flags = 2 | 4;
++    CL_SetLocalClientConnectionState(N4_Slot(), CA_CHALLENGING);
+     s_splitGuestStartTime = cls.realtime;
+     s_splitGuestConnected = true;
+     s_splitGuestAutoAttempted = true;
+-    CL_CheckForResend(1);
+-    CL_SplitGuestLog("Guest join requested");
++    CL_CheckForResend(N4_Slot());
++    const char *binding = Key_GetBinding(0, K_BUTTON_A, 0);
++    CL_SplitGuestLog(va("Guest join requested pad=%d forward_axis=%d yaw_axis=%d bound_A=%d",
++        N4_Port(N4_Slot()), int(gaGlobs[0].virtualAxes[GPAD_VIRTAXIS_FORWARD].physicalAxis),
++        int(gaGlobs[0].virtualAxes[GPAD_VIRTAXIS_YAW].physicalAxis), int(binding && *binding)));
+     Com_Printf(14, "Local guest connecting (qport %u). Separate gamepad input; the second camera opens when the guest spawns.\n", qport);
+ }
+ 
+@@ -503,6 +534,7 @@ bool CL_SplitGuestPrime(int localClientNum)
+ {
+     if (!CL_IsSplitGuest(localClientNum))
+         return false;
++    Native4GuestScope scope(localClientNum);
+     CL_SetLocalClientConnectionState(localClientNum, CA_PRIMED);
+     CL_SendPureChecksums(localClientNum);
+     CL_WritePacket(localClientNum);
+@@ -510,13 +542,13 @@ bool CL_SplitGuestPrime(int localClientNum)
+     return true;
+ }
+ 
+-static void CL_SplitGuestRemove_f()
++static void Native4ManualRemoveOne()
+ {
+     s_splitGuestAutoAttempted = true; // Explicit removal lasts until the next map.
+-    CL_SplitGuestRemove(true);
++    N4_RemoveOne(true);
+ }
+ 
+-static void CL_SplitGuestStatus_f()
++static void Native4StatusOne()
+ {
+     CL_SplitGuestLog("Status requested");
+     if (!s_splitGuestConnected)
+@@ -524,19 +556,19 @@ static void CL_SplitGuestStatus_f()
+         Com_Printf(14, "No local guest. Choose Split-Screen from the frontend menu.\n");
+         return;
+     }
+-    clientActive_t *guest = &clients[1];
+-    const int clientNum = clientConnections[1].clientNum;
++    clientActive_t *guest = &clients[N4_Slot()];
++    const int clientNum = clientConnections[N4_Slot()].clientNum;
+     const char *guestName = "(connecting)";
+-    if (CL_GetLocalClientConnectionState(1) >= CA_PRIMED
++    if (CL_GetLocalClientConnectionState(N4_Slot()) >= CA_PRIMED
+         && clientNum >= 0 && clientNum < com_maxclients->current.integer)
+         guestName = svs.clients[clientNum].name;
+     Com_Printf(14, "Guest: %s, connection %d, entity %d, snapshot %d, player mode %d, origin %.1f %.1f %.1f\n",
+-        guestName, CL_GetLocalClientConnectionState(1), clientNum, guest->snap.valid,
++        guestName, CL_GetLocalClientConnectionState(N4_Slot()), clientNum, guest->snap.valid,
+         guest->snap.ps.pm_type, guest->snap.ps.origin[0], guest->snap.ps.origin[1], guest->snap.ps.origin[2]);
+ }
+ 
+ 
+-void CL_SplitGuestFrame()
++static void Native4FrameOne()
+ {
+ #ifdef KISAK_NX
+     NX_STALL_SCOPED("P2 network/input frame");
+@@ -544,12 +576,12 @@ void CL_SplitGuestFrame()
+ 
+     if (s_splitGuestConnected && !CL_SplitScreenSessionRequested())
+     {
+-        CL_SplitGuestRemove(true);
++        N4_RemoveOne(true);
+         return;
+     }
+     if (!s_splitGuestConnected && !s_splitGuestAutoAttempted
+-        && CL_SplitGuestExpectedPlayers() == 2 && com_sv_running->current.enabled
+-        && clients && clientConnections && cl_maxLocalClients >= 2
++        && CL_SplitGuestExpectedPlayers() > N4_Slot() && com_sv_running->current.enabled
++        && clients && clientConnections && cl_maxLocalClients >= N4_Count()
+         && CL_GetLocalClientConnectionState(0) >= CA_PRIMED)
+     {
+         CL_SplitScreenSessionActivated();
+@@ -562,15 +594,18 @@ void CL_SplitGuestFrame()
+     if (!com_sv_running->current.enabled || CL_GetLocalClientConnectionState(0) < CA_PRIMED)
+     {
+         CL_SplitGuestLog("Host stopped or left active play");
+-        CL_SplitGuestRemove(false);
++        N4_RemoveOne(false);
+         return;
+     }
+-    clientActive_t *guest = &clients[1];
+-    clientConnection_t *connection = &clientConnections[1];
+-    const connstate_t state = CL_GetLocalClientConnectionState(1);
+-    static int lastReportTime;
+-    static int lastState = -1;
+-    static int lastPlayerMode = -1;
++    clientActive_t *guest = &clients[N4_Slot()];
++    clientConnection_t *connection = &clientConnections[N4_Slot()];
++    const connstate_t state = CL_GetLocalClientConnectionState(N4_Slot());
++    static int lastReportTimeSlots[MAX_LOCAL_CLIENTS]{};
++#define lastReportTime (lastReportTimeSlots[N4_Slot()])
++    static int lastStateSlots[MAX_LOCAL_CLIENTS]{};
++#define lastState (lastStateSlots[N4_Slot()])
++    static int lastPlayerModeSlots[MAX_LOCAL_CLIENTS]{};
++#define lastPlayerMode (lastPlayerModeSlots[N4_Slot()])
+     if (state != lastState || (guest->snap.valid && guest->snap.ps.pm_type != lastPlayerMode)
+         || static_cast<unsigned int>(cls.realtime - lastReportTime) >= 1000)
+     {
+@@ -585,17 +620,17 @@ void CL_SplitGuestFrame()
+         {
+             CL_SplitGuestLog("Join timed out");
+             Com_PrintWarning(14, "Local guest connection timed out.\n");
+-            CL_SplitGuestRemove(false);
++            N4_RemoveOne(false);
+             return;
+         }
+-        CL_CheckForResend(1);
++        CL_CheckForResend(N4_Slot());
+         return;
+     }
+     if (guest->serverId && guest->serverId != clients[0].serverId)
+     {
+         CL_SplitGuestLog("Host map/restart changed");
+         Com_Printf(14, "Host map/restart changed; remove the guest and add it again once the host is ready.\n");
+-        CL_SplitGuestRemove(true);
++        N4_RemoveOne(true);
+         return;
+     }
+     if (connection->lastPacketTime > 0
+@@ -603,7 +638,7 @@ void CL_SplitGuestFrame()
+     {
+         CL_SplitGuestLog("Snapshot timeout");
+         Com_PrintWarning(14, "Local guest stopped receiving snapshots; removing it without dropping the host.\n");
+-        CL_SplitGuestRemove(true);
++        N4_RemoveOne(true);
+         return;
+     }
+     // Consume this connection's reliable sequence without running UI/CSC
+@@ -633,17 +668,17 @@ void CL_SplitGuestFrame()
+         {
+             CL_SplitGuestLog("Server sent a reliable disconnect");
+             Com_PrintWarning(14, "Server removed the local guest: %s\n", text + 1);
+-            CL_SplitGuestRemove(false);
++            N4_RemoveOne(false);
+             return;
+         }
+     }
+     connection->lastExecutedServerCommand = connection->serverCommandSequence;
+-    CL_CheckUserinfo(1);
++    CL_CheckUserinfo(N4_Slot());
+     if (state >= CA_PRIMED)
+     {
+         if (state == CA_PRIMED && guest->snap.valid && !(guest->snap.snapFlags & 2))
+         {
+-            CL_SetLocalClientConnectionState(1, CA_ACTIVE);
++            CL_SetLocalClientConnectionState(N4_Slot(), CA_ACTIVE);
+             CL_SplitGuestLog("First active snapshot received");
+             Com_Printf(14, "Local guest received its first active snapshot, entity %d.\n", connection->clientNum);
+         }
+@@ -660,19 +695,39 @@ void CL_SplitGuestFrame()
+         command.forwardmove = command.rightmove = 0;
+         CL_SplitGuestBuildInput(&command, &guest->snap.ps, cls.realtime, cls.frametime,
+             guest->snap.valid && state >= CA_ACTIVE);
++        extern void N4_TestInput(int, usercmd_s *);
++        N4_TestInput(N4_Slot(), &command);
+         // A command each displayed frame, without duplicates while the server
+         // clock is paused. Replay needs the preceding command in the same ring.
+         if (!guest->cmdNumber || command.serverTime > guest->cmds[guest->cmdNumber & 0x7F].serverTime)
+             guest->cmds[++guest->cmdNumber & 0x7F] = command;
+         CL_SplitGuestUpdatePrediction();
+-        cg_s *game = CG_GetLocalClientGlobals(1);
++        cg_s *game = CG_GetLocalClientGlobals(N4_Slot());
+         game->clientNum = connection->clientNum;
+ #ifdef KISAK_SP
+         game->lastAppliedAnimCommandTime = guest->snap.serverTime;
+ #endif
+         guest->newSnapshots = false;
+     }
+-    CL_SendCmd(1);
++    CL_SendCmd(N4_Slot());
++}
++
++static void CL_SplitGuestRemove_f()
++{
++    for (int slot = 1; slot < MAX_LOCAL_CLIENTS; ++slot)
++    {
++        Native4GuestScope scope(slot);
++        Native4ManualRemoveOne();
++    }
++}
++
++static void CL_SplitGuestStatus_f()
++{
++    for (int slot = 1; slot < N4_Count(); ++slot)
++    {
++        Native4GuestScope scope(slot);
++        Native4StatusOne();
++    }
+ }
+ 
+ static cmd_function_s s_splitGuestRemoveCommand;
+@@ -687,4 +742,105 @@ void CL_SplitGuestRegisterCommands()
+     Cmd_AddCommandInternal("splitguest_remove", CL_SplitGuestRemove_f, &s_splitGuestRemoveCommand);
+     Cmd_AddCommandInternal("splitguest_status", CL_SplitGuestStatus_f, &s_splitGuestStatusCommand);
+ }
++
++// Offline QA uses the real command rings. Never set positions or emulate pads.
++static int n4Start;
++void N4_TestInput(int slot, usercmd_s *command)
++{
++    if (!n4Start || !CL_SplitScreenSessionRequested() || !com_sv_running->current.enabled
++        || Dvar_GetBool("onlinegame") || !Dvar_GetBool("systemlink")) return;
++#ifdef KISAK_SP
++    constexpr int wait = 4000;
++#else
++    constexpr int wait = 18000;
++#endif
++    const int elapsed = cls.realtime - n4Start - wait - 1800 * slot;
++    if (elapsed >= 0 && elapsed < 800) command->forwardmove = 90;
++}
++
++static void N4_RecordFrame()
++{
++    static const bool test = std::getenv("BO1_N4_QA") != nullptr;
++    if (!test || !CL_SplitScreenSessionRequested() || !clients || !clientConnections
++        || !com_sv_running->current.enabled || !svs.clients || !com_maxclients
++        || cl_maxLocalClients < N4_Count() || Dvar_GetBool("onlinegame"))
++    {
++        n4Start = 0;
++        return;
++    }
++    for (int k = 0; k < N4_Count(); ++k)
++    {
++        const int id = clientConnections[k].clientNum;
++        if (clientUIActives[k].connectionState != CA_ACTIVE || !clients[k].snap.valid ||
++            id < 0 || id >= com_maxclients->current.integer ||
++            svs.clients[id].header.netchan.remoteAddress.type != NA_LOOPBACK) return;
++    }
++    if (!n4Start) n4Start = cls.realtime;
++    static int last;
++    if (cls.realtime - last < 250) return;
++    last = cls.realtime;
++    char path[64];
++    std::snprintf(path, sizeof(path), "roster-%lu.csv", GetCurrentProcessId());
++    FILE *f = std::fopen(path, "a");
++    if (!f) return;
++    if (!std::fseek(f, 0, SEEK_END) && !std::ftell(f))
++        std::fputs("ms,slot,entity,subject,server_state,bot,snap,ack,commands,forward,x,y,z,mode\n", f);
++    for (int k = 0; k < N4_Count(); ++k)
++    {
++        const int id = clientConnections[k].clientNum;
++        const auto &cl = clients[k];
++        const auto &ps = cl.snap.ps;
++        std::fprintf(f, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f,%d\n",
++            cls.realtime - n4Start, k + 1, id, ps.clientNum, int(svs.clients[id].header.state),
++            int(svs.clients[id].bIsTestClient), cl.snap.serverTime, ps.commandTime, cl.cmdNumber,
++            int(cl.cmds[cl.cmdNumber & 127].forwardmove), ps.origin[0], ps.origin[1], ps.origin[2], int(ps.pm_type));
++    }
++    std::fclose(f);
++}
++
++void CL_SplitGuestFrame()
++{
++    N4_RecordFrame();
++    for (int slot = 1; slot < MAX_LOCAL_CLIENTS; ++slot)
++    {
++        Native4GuestScope scope(slot);
++        Native4FrameOne();
++    }
++}
++
++void CL_SplitGuestRender()
++{
++    for (int slot = 1; slot < MAX_LOCAL_CLIENTS; ++slot)
++    {
++        Native4GuestScope scope(slot);
++        Native4RenderOne();
++    }
++}
++
++void CL_SplitGuestBeginMap()
++{
++    for (int slot = 1; slot < MAX_LOCAL_CLIENTS; ++slot)
++    {
++        Native4GuestScope scope(slot);
++        Native4BeginMapOne();
++    }
++}
++
++void CL_SplitGuestUpdateSound()
++{
++    for (int slot = 1; slot < MAX_LOCAL_CLIENTS; ++slot)
++    {
++        Native4GuestScope scope(slot);
++        Native4UpdateSoundOne();
++    }
++}
++
++void CL_SplitGuestRemove(bool notifyServer)
++{
++    for (int slot = 1; slot < MAX_LOCAL_CLIENTS; ++slot)
++    {
++        Native4GuestScope scope(slot);
++        N4_RemoveOne(notifyServer);
++    }
++}
+ #endif
+diff --git a/src/client/splitscreen.h b/src/client/splitscreen.h
+index 6ab46e6..776b505 100644
+--- a/src/client/splitscreen.h
++++ b/src/client/splitscreen.h
+@@ -11,8 +11,7 @@ void __cdecl CL_LocalClients_SetAllUsedActive();
+ int __cdecl CL_LocalActiveIndexFromClientNum(int localClientNum);
+ const char *__cdecl CL_ControllerIndex_GetUsername();
+ 
+-// Pixel bounds for one full-screen view or two top/bottom views. This is kept
+-// independent of activation while the per-client renderer is being restored.
++// Integer pixel partitions. The trailing cells absorb odd remainders.
+ struct LocalClientViewport
+ {
+     int x, y, width, height;
+@@ -21,18 +20,34 @@ struct LocalClientViewport
+ inline bool CL_CalculateLocalClientViewport(int width, int height, int clientIndex,
+     int clientCount, LocalClientViewport *viewport)
+ {
+-    if (!viewport || width <= 0 || height <= 0 || clientCount < 1 || clientCount > 2
+-        || clientIndex < 0 || clientIndex >= clientCount || height < clientCount)
+-        return false;
+-    viewport->x = 0;
+-    viewport->width = width;
+-    viewport->y = clientCount == 2 && clientIndex == 1 ? height / 2 : 0;
+-    viewport->height = clientCount == 1 ? height
+-        : clientIndex == 0 ? height / 2 : height - height / 2;
++    if (!viewport || width <= 0 || height <= 0 || clientCount < 1 || clientCount > 4
++        || clientIndex < 0 || clientIndex >= clientCount || (clientCount > 1 && height < 2)
++        || (clientCount >= 3 && width < 2)) return false;
++    const bool bottom = clientCount == 4 ? clientIndex >= 2 : clientIndex > 0;
++    const bool pair = clientCount == 4 || (clientCount == 3 && bottom);
++    const bool right = pair && clientIndex == clientCount - (bottom ? 1 : 3);
++    const int x = right ? width / 2 : 0;
++    const int y = bottom ? height / 2 : 0;
++    *viewport = {x, y, pair && !right ? width / 2 : width - x,
++        !bottom && clientCount > 1 ? height / 2 : height - y};
+     return true;
+ }
+ 
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
++// Only the serial game thread changes slot. Renderer workers receive copied data.
++extern thread_local int native4GuestSlot;
++inline int N4_Slot() { return native4GuestSlot; }
++struct Native4GuestScope
++{
++    const int previous;
++    explicit Native4GuestScope(int slot) : previous(native4GuestSlot) { native4GuestSlot = slot; }
++    ~Native4GuestScope() { native4GuestSlot = previous; }
++    Native4GuestScope(const Native4GuestScope&) = delete;
++};
++int N4_Count();
++int N4_Port(int slot);
++void N4_BootFrame();
++void N4_RemoveOne(bool notifyServer);
+ bool CL_SplitScreenSessionRequested();
+ void CL_SplitScreenResetSession();
+ void CL_SplitScreenFrontendEntered();
+diff --git a/src/client/splitscreen_input.cpp b/src/client/splitscreen_input.cpp
+index b67e98d..c1ce42c 100644
+--- a/src/client/splitscreen_input.cpp
++++ b/src/client/splitscreen_input.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#endif
+ #include "splitscreen.h"
+ #include <aim_assist/aim_assist.h>
+ #include <client/client.h>
+@@ -34,9 +37,11 @@ struct SplitGuestInputState
+     int commandTime = 0, acknowledgedTime = 0, weaponState = -1;
+     unsigned int buttons[2]{};
+ };
+-static SplitGuestInputState s_guestInput;
++static SplitGuestInputState s_guestInputSlots[MAX_LOCAL_CLIENTS]{};
++#define s_guestInput (s_guestInputSlots[N4_Slot()])
+ struct SplitGuestWeaponRequest { bool valid = false; unsigned int weapon = 0; int time = 0; };
+-static SplitGuestWeaponRequest s_guestWeaponRequest;
++static SplitGuestWeaponRequest s_guestWeaponRequestSlots[MAX_LOCAL_CLIENTS]{};
++#define s_guestWeaponRequest (s_guestWeaponRequestSlots[N4_Slot()])
+ 
+ void CL_SplitGuestSelectWeapon(unsigned int weapon)
+ {
+@@ -66,7 +71,9 @@ void CL_SplitGuestResetInput()
+ 
+ bool CL_SplitGuestOwnsController(int port)
+ {
+-    return CL_IsSplitGuest(1) && port == Dvar_GetInt("splitguest_controller");
++    for (int slot = 1; slot < N4_Count(); ++slot)
++        if (CL_IsSplitGuest(slot) && port == N4_Port(slot)) return true;
++    return false;
+ }
+ 
+ static float SplitGuestNormalizeAngle(float angle)
+@@ -115,13 +122,13 @@ static void SplitGuestUpdateAxes(int port, bool connected)
+ {
+     // Native CL_GamepadAxisValue applies the regular thumbstick layout and
+     // linear/squared response curve to a private set of physical axis values.
+-    gaGlobs[1] = gaGlobs[0];
++    gaGlobs[N4_Slot()] = gaGlobs[0];
+     const GamePadStick sticks[] = {GPAD_RX, GPAD_RY, GPAD_LX, GPAD_LY};
+     for (int axis = 0; axis < 6; ++axis)
+     {
+         const double value = !connected ? 0.0 : axis < 4 ? GPad_GetStick(port, sticks[axis])
+             : GPad_GetButton(port, axis == 4 ? GPAD_R_TRIG : GPAD_L_TRIG);
+-        gaGlobs[1].axesValues[axis] = static_cast<int>(value * 65535.0);
++        gaGlobs[N4_Slot()].axesValues[axis] = static_cast<int>(value * 65535.0);
+     }
+ }
+ 
+@@ -137,7 +144,7 @@ static unsigned int SplitGuestHeldActions(int port)
+         if (GPad_GetButton(port, buttons[i]) > 0.15)
+             for (int binding = 0; binding < 2; ++binding)
+                 held |= SplitGuestBindingActions(Key_GetBinding(0, keys[i], binding));
+-    if (CL_GamepadAxisValue(1, GPAD_VIRTAXIS_ATTACK) > 0.15) held |= 1u << 9;
++    if (CL_GamepadAxisValue(N4_Slot(), GPAD_VIRTAXIS_ATTACK) > 0.15) held |= 1u << 9;
+     return held;
+ }
+ 
+@@ -145,7 +152,7 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
+     int realtime, int frameMsec, bool enabled)
+ {
+     SplitGuestInputState &input = s_guestInput;
+-    const int port = Dvar_GetInt("splitguest_controller");
++    const int port = N4_Port(N4_Slot());
+     const bool reset = !input.initialized || input.client != player->clientNum
+         || input.mode != player->pm_type || input.teleport != (player->eFlags & 2)
+         || input.spawnCount != player->stats[4];
+@@ -192,9 +199,18 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
+     const bool respawnInput = player->pm_type == 4 || player->pm_type == 9 || player->pm_type == 10;
+ #endif
+     const bool aimReset = reset || !input.active;
+-    input.active = enabled && !CL_SplitGuestMenuBlocksInput() && input.connected && Dvar_GetBool("gpad_enabled")
+-        && IN_IsForegroundWindow() && !Key_IsCatcherActive(0, -1)
+-        && !UI_IsFullscreen(0) && !Dvar_GetInt("cl_paused")
++    input.active = enabled &&
++#ifdef BO1_LOCAL_MODULES
++        !bo1pad::paused(N4_Slot()) &&
++#endif
++         !CL_SplitGuestMenuBlocksInput() && input.connected
++        && (N4_Port(0) < 0 || Dvar_GetBool("gpad_enabled"))
++        && IN_IsForegroundWindow()
++#ifdef BO1_LOCAL_MODULES
++        && (bo1pad::paused(0) || (!Key_IsCatcherActive(0,-1) && !UI_IsFullscreen(0) && !Dvar_GetInt("cl_paused")))
++#else
++        && !Key_IsCatcherActive(0, -1) && !UI_IsFullscreen(0) && !Dvar_GetInt("cl_paused")
++#endif
+         && (following || respawnInput || ((player->pm_type <= 3 || player->pm_type == 6 || player->pm_type == 7)
+             && !(player->pm_flags & 0x800) && player->weaponstate != 35));
+     command->button_bits.array[0] = command->button_bits.array[1] = 0;
+@@ -239,10 +255,10 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
+         float sensitivity = Dvar_GetFloat("input_viewSensitivity");
+         if (sensitivity < 0.001f)
+             sensitivity = 1.0f;
+-        const float yaw = static_cast<float>(CL_GamepadAxisValue(1, GPAD_VIRTAXIS_YAW));
+-        const float pitch = static_cast<float>(CL_GamepadAxisValue(1, GPAD_VIRTAXIS_PITCH));
+-        command->forwardmove = static_cast<char>(127.0 * CL_GamepadAxisValue(1, GPAD_VIRTAXIS_FORWARD));
+-        command->rightmove = static_cast<char>(127.0 * CL_GamepadAxisValue(1, GPAD_VIRTAXIS_SIDE));
++        const float yaw = static_cast<float>(CL_GamepadAxisValue(N4_Slot(), GPAD_VIRTAXIS_YAW));
++        const float pitch = static_cast<float>(CL_GamepadAxisValue(N4_Slot(), GPAD_VIRTAXIS_PITCH));
++        command->forwardmove = static_cast<char>(127.0 * CL_GamepadAxisValue(N4_Slot(), GPAD_VIRTAXIS_FORWARD));
++        command->rightmove = static_cast<char>(127.0 * CL_GamepadAxisValue(N4_Slot(), GPAD_VIRTAXIS_SIDE));
+         if (held & (1u << 9)) command->button_bits.setBit(0);  // RT: fire
+         if (held & (1u << 8)) command->button_bits.setBit(11); // LT: aim
+         if (held & (1u << 2)) command->button_bits.setBit(5);  // X: use/reload/revive
+@@ -314,12 +330,12 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
+         if (!offhandActive && !input.serverHolstered && (player->pm_type == 0 || player->pm_type == 1)
+             && (!input.weapon || !BG_PlayerHasWeapon(player, input.weapon)))
+         {
+-            input.weapon = NextWeapInCycle(1, player, WEAPINVENTORY_PRIMARY, 0, true, false, false);
++            input.weapon = NextWeapInCycle(N4_Slot(), player, WEAPINVENTORY_PRIMARY, 0, true, false, false);
+             input.weaponRequestTime = realtime;
+         }
+         if (pressed & ((1u << 3) | (1u << 10)))
+         {
+-            const unsigned int next = NextWeapInCycle(1, player, WEAPINVENTORY_PRIMARY,
++            const unsigned int next = NextWeapInCycle(N4_Slot(), player, WEAPINVENTORY_PRIMARY,
+                 input.weapon, !(pressed & (1u << 10)), false, false);
+             if (next)
+             {
+diff --git a/src/client/splitscreen_menu.cpp b/src/client/splitscreen_menu.cpp
+index ae3ac4b..cd53353 100644
+--- a/src/client/splitscreen_menu.cpp
++++ b/src/client/splitscreen_menu.cpp
+@@ -23,7 +23,8 @@ struct SplitGuestMenuState
+     int blockedFrame = -1, direction = 0, repeatTime = 0;
+     unsigned int previous = 0, suppressed = 0;
+ };
+-static SplitGuestMenuState s_guestMenu;
++static SplitGuestMenuState s_guestMenuSlots[MAX_LOCAL_CLIENTS]{};
++#define s_guestMenu (s_guestMenuSlots[N4_Slot()])
+ static bool s_guestMenuDrawing = false;
+ bool CL_SplitGuestDrawingMenu() { return s_guestMenuDrawing; }
+ const char *CL_SplitGuestScriptMainMenu() { return s_guestMenu.mainMenu; }
+@@ -33,8 +34,8 @@ void CL_SplitGuestDrawMenu()
+     if (!s_guestMenu.owner) return;
+     const ScreenPlacement saved = scrPlaceView[0];
+     const ScreenPlacement savedFull = scrPlaceFull;
+-    scrPlaceView[0] = scrPlaceView[1];
+-    scrPlaceFull = scrPlaceView[1];
++    scrPlaceView[0] = scrPlaceView[N4_Slot()];
++    scrPlaceFull = scrPlaceView[N4_Slot()];
+     s_guestMenuDrawing = true;
+     UI_UpdateTime(0, cls.realtime);
+     UI_Refresh(0);
+@@ -44,8 +45,14 @@ void CL_SplitGuestDrawMenu()
+ }
+ 
+ 
+-bool CL_SplitGuestOwnsMenu() { return s_guestMenu.owner; }
+-bool CL_SplitGuestMenuAcceptsUiInput() { return !s_guestMenu.owner || s_guestMenu.dispatching; }
++int N4_MenuOwner()
++{
++    for (int k = 1; k < MAX_LOCAL_CLIENTS; ++k)
++        if (s_guestMenuSlots[k].owner) return k;
++    return 0;
++}
++bool CL_SplitGuestOwnsMenu() { return N4_MenuOwner() != 0; }
++bool CL_SplitGuestMenuAcceptsUiInput() { return !N4_MenuOwner() || s_guestMenu.dispatching; }
+ bool CL_SplitGuestMenuBlocksInput()
+ {
+     return s_guestMenu.owner || s_guestMenu.blockedFrame == cls.realtime;
+@@ -66,14 +73,14 @@ void CL_SplitGuestResetMenu()
+ bool CL_SplitGuestMenuResponse(const char *menu, const char *response)
+ {
+     if (!s_guestMenu.owner)
+-        return false;
++        return N4_MenuOwner() != 0;
+     // Only P2's dispatched input may select/cancel its menu. Deferred onClose
+     // scripts from P1's outgoing menu must not send "back" on P2's connection.
+     if (!s_guestMenu.dispatching)
+         return true;
+     // Consume invalid/stale replies instead of falling through to P1.
+-    if (!CL_IsSplitGuest(1) || !clients || !clients[1].serverId
+-        || s_guestMenu.serverId != clients[1].serverId || !menu || !response)
++    if (!CL_IsSplitGuest(N4_Slot()) || !clients || !clients[N4_Slot()].serverId
++        || s_guestMenu.serverId != clients[N4_Slot()].serverId || !menu || !response)
+         return true;
+     int index = 0;
+     while (index < 32 && I_stricmp(CL_GetConfigString(2548 + index), menu))
+@@ -81,9 +88,9 @@ bool CL_SplitGuestMenuResponse(const char *menu, const char *response)
+     if (index == 32 || std::strlen(response) > 256 || std::strpbrk(response, "\r\n;\""))
+         return true;
+     char command[384], event[448];
+-    std::snprintf(command, sizeof(command), "mr %d %d %s", clients[1].serverId, index, response);
+-    CL_AddReliableCommand(1, command);
+-    std::snprintf(event, sizeof(event), "P2 native menu %s -> %s", menu, response);
++    std::snprintf(command, sizeof(command), "mr %d %d %s", clients[N4_Slot()].serverId, index, response);
++    CL_AddReliableCommand(N4_Slot(), command);
++    std::snprintf(event, sizeof(event), "Guest native menu %s -> %s", menu, response);
+     CL_SplitGuestLog(event);
+     return true;
+ }
+@@ -115,7 +122,7 @@ void CL_SplitGuestHandleMenuCommand(const char *text)
+     char *end = nullptr;
+     const long index = std::strtol(text + 2, &end, 10);
+     if (end == text + 2 || index < 0 || index >= 32
+-        || (*end && *end != ' ' && *end != '\t') || !clients[1].serverId)
++        || (*end && *end != ' ' && *end != '\t') || !clients[N4_Slot()].serverId)
+         return;
+     const char *menu = CL_GetConfigString(2548 + static_cast<int>(index));
+     if (I_stricmp(menu, "team_marinesopfor") && I_stricmp(menu, "class")
+@@ -124,8 +131,8 @@ void CL_SplitGuestHandleMenuCommand(const char *text)
+         && I_stricmp(menu, "changeclass_barebones") && I_stricmp(menu, "changeclass_custom"))
+         return;
+     s_guestMenu.pending = static_cast<int>(index);
+-    s_guestMenu.serverId = clients[1].serverId;
+-    CL_SplitGuestLog("P2 team/class menu queued; waiting for shared UI");
++    s_guestMenu.serverId = clients[N4_Slot()].serverId;
++    CL_SplitGuestLog("Guest team/class menu queued; waiting for shared UI");
+ }
+ 
+ static void SplitGuestMenuKey(int key)
+@@ -136,23 +143,24 @@ static void SplitGuestMenuKey(int key)
+     s_guestMenu.dispatching = false;
+ }
+ 
+-void CL_SplitGuestMenuFrame()
++static void Native4MenuFrameOne()
+ {
+     SplitGuestMenuState &state = s_guestMenu;
+-    if (!CL_IsSplitGuest(1) || !clients || CL_GetLocalClientConnectionState(1) != CA_ACTIVE
++    if (!CL_IsSplitGuest(N4_Slot()) || !clients || CL_GetLocalClientConnectionState(N4_Slot()) != CA_ACTIVE
+         || CL_GetLocalClientConnectionState(0) != CA_ACTIVE)
+     {
+         if (state.owner) CL_SplitGuestResetMenu();
+         return;
+     }
+-    if (state.serverId && state.serverId != clients[1].serverId)
++    if (state.serverId && state.serverId != clients[N4_Slot()].serverId)
+     {
+         CL_SplitGuestResetMenu();
+         return;
+     }
+-    const int port = Dvar_GetInt("splitguest_controller");
+-    if (static_cast<unsigned int>(port) >= GPAD_PORT_COUNT || !GPad_IsActive(port)
+-        || !Dvar_GetBool("gpad_enabled") || !IN_IsForegroundWindow())
++    const int port = N4_Port(N4_Slot());
++    static const bool test = std::getenv("BO1_N4_QA") != nullptr;
++    if (!test && (static_cast<unsigned int>(port) >= GPAD_PORT_COUNT || !GPad_IsActive(port)
++        || (N4_Port(0) >= 0 && !Dvar_GetBool("gpad_enabled")) || !IN_IsForegroundWindow()))
+     {
+         if (state.owner) CL_SplitGuestResetMenu();
+         state.previous = state.suppressed = ~0u;
+@@ -162,7 +170,7 @@ void CL_SplitGuestMenuFrame()
+         GPAD_UP, GPAD_DOWN, GPAD_LEFT, GPAD_RIGHT};
+     unsigned int held = 0;
+     for (unsigned int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i)
+-        if (GPad_GetButton(port, buttons[i]) > 0.15) held |= 1u << i;
++        if (!test && GPad_GetButton(port, buttons[i]) > 0.15) held |= 1u << i;
+     if (state.port != port)
+     {
+         state.port = port;
+@@ -186,9 +194,12 @@ void CL_SplitGuestMenuFrame()
+     {
+         // A queued P2 class prompt waits until P1 finishes its own menu.
+         if (Key_IsCatcherActive(0, -1) || Menu_GetFocused(&UI_GetInfo(0)->uiDC)) return;
++#ifdef BO1_LOCAL_MODULES
++        if (state.pending < 0 && CL_SplitScreenSessionRequested()) return;
++#endif
+         if (state.pending < 0 && !(pressed & 4u)) return;
+         state.owner = true;
+-        state.serverId = clients[1].serverId;
++        state.serverId = clients[N4_Slot()].serverId;
+         state.blockedFrame = cls.realtime;
+         if (state.pending >= 0)
+         {
+@@ -202,7 +213,7 @@ void CL_SplitGuestMenuFrame()
+         }
+         else UI_SetActiveMenu(0, UIMENU_INGAME);
+         state.previous = state.suppressed = held;
+-        CL_SplitGuestLog("P2 owns shared native menu; A select, B back, Start back");
++        CL_SplitGuestLog("Guest owns shared native menu; A select, B back, Start back");
+         return;
+     }
+     if (state.pending >= 0)
+@@ -220,6 +231,7 @@ void CL_SplitGuestMenuFrame()
+     constexpr int dpad[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW};
+     constexpr int stick[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW};
+ #endif
++    if (test) return;
+     if (pressed & 4u) { SplitGuestMenuKey(back); return; }
+     if (pressed & 3u)
+     {
+@@ -242,6 +254,41 @@ void CL_SplitGuestMenuFrame()
+     }
+     state.direction = direction;
+ }
++
++void CL_SplitGuestMenuFrame()
++{
++    // A local QA run accepts only the game's team/class prompts. The menu
++    // scripts still generate the real response for the owning connection.
++    static const bool test = std::getenv("BO1_N4_QA") != nullptr;
++    static int lastChoice;
++    if (test && CL_SplitScreenSessionRequested() && CL_IsSplitGuest(1)
++        && cls.realtime - lastChoice > 500 && CL_GetLocalClientConnectionState(0) == CA_ACTIVE)
++    {
++        const auto *menu = Menu_GetFocused(&UI_GetInfo(0)->uiDC);
++        const char *name = menu ? menu->window.name : nullptr;
++        if (name && (!I_stricmp(name, "team_marinesopfor") || !std::strncmp(name, "class", 5)
++            || !std::strncmp(name, "changeclass", 11)))
++        {
++            lastChoice = cls.realtime;
++            const int owner = N4_MenuOwner();
++            Native4GuestScope scope(owner ? owner : 1);
++            CL_SplitGuestLog(va("QA menu J%d %s", owner + 1, name));
++            SplitGuestMenuKey(K_BUTTON_A);
++            return;
++        }
++    }
++    for (int slot = 1; slot < N4_Count(); ++slot)
++    {
++        Native4GuestScope scope(slot);
++        if (s_guestMenu.owner) { Native4MenuFrameOne(); return; }
++    }
++    for (int slot = 1; slot < N4_Count(); ++slot)
++    {
++        Native4GuestScope scope(slot);
++        Native4MenuFrameOne();
++        if (s_guestMenu.owner) return;
++    }
++}
+ #else
+ const char *CL_SplitGuestScriptMainMenu() { return ""; }
+ bool CL_SplitGuestDrawingMenu() { return false; }
+diff --git a/src/client/splitscreen_prediction.cpp b/src/client/splitscreen_prediction.cpp
+index 4b650e5..b2dad8a 100644
+--- a/src/client/splitscreen_prediction.cpp
++++ b/src/client/splitscreen_prediction.cpp
+@@ -25,8 +25,10 @@ struct SplitGuestPrediction
+     const char *reason = "inactive";
+     playerState_s player{};
+ };
+-static SplitGuestPrediction s_guestPrediction;
+-static pmove_t s_guestPmove;
++static SplitGuestPrediction s_guestPredictionSlots[MAX_LOCAL_CLIENTS]{};
++#define s_guestPrediction (s_guestPredictionSlots[N4_Slot()])
++static pmove_t s_guestPmoveSlots[MAX_LOCAL_CLIENTS]{};
++#define s_guestPmove (s_guestPmoveSlots[N4_Slot()])
+ static thread_local bool s_guestPredictionRunning;
+ 
+ bool CL_SplitGuestPredictionRunning()
+@@ -101,8 +103,8 @@ static float SplitGuestErrorFraction(int now)
+ 
+ static void SplitGuestPublishPrediction()
+ {
+-    clientActive_t &client = clients[1];
+-    cg_s *game = CG_GetLocalClientGlobals(1);
++    clientActive_t &client = clients[N4_Slot()];
++    cg_s *game = CG_GetLocalClientGlobals(N4_Slot());
+     const playerState_s &ps = s_guestPrediction.valid ? s_guestPrediction.player : client.snap.ps;
+     game->predictedPlayerState = ps;
+     std::memcpy(client.cgameOrigin, ps.origin, sizeof(client.cgameOrigin));
+@@ -116,18 +118,18 @@ static void SplitGuestPublishPrediction()
+ void CL_SplitGuestUpdatePrediction()
+ {
+     SplitGuestPrediction &state = s_guestPrediction;
+-    if (!clients || !clientConnections || !CL_IsSplitGuest(1))
++    if (!clients || !clientConnections || !CL_IsSplitGuest(N4_Slot()))
+     {
+         CL_SplitGuestResetPrediction();
+         return;
+     }
+-    clientActive_t &client = clients[1];
++    clientActive_t &client = clients[N4_Slot()];
+     const playerState_s &snapshot = client.snap.ps;
+     cg_s *world = CG_GetLocalClientGlobals(0);
+     const int latest = client.cmdNumber;
+     state.commands = 0;
+-    const bool ready = client.snap.valid && CL_GetLocalClientConnectionState(1) == CA_ACTIVE
+-        && snapshot.clientNum == clientConnections[1].clientNum
++    const bool ready = client.snap.valid && CL_GetLocalClientConnectionState(N4_Slot()) == CA_ACTIVE
++        && snapshot.clientNum == clientConnections[N4_Slot()].clientNum
+         && snapshot.clientNum >= 0 && snapshot.clientNum < 32
+         && world->snap && world->bgs.animData;
+     const int latestTime = latest > 0 ? client.cmds[latest & 0x7F].serverTime : snapshot.commandTime;
+@@ -260,7 +262,7 @@ const playerState_s *CL_SplitGuestPredictedState()
+ {
+     const SplitGuestPrediction &state = s_guestPrediction;
+     return state.valid && clients && state.frame == cls.realtime && state.serverId == cls.serverId
+-        && state.commandNumber == clients[1].cmdNumber && state.snapshotTime == clients[1].snap.serverTime
++        && state.commandNumber == clients[N4_Slot()].cmdNumber && state.snapshotTime == clients[N4_Slot()].snap.serverTime
+         && Dvar_GetBool("splitguest_predict") ? &state.player : nullptr;
+ }
+ 
+@@ -278,7 +280,7 @@ bool CL_SplitGuestPredictedCamera(float *origin, float *angles)
+     const float duration = static_cast<float>(Dvar_GetFloat("cg_viewZSmoothingTime") * 1000.0);
+     if (duration > 0.0f)
+         origin[2] -= s_guestPrediction.stepChange
+-            * std::clamp(1.0f - (clients[1].serverTime - s_guestPrediction.stepStart) / duration, 0.0f, 1.0f);
++            * std::clamp(1.0f - (clients[N4_Slot()].serverTime - s_guestPrediction.stepStart) / duration, 0.0f, 1.0f);
+     return true;
+ }
+ 
+diff --git a/src/client/splitscreen_presentation.cpp b/src/client/splitscreen_presentation.cpp
+index 57f692a..64722d8 100644
+--- a/src/client/splitscreen_presentation.cpp
++++ b/src/client/splitscreen_presentation.cpp
+@@ -22,14 +22,15 @@ struct SplitGuestPresentation
+     float from[3]{}, to[3]{};
+     std::string nakedConfig, nightConfig, lastStandConfig;
+ };
+-static SplitGuestPresentation s_guestPresentation;
++static SplitGuestPresentation s_guestPresentationSlots[MAX_LOCAL_CLIENTS]{};
++#define s_guestPresentation (s_guestPresentationSlots[N4_Slot()])
+ 
+ void CL_SplitGuestResetPresentation()
+ {
+     R_WaitFrontendWorkerCmds();
+     s_guestPresentation = SplitGuestPresentation{};
+     CL_SplitGuestResetPrediction();
+-    SND_DisconnectListener(1);
++    SND_DisconnectListener(N4_Slot());
+     FX_SplitGuestReset();
+     CG_SplitGuestResetHud();
+ }
+@@ -46,8 +47,8 @@ static void SplitGuestCameraPosition(const SplitGuestPresentation &state, int no
+ void CL_SplitGuestSmoothCamera(refdef_s *view)
+ {
+     SplitGuestPresentation &state = s_guestPresentation;
+-    const playerState_s &ps = clients[1].snap.ps;
+-    const int time = clients[1].snap.serverTime;
++    const playerState_s &ps = clients[N4_Slot()].snap.ps;
++    const int time = clients[N4_Slot()].snap.serverTime;
+     float distanceSq = 0.0f;
+     for (int axis = 0; axis < 3; ++axis)
+     {
+@@ -96,18 +97,19 @@ static std::string SplitGuestVisionConfig(int index, int clientNum)
+ 
+ void CL_SplitGuestApplyVision(refdef_s *view)
+ {
+-    cg_s *game = CG_GetLocalClientGlobals(1);
++    cg_s *game = CG_GetLocalClientGlobals(N4_Slot());
+     const cg_s *host = CG_GetLocalClientGlobals(0);
+     // Native MP vision reads snap->ps for flare/perk state before the HUD or
+     // viewmodel helpers run. Supply this connection's snapshot on the first
+     // frame as well as subsequent frames, without borrowing the host's state.
+-    static snapshot_s snapshot;
+-    snapshot.ps = clients[1].snap.ps;
+-    snapshot.serverTime = clients[1].snap.serverTime;
++    static snapshot_s snapshots[MAX_LOCAL_CLIENTS];
++    snapshot_s &snapshot = snapshots[N4_Slot()];
++    snapshot.ps = clients[N4_Slot()].snap.ps;
++    snapshot.serverTime = clients[N4_Slot()].snap.serverTime;
+     game->snap = game->nextSnap = &snapshot;
+-    game->localClientNum = 1;
+-    game->clientNum = clients[1].snap.ps.clientNum;
+-    game->predictedPlayerState = clients[1].snap.ps;
++    game->localClientNum = N4_Slot();
++    game->clientNum = clients[N4_Slot()].snap.ps.clientNum;
++    game->predictedPlayerState = clients[N4_Slot()].snap.ps;
+     CL_SplitGuestGetViewAngles(game->predictedPlayerState.viewangles);
+     game->time = view->time;
+     game->refdef = *view;
+@@ -126,9 +128,9 @@ void CL_SplitGuestApplyVision(refdef_s *view)
+             game->visionSetLerpData[channel].style = VISIONSETLERP_NONE;
+         }
+         I_strncpyz(game->visionNameNaked, host->visionNameNaked, sizeof(game->visionNameNaked));
+-        CG_InitVisionSets(1);
++        CG_InitVisionSets(N4_Slot());
+ #ifdef KISAK_SP
+-        CG_VisionSetStartLerp_To(1, VISIONSETMODE_LASTSTAND, VISIONSETLERP_NONE, "laststand", 0);
++        CG_VisionSetStartLerp_To(N4_Slot(), VISIONSETMODE_LASTSTAND, VISIONSETLERP_NONE, "laststand", 0);
+ #endif
+         s_guestPresentation.visionInitialized = true;
+     }
+@@ -147,18 +149,18 @@ void CL_SplitGuestApplyVision(refdef_s *view)
+         game->visionSetLerpData[VISIONSETMODE_NAKED].style = VISIONSETLERP_NONE;
+     }
+     else if (initialize || naked != s_guestPresentation.nakedConfig)
+-        CG_VisionSetConfigString_Naked(1);
++        CG_VisionSetConfigString_Naked(N4_Slot());
+     if (!night.empty() && (initialize || night != s_guestPresentation.nightConfig))
+-        CG_VisionSetConfigString_Night(1);
++        CG_VisionSetConfigString_Night(N4_Slot());
+ #ifdef KISAK_SP
+     if (!lastStand.empty() && (initialize || lastStand != s_guestPresentation.lastStandConfig))
+-        CG_VisionSetConfigString_LastStand_SP(1);
++        CG_VisionSetConfigString_LastStand_SP(N4_Slot());
+ #endif
+     s_guestPresentation.nakedConfig = naked;
+     s_guestPresentation.nightConfig = night;
+     s_guestPresentation.lastStandConfig = lastStand;
+-    CG_VisionSetsUpdate(1);
+-    CG_VisionSetApplyToRefdef(1, false);
++    CG_VisionSetsUpdate(N4_Slot());
++    CG_VisionSetApplyToRefdef(N4_Slot(), false);
+     view->visionset = game->refdef.visionset;
+     view->postEmissiveBrightening = game->refdef.postEmissiveBrightening;
+     // Camera/player overlays cannot be inherited from the upper player's state.
+diff --git a/src/client/splitscreen_session.cpp b/src/client/splitscreen_session.cpp
+index 254f04a..e150b73 100644
+--- a/src/client/splitscreen_session.cpp
++++ b/src/client/splitscreen_session.cpp
+@@ -1,7 +1,103 @@
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#endif
+ #include "splitscreen.h"
+ #include <qcommon/common.h>
+ #include <qcommon/cmd.h>
+ #include <cstring>
++#include <cstdlib>
++#include <client/cl_main.h>
++#include <client_mp/cl_main_mp.h>
++#include <ui/ui_main.h>
++#include <ui/ui_shared.h>
++#include <win32/win_gamepad.h>
++#include <win32/win_input.h>
++#include <client/cl_keys.h>
++#include <ui/keycodes.h>
++
++#ifdef BO1_LOCAL_MODULES
++static int roomCount;
++static int roomPorts[4];
++void N4_SetRoom(int count,const int *ports) {
++    roomCount=0;
++    if (!ports || count<2 || count>4) return;
++    for (int k=0;k<count;++k) {
++        if (ports[k]<(k ? 0 : -1) || ports[k]>3) return;
++        for (int j=0;j<k;++j) if (ports[j]==ports[k]) return;
++    }
++    std::memcpy(roomPorts,ports,count*sizeof(int));
++    roomCount=count;
++}
++#endif
++int N4_Count()
++{
++#ifdef BO1_LOCAL_MODULES
++    if (roomCount) return roomCount;
++#endif
++    static const int count = [] {
++        const char *v = std::getenv("BO1_N4_PLAYERS");
++        return v && v[0] >= '2' && v[0] <= '4' && !v[1] ? v[0] - '0' : 2;
++    }();
++    return count;
++}
++
++// Freeze the physical mapping when the match starts. Removing a pad must
++// never shift the remaining players onto a different character.
++static int n4Ports[4] = {0,1,2,3};
++static void N4_AssignPorts()
++{
++#ifdef BO1_LOCAL_MODULES
++    if (roomCount) {
++        for(int k=0;k<4;++k) n4Ports[k]=k<roomCount ? roomPorts[k] : -1;
++        return;
++    }
++#endif
++    const char *mode = std::getenv("BO1_N4_KEYS");
++    int available[4]{};
++    int total = 0;
++    for (int port = 0; port < 4; ++port)
++    {
++        XINPUT_STATE state{};
++        if (XInputGetState(port, &state) == ERROR_SUCCESS)
++            available[total++] = port;
++    }
++    const bool keyboard = mode ? mode[0] == '1' : total < N4_Count() || available[0] != 0;
++    if (!keyboard)
++    {
++        for (int k = 0; k < 4; ++k) n4Ports[k] = k;
++        return;
++    }
++    n4Ports[0] = -1;
++    for (int port = 0; port < 4; ++port)
++    {
++        int j = 0;
++        while (j < total && available[j] != port) ++j;
++        if (j == total) available[total++] = port;
++    }
++    for (int k = 1; k < 4; ++k) n4Ports[k] = available[k-1];
++}
++int N4_Port(int slot) { return slot >= 0 && slot < 4 ? n4Ports[slot] : -1; }
++
++void N4_BootFrame()
++{
++    static bool sent = false;
++#ifndef KISAK_SP
++    // IN_Frame deliberately skips polling when the window lacks focus.
++    static const bool test = std::getenv("BO1_N4_QA") != nullptr;
++    if (sent && test && CL_SplitScreenSessionRequested() && !IN_IsForegroundWindow())
++        CL_SplitGuestMenuFrame();
++#endif
++    if (sent || !cls.uiStarted || cls.realtime < 3500) return;
++    const char *map = std::getenv("BO1_N4_MAP");
++    if (!map || !CL_SplitScreenCanStartMap(map)) return;
++    sent = true;
++#ifndef KISAK_SP
++    Menus_CloseAll(0, &UI_GetInfo(0)->uiDC);
++    Dvar_SetStringByName("ui_gametype", const_cast<char *>("tdm"));
++#endif
++    CL_SplitScreenStartMap(map);
++}
++
+ 
+ // Selection is process-local state owned by the frontend. No dvar or console
+ // command can arm a guest. A map must be selected by the split-screen menu.
+@@ -18,6 +114,11 @@ bool CL_SplitScreenSessionRequested()
+ void CL_SplitScreenResetSession()
+ {
+     if (s_splitScreenRequested) CL_SplitGuestLog("Split-Screen session cleared");
++#ifdef BO1_LOCAL_MODULES
++    if(s_splitScreenRequested) bo1pad::finishProfiles();
++    bo1pad::clearVotes();
++    roomCount=0;
++#endif
+     s_splitScreenRequested = false;
+     s_splitScreenMap[0] = 0;
+     s_splitScreenPhase = SplitScreenPhase::Off;
+@@ -71,22 +172,35 @@ bool CL_SplitScreenStartMap(const char *map)
+     Dvar_SetBoolByName("xblive_rankedmatch", false);
+     Dvar_SetBoolByName("xblive_basictraining", false);
+     Dvar_SetBoolByName("playlist_enabled", false);
+-    Dvar_SetIntByName("party_maxlocalplayers", 2);
++    Dvar_SetIntByName("party_maxlocalplayers", N4_Count());
+ #ifdef KISAK_SP
+-    Dvar_SetIntByName("sv_maxclients", 2);
++    Dvar_SetIntByName("sv_maxclients", N4_Count());
+     Dvar_SetBoolByName("zombiemode", true);
+     Dvar_SetBoolByName("ui_zombiemode", true);
+ #else
+-    if (Dvar_GetInt("sv_maxclients") < 2) Dvar_SetIntByName("sv_maxclients", 2);
++    if (Dvar_GetInt("sv_maxclients") < N4_Count()) Dvar_SetIntByName("sv_maxclients", N4_Count());
+     Dvar_SetStringByName("g_gametype", const_cast<char *>(Dvar_GetString("ui_gametype")));
+     // Killcam presentation still shares the loaded world in this prototype.
+     Dvar_SetBoolByName("scr_game_allowkillcam", false);
+     Dvar_SetBoolByName("scr_game_allowfinalkillcam", false);
+ #endif
+-    Dvar_SetBoolByName("gpad_enabled", true);
+-    Dvar_SetIntByName("splitguest_controller", 1);
+-    // Both pads use the regular controller profile and current bindings.
+-    Cbuf_AddText(0, va("remapcontrollertoprimaryandactivate\n"
++    N4_AssignPorts();
++    Dvar_SetBoolByName("gpad_enabled", N4_Port(0) >= 0);
++    Dvar_SetIntByName("splitguest_controller", N4_Port(1));
++#ifdef BO1_LOCAL_MODULES
++    bo1pad::ensureBindings();
++#else
++    // A fresh keyboard profile has no pad bindings at all. Load the stock
++    // controller layouts in that case, keeping an existing layout intact.
++    if (gaGlobs[0].virtualAxes[GPAD_VIRTAXIS_FORWARD].physicalAxis == GPAD_PHYSAXIS_NONE)
++        Cbuf_AddText(0, "bindgpsticksconfigs\n");
++    const char *confirm = Key_GetBinding(0, K_BUTTON_A, 0);
++    if (!confirm || !*confirm) Cbuf_AddText(0, "bindgpbuttonsconfigs\n");
++#endif
++#ifdef KISAK_SP
++    Cbuf_AddText(0, "remapcontrollertoprimaryandactivate\n");
++#endif
++    Cbuf_AddText(0, va(
+         "setclientbeingusedandprimaryandactive\n"
+         "map %s\n", s_splitScreenMap));
+     return true;

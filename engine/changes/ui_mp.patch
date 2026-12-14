@@ -1,0 +1,67 @@
+diff --git a/src/ui_mp/ui_main_mp.cpp b/src/ui_mp/ui_main_mp.cpp
+index 668e755..3a72ea7 100644
+--- a/src/ui_mp/ui_main_mp.cpp
++++ b/src/ui_mp/ui_main_mp.cpp
+@@ -258,7 +258,7 @@ void __cdecl UI_Project_AssetCache()
+ // addresses are still bare FUN_* -- no name has landed on either since these TODOs were written,
+ // so neither is any closer to being portable. The second one is blocked on a missing subsystem
+ // regardless of naming, so a future name would not unblock it by itself.
+-#ifdef KISAK_NX
++#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
+ // Load-movie skip. Once the level has loaded, SV_Map_f's tail opens "pregame"
+ // (its "press_to_skip" item, @PLATFORM_SKIP) while the solo load movie may
+ // still be playing, and UI_Project_Refresh only dismissed it when the movie
+@@ -272,7 +272,11 @@ void UI_NX_RequestCinematicSkip(int localClientNum, int key)
+ {
+     if ( localClientNum != 0 || (int)UI_GetActiveMenu(localClientNum) != UISP_PREGAME || !R_Cinematic_IsStarted() )
+         return;
+-    if (key != K_BUTTON_A && key != K_BUTTON_B && key != K_BUTTON_START)
++    if (key != K_BUTTON_A && key != K_BUTTON_B && key != K_BUTTON_START
++#ifdef BO1_LOCAL_MODULES
++        && key!=K_ESCAPE && key!=K_ENTER && key!=K_SPACE && key!=K_MOUSE1
++#endif
++    )
+         return;
+     s_nxCinematicSkipRequested[0] = true;
+ }
+@@ -339,8 +343,12 @@ void __cdecl UI_Project_Refresh(int localClientNum)
+     // Preserve queue promotion, but track the movie's pause independently:
+     // shared UI script popups can replace the SP menu enum before it ends.
+     const bool pregameMenu = (int)UI_GetActiveMenu(localClientNum) == UISP_PREGAME;
+-#ifdef KISAK_NX
+-    const bool nxSkip = localClientNum == 0 && s_nxCinematicSkipRequested[0]
++#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
++    const bool nxSkip = localClientNum == 0 && (s_nxCinematicSkipRequested[0]
++#ifdef BO1_LOCAL_MODULES
++        || (Dvar_GetBool("com_skipMovies") && R_Cinematic_IsStarted())
++#endif
++    )
+         && (int)UI_GetActiveMenu(localClientNum) == UISP_PREGAME && !Dvar_GetString("com_errorMessage")[0];
+     if ( nxSkip )
+     {
+@@ -2852,7 +2860,16 @@ void __cdecl UI_RunMenuScript_CreateFavoriteInGame(int localClientNum)
+ void __cdecl UI_Project_InitOnceForAllClients()
+ {
+     UI_ScreenshotInit();
++#ifdef BO1_LOCAL_MODULES
++    _Dvar_RegisterBool("bo1_captionOptions",1,0x40u,"Dialogue settings available");
++    _Dvar_RegisterBool("cg_subtitles",1,1u,"Show subtitles");
++    _Dvar_RegisterBool("cg_subtitleNames",1,1u,"Show speaker names in subtitles");
++#endif
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++    _Dvar_RegisterBool("ui_multiplayer", 0, 0x40u, "True if the game is multiplayer");
++#else
+     _Dvar_RegisterBool("ui_multiplayer", 1, 0x40u, "True if the game is multiplayer");
++#endif
+ }
+ 
+ #ifdef KISAK_SP
+@@ -3094,7 +3111,7 @@ int __cdecl UI_SetActiveMenuSp(int localClientNum, uiMenuCommandSp_t menu)
+         if ( Com_IsMenuLevel(0) )
+             UI_AddMenuList(localClientNum, &uiInfo->uiDC, UI_LoadMenus("ui/menus.txt", 3), 1);
+ 
+-#ifdef KISAK_NX
++#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
+         UI_NX_NotePregameOpened();
+ #endif
+         if ( UI_ShouldAutoContinue_SP() || onlinegame->current.enabled || Dvar_GetBool("systemlink") )

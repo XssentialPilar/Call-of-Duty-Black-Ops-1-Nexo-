@@ -1,0 +1,12 @@
+diff --git a/src/database/db_registry.cpp b/src/database/db_registry.cpp
+index d9962f1..2a044fd 100644
+--- a/src/database/db_registry.cpp
++++ b/src/database/db_registry.cpp
+@@ -68,6 +68,7 @@ extern bool g_minimumFastFileLoaded;                                        // d
+ #define POOLSIZE_TECHSET           4096
+ //#define POOLSIZE_IMAGE             4224
+ #define POOLSIZE_IMAGE             9216
++static_assert(POOLSIZE_IMAGE == STREAM_IMAGES && POOLSIZE_XMODEL == STREAM_MODELS, "Streaming pool mismatch");
+ #define POOLSIZE_SOUND             32
+ #define POOLSIZE_SOUND_PATCH       16
+ #define POOLSIZE_COL_MAP_SP        1

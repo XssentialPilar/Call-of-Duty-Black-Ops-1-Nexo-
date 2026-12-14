@@ -1,0 +1,23 @@
+diff --git a/src/game_mp/g_checkpoint_client_sp.cpp b/src/game_mp/g_checkpoint_client_sp.cpp
+index 4c955f4..9a4b9f4 100644
+--- a/src/game_mp/g_checkpoint_client_sp.cpp
++++ b/src/game_mp/g_checkpoint_client_sp.cpp
+@@ -4,6 +4,7 @@
+ #include "checkpoint_destructible_sp.h"
+ #include "checkpoint_string_bindings_sp.h"
+ #include <cgame/cg_spawn.h>
++#include <EffectsCore/fx_marks.h>
+ #include <clientscript/cscr_stringlist.h>
+ #include <physics/destructible.h>
+ #include <database/db_registry.h>
+@@ -162,6 +163,10 @@ std::unique_ptr<ClientStage> ReadClient(const std::vector<std::uint8_t>& bytes,b
+ }
+ bool G_CheckpointValidateClient_SP(const std::vector<std::uint8_t>& bytes,std::string& error){try{return ReadClient(bytes,false)!=nullptr;}catch(const std::exception& e){error=e.what();return false;}}
+ void G_CheckpointRetireClient_SP(){
++    // A rollback reuses entity slots but rebuilds their DObjs. FX_KillAllEffects
++    // does not release their decal lists. Drain queued marks and retire the old
++    // frame before the first model is freed or any bone indices can be reused.
++    FX_ClearMarks(0);
+     auto* cg=CG_GetLocalClientGlobals(0);CG_ShutdownEntities(0);CG_ShutdownEntity(0,&cg->predictedPlayerEntity,1);CG_ShutdownFakeEntities(0);CG_FreeDestructibles_SP(0);
+     FX_KillAllEffects(0);CG_FreeClientEntityCaches(0);CG_FreeClientDObjInfo(0);CG_FreeEntityDObjInfo(0);
+     Scr_ShutdownSystem(SCRIPTINSTANCE_CLIENT,1,1);for(unsigned i=0;i<CLASS_NUM_COUNT;++i)Scr_RemoveClassMap(SCRIPTINSTANCE_CLIENT,i);

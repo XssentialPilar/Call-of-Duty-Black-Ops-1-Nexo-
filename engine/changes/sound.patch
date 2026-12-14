@@ -1,0 +1,94 @@
+diff --git a/src/sound/snd_driver_xaudio2.cpp b/src/sound/snd_driver_xaudio2.cpp
+index 7f3dff6..cd1348b 100644
+--- a/src/sound/snd_driver_xaudio2.cpp
++++ b/src/sound/snd_driver_xaudio2.cpp
+@@ -1,3 +1,5 @@
++#include <win32/native4_qa.h>
++#include <win32/bo1_local.h>
+ #include "snd_driver_xaudio2.h"
+ #include <ui/ui_main.h>
+ #include "snd_stream.h"
+@@ -809,6 +811,7 @@ void SND_InitMasterVoice()
+     
+     if ( g_sd.masterVoice )
+     {
++        if (N4_BackgroundTest() || BO1_Standby()) g_sd.masterVoice->SetVolume(0.0f);
+         g_sd.masterVoice->GetVoiceDetails(&g_sd.masterVoiceDetails);
+         iassert(g_sd.masterVoiceDetails.InputChannels <= 8);
+ 
+@@ -948,8 +951,21 @@ void SND_ShutdownMasterVoice()
+     SDXA2_VoiceDspAssertUnused();
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++void BO1_ModeVolume(bool muted) {
++    if (g_sd.masterVoice && !N4_BackgroundTest()) g_sd.masterVoice->SetVolume(muted ? 0.0f : 1.0f);
++}
++#endif
+ void __cdecl SD_PreUpdate()
+ {
++    if (BO1_Local() && g_sd.masterVoice && !N4_BackgroundTest()) {
++        static int last = -1;
++        const int paused = BO1_Standby();
++        if (last != paused) {
++            g_sd.masterVoice->SetVolume(paused ? 0.0f : 1.0f);
++            last = paused;
++        }
++    }
+     unsigned int CurrentReverb; // eax
+     float v2; // xmm0_4
+     float v3; // [esp+0h] [ebp-24h]
+@@ -1261,4 +1277,4 @@ int __cdecl SND_StartAliasRam(SndStartAliasInfo *startAliasInfo, int voiceIndex)
+     iassert(startAliasInfo->playbackId != SND_PLAYBACKID_NOTPLAYED);
+ 
+     return startAliasInfo->playbackId;
+-}
+\ No newline at end of file
++}
+diff --git a/src/sound/snd_stream.cpp b/src/sound/snd_stream.cpp
+index 1fe9739..f7777c0 100644
+--- a/src/sound/snd_stream.cpp
++++ b/src/sound/snd_stream.cpp
+@@ -1512,6 +1512,7 @@ LABEL_26:
+         return 0;
+     }
+ LABEL_31:
++    if (start_offset >= file->size) return 0;
+     if ( (int)(file->size - start_offset) <= 536576 )
+         v6 = file->size - start_offset;
+     else
+@@ -1546,10 +1547,32 @@ char __cdecl Snd_FileRead(snd_stream_file *file, unsigned int offset, unsigned i
+     DWORD LastError; // eax
+ 
+     FS_Seek(file->handle, offset + LODWORD(file->base_offset), 2);
+-    if (FS_Read(data, size, file->handle) == size)
++    const int actual = FS_Read(data, size, file->handle);
++    if (actual == static_cast<int>(size))
+         return 1;
+     LastError = GetLastError();
+-    Com_PrintError(9, "### could not read file %s, error: %08.8X\n", file->filename, LastError);
++#if defined(KISAK_EXPERIMENTAL_SPLITSCREEN) && !defined(KISAK_NX)
++    // A second open of the same IWD can move a cached stream's file cursor.
++    // Retry a short read once on a private entry, then release it immediately.
++    if (!file->shared && !file->base_offset && offset <= file->size && size <= file->size - offset)
++    {
++        snd_stream_file fresh{};
++        if (Snd_FileOpen(file->filename, &fresh))
++        {
++            const bool positioned = offset == 0 || FS_Seek(fresh.handle, offset, 2) == 0;
++            const bool complete = fresh.size == file->size && positioned
++                && FS_Read(data, size, fresh.handle) == static_cast<int>(size);
++            Snd_FileClose(&fresh);
++            if (complete)
++            {
++                Com_Printf(9, "Recovered stream %s (%d/%u at %u)\n", file->filename, actual, size, offset);
++                return 1;
++            }
++        }
++    }
++#endif
++    Com_PrintError(9, "### could not read file %s (%d/%u at %u, length %u), error: %08.8X\n",
++        file->filename, actual, size, offset, file->size, LastError);
+     return 0;
+ }
+ 

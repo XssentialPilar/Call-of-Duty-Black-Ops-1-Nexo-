@@ -1,0 +1,500 @@
+diff --git a/src/cgame/cg_camera.cpp b/src/cgame/cg_camera.cpp
+index ecaded3..ddc8329 100644
+--- a/src/cgame/cg_camera.cpp
++++ b/src/cgame/cg_camera.cpp
+@@ -3,6 +3,10 @@
+ #include <cgame_mp/cg_animscripted_mp.h>
+ #endif
+ #include "cg_camera.h"
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++#include <universal/q_shared.h>
++#include <win32/bo1_local.h>
++#endif
+ 
+ #include "cg_weapons.h"
+ #include <bgame/bg_local.h>
+@@ -1081,6 +1085,18 @@ void __cdecl CG_CalcFov(int localClientNum, float fov_x)
+     dxDzAtDefaultAspectRatio = tan(DEG2RAD(fov_x) * 0.5);
+     cgameGlob->refdef.tanHalfFovX = (dxDzAtDefaultAspectRatio * 0.75) * cgs->viewAspect;
+     cgameGlob->refdef.tanHalfFovY = dxDzAtDefaultAspectRatio * 0.75;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++    // The menu TV is part of the 3D set. Keep its horizontal span in view
++    // on tall displays by expanding the vertical frustum, never the HUD.
++    if (BO1_Local() && cgs->viewWidth > 0 && cgs->viewHeight > 0 &&
++        !I_stricmp(cgs->mapname, "maps/frontend.d3dbsp")) {
++        const float aspect = float(cgs->viewWidth) / cgs->viewHeight;
++        const float minSpan = 1.6f;
++        float &vertical = cgameGlob->refdef.tanHalfFovY;
++        if (aspect < minSpan) vertical *= minSpan / aspect;
++        cgameGlob->refdef.tanHalfFovX = vertical * aspect;
++    }
++#endif
+     cgameGlob->refdef.fov_x = fov_x;
+     cgameGlob->zoomSensitivity = dxDzAtDefaultAspectRatio / tan(DEG2RAD(cg_fov->current.value) * 0.5f);
+ }
+diff --git a/src/cgame/cg_camerashake.cpp b/src/cgame/cg_camerashake.cpp
+index bc0c934..2b4b146 100644
+--- a/src/cgame/cg_camerashake.cpp
++++ b/src/cgame/cg_camerashake.cpp
+@@ -2,6 +2,15 @@
+ #include "cg_camerashake.h"
+ #include <demo/demo_playback.h>
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <atomic>
++namespace bo1pad {
++static std::atomic<float> lastShake[4]{};
++float consumeShake(int slot){
++    return unsigned(slot)<4 ? lastShake[slot].exchange(0.f,std::memory_order_relaxed):0.f;
++}
++}
++#endif
+ CameraShakeSet s_cameraShakeSet[MAX_LOCAL_CLIENTS];
+ 
+ void __cdecl CG_StartShakeCamera(int localClientNum, float p, int duration, float *src, float radius)
+@@ -240,6 +249,13 @@ void __cdecl CG_ShakeCamera(int localClientNum)
+         if (scale > 1.0f)
+             scale = 1.0f;
+ 
++#ifdef BO1_LOCAL_MODULES
++        // Feed the actual attenuated game envelope to this local player.
++        if(unsigned(localClientNum)<4 && rumbleScale>0.f){
++            float strength=rumbleScale*scale;
++            bo1pad::lastShake[localClientNum].store(strength>1.f?1.f:strength,std::memory_order_relaxed);
++        }
++#endif
+         float angleX = 25.132742f * sx + camShakeSet->phase;
+         float angleY = 47.12389f * sx + camShakeSet->phase;
+         float angleZ = 37.699112f * sx + camShakeSet->phase;
+diff --git a/src/cgame/cg_draw_names.cpp b/src/cgame/cg_draw_names.cpp
+index d6f3bda..b8ba12e 100644
+--- a/src/cgame/cg_draw_names.cpp
++++ b/src/cgame/cg_draw_names.cpp
+@@ -319,16 +319,17 @@ static void CG_UpdateActorName_SP(int localClientNum, const centity_s *cent, boo
+ }
+ 
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+-static OverheadFade s_guestNameFade[32];
++static OverheadFade s_guestNameFades[MAX_LOCAL_CLIENTS][32];
++#define s_guestNameFade s_guestNameFades[N4_Slot()]
+ void CG_SplitGuestResetNames()
+ {
+     memset(s_guestNameFade, 0, sizeof(s_guestNameFade));
+-    memset(playerDetails[1], 0, sizeof(playerDetails[1]));
++    memset(playerDetails[N4_Slot()], 0, sizeof(playerDetails[N4_Slot()]));
+ }
+ 
+ static void CG_SplitGuestDrawPlayerNames_SP()
+ {
+-    const cg_s *viewer = CG_GetLocalClientGlobals(1);
++    const cg_s *viewer = CG_GetLocalClientGlobals(N4_Slot());
+     const cg_s *world = CG_GetLocalClientGlobals(0);
+     if (!cg_drawFriendlyNames->current.enabled || !viewer->nextSnap || !world->nextSnap)
+         return;
+@@ -336,7 +337,7 @@ static void CG_SplitGuestDrawPlayerNames_SP()
+     if (viewClient < 0 || viewClient >= 32)
+         return;
+     const int team = world->bgs.clientinfo[viewClient].team;
+-    const bool suppressed = CG_Flashbanged(1) || CG_Flared(1);
++    const bool suppressed = CG_Flashbanged(N4_Slot()) || CG_Flared(N4_Slot());
+     const snapshot_s *roster = world->nextSnap;
+     for (int i = 0; i < roster->numClients && i < 32; ++i)
+     {
+@@ -353,7 +354,7 @@ static void CG_SplitGuestDrawPlayerNames_SP()
+         OverheadFade &fade = s_guestNameFade[number];
+         if (fade.visible || fade.nextCheckTime < viewer->time)
+         {
+-            const bool visible = !suppressed && CG_CanSeeNameHead_SP(1, cent);
++            const bool visible = !suppressed && CG_CanSeeNameHead_SP(N4_Slot(), cent);
+             if (visible && !fade.visible)
+                 fade.startTime = viewer->time;
+             fade.visible = visible;
+@@ -365,7 +366,7 @@ static void CG_SplitGuestDrawPlayerNames_SP()
+             fade.lastTime, cg_friendlyNameFadeIn->current.integer, cg_friendlyNameFadeOut->current.integer));
+         // Native player-name projection/font/distance scaling, with a guest-owned
+         // fade/details cache and the shared host model. No global name queue reuse.
+-        CG_DrawOverheadNames(1, cent, alpha, 0);
++        CG_DrawOverheadNames(N4_Slot(), cent, alpha, 0);
+     }
+ }
+ #endif
+@@ -575,6 +576,13 @@ void __cdecl CG_DrawOverheadNames(int localClientNum, const centity_s *cent, flo
+                             distanceScale = 1.0f;
+                         }
+                         scale = R_NormalizedTextScale(font, cg_overheadNamesSize->current.value * distanceScale);
++#ifdef BO1_LOCAL_MODULES
++                        if(CL_SplitGuestHasViewport()) {
++                            const float ratio=scrPlace->realViewportSize[1]/scrPlaceFull.realViewportSize[1];
++                            const float ratioX=scrPlace->realViewportSize[0]/scrPlaceFull.realViewportSize[0];
++                            scale*=ratio<ratioX ? ratio : ratioX;
++                        }
++#endif
+                         v17 = scale;
+                         v18 = v17 / ScrPlace_HiResGetScale();
+                         v15 = v18 * scrPlace->scaleRealToVirtual[1];
+@@ -586,6 +594,18 @@ void __cdecl CG_DrawOverheadNames(int localClientNum, const centity_s *cent, flo
+                         v11 = 0.5 * scaleX;
+                         v5 = R_TextWidth(text, 32, font);
+                         x = x - (float)(v11 * (float)v5);
++#ifdef BO1_LOCAL_MODULES
++                        if(CL_SplitGuestHasViewport()) {
++                            const float l=scrPlace->realViewportBase[0]+4, r=l+scrPlace->realViewportSize[0]-8;
++                            const float t=scrPlace->realViewportBase[1]+4, b=t+scrPlace->realViewportSize[1]-8;
++                            const float len=scaleX*v5;
++                            if(x+len<l || x>r || y<t || y>b+textSize) return;
++                            if(x<l) x=l;
++                            if(x+len>r) x=r-len;
++                            if(y<t+textSize) y=t+textSize;
++                            if(y>b) y=b;
++                        }
++#endif
+                         v10 = floor((float)(x + 0.5));
+                         x = v10;
+                         v9 = floor((float)(y + 0.5));
+diff --git a/src/cgame/cg_splitscreen_hud.cpp b/src/cgame/cg_splitscreen_hud.cpp
+index bbfd81f..ab818b6 100644
+--- a/src/cgame/cg_splitscreen_hud.cpp
++++ b/src/cgame/cg_splitscreen_hud.cpp
+@@ -1,3 +1,7 @@
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#include <gfx_d3d/r_material.h>
++#endif
+ #include <client/splitscreen.h>
+ #include <client/client.h>
+ #include <client/screen_placement.h>
+@@ -25,17 +29,18 @@ struct SplitGuestHudState
+     int weapon = 0, clip = -1, reserve = -1, flags = 0;
+     float ads = 0.0f;
+ };
+-static SplitGuestHudState s_guestHud;
+-static unsigned int s_guestHudFrames, s_guestHudPaints, s_guestMenuPaints;
+-static int s_guestDamageCount, s_guestFeedbackUntil, s_guestHudTime;
++static SplitGuestHudState s_guestHudSlots[MAX_LOCAL_CLIENTS]{};
++#define s_guestHud (s_guestHudSlots[N4_Slot()])
++static unsigned int s_guestHudFrames[MAX_LOCAL_CLIENTS], s_guestHudPaints[MAX_LOCAL_CLIENTS], s_guestMenuPaints[MAX_LOCAL_CLIENTS];
++static int s_guestDamageCount[MAX_LOCAL_CLIENTS], s_guestFeedbackUntil[MAX_LOCAL_CLIENTS], s_guestHudTime[MAX_LOCAL_CLIENTS];
+ const char *CG_SplitGuestHudStatus()
+ {
+     static char status[256];
+     std::snprintf(status, sizeof(status),
+         "guest_draw frames=%u hud_paints=%u menu_paints=%u cg_draw2D=%d hud_enable=%d damage_event=%d damage_count=%d feedback_until=%d view_time=%d",
+-        s_guestHudFrames, s_guestHudPaints, s_guestMenuPaints, Dvar_GetBool("cg_draw2D"),
+-        Dvar_GetBool("hud_enable"), s_guestHud.damageEvent, s_guestDamageCount,
+-        s_guestFeedbackUntil, s_guestHudTime);
++        s_guestHudFrames[N4_Slot()], s_guestHudPaints[N4_Slot()], s_guestMenuPaints[N4_Slot()], Dvar_GetBool("cg_draw2D"),
++        Dvar_GetBool("hud_enable"), s_guestHud.damageEvent, s_guestDamageCount[N4_Slot()],
++        s_guestFeedbackUntil[N4_Slot()], s_guestHudTime[N4_Slot()]);
+     return status;
+ }
+ 
+@@ -53,26 +58,32 @@ struct SplitGuestHudWidget
+ };
+ static SplitGuestHudWidget s_guestWidgets[96];
+ static int s_guestWidgetCount = 0;
++#ifdef BO1_LOCAL_MODULES
++static Material *arrowUp,*arrowSide;
++#endif
+ 
+ void CG_SplitGuestCaptureHudWidget(int localClientNum, bool text, int ownerDraw,
+     const rectDef_s &parent, const rectDef_s &rect, int flags, const float *color,
+     Material *material, Font_s *font, float scale, float textX, float textY,
+     int align, int textStyle, int textAlignMode)
+ {
+-    if (localClientNum != 0 || !CL_IsSplitGuest(1))
++    if (localClientNum != 0 || !CL_IsSplitGuest(N4_Slot()))
+         return;
+     // Only native gameplay HUD widgets whose draw functions read player state.
+     // Do not replay scoreboard, menus, credits or clientscript lifecycle widgets.
+     bool include = text ? ownerDraw == 5 || ownerDraw == 20 || ownerDraw == 72
+         || ownerDraw == 81 || ownerDraw == 82 || (ownerDraw >= 105 && ownerDraw <= 108)
+-        || (ownerDraw >= 120 && ownerDraw <= 123) || ownerDraw == 130
++        || (ownerDraw >= 120 && ownerDraw <= 123) || ownerDraw == 130 || (ownerDraw >= 166 && ownerDraw <= 169)
+         : ownerDraw == 6 || ownerDraw == 103 || ownerDraw == 104
+         || ownerDraw == 109 || ownerDraw == 110 || ownerDraw == 112 || (ownerDraw >= 116 && ownerDraw <= 119)
+-        || ownerDraw == 128 || ownerDraw == 129 || ownerDraw == 200 || ownerDraw == 288;
++        || ownerDraw == 128 || ownerDraw == 129 || ownerDraw == 200 || ownerDraw == 288
++        || ownerDraw == 165 || (ownerDraw >= 290 && ownerDraw <= 297);
+ #ifndef KISAK_SP
+-    include |= text ? ownerDraw == 144 || ownerDraw == 145
++    include |= text ? ownerDraw == 144 || ownerDraw == 145 || ownerDraw == 319
++        || (ownerDraw >= 160 && ownerDraw <= 163)
+         : ownerDraw == 150 || ownerDraw == 151 || ownerDraw == 152 || ownerDraw == 158
+-        || ownerDraw == 159 || ownerDraw == 170 || ownerDraw == 317 || ownerDraw == 331;
++        || ownerDraw == 159 || ownerDraw == 170 || ownerDraw == 317 || ownerDraw == 331
++        || ownerDraw == 312 || ownerDraw == 332;
+ #endif
+     if (!include)
+         return;
+@@ -85,6 +96,12 @@ void CG_SplitGuestCaptureHudWidget(int localClientNum, bool text, int ownerDraw,
+         if (s_guestWidgetCount == 96)
+             return;
+         ++s_guestWidgetCount;
++#ifdef BO1_LOCAL_MODULES
++        if(text && ownerDraw==166 && N4_Port(0)<0) {
++            arrowUp=Material_RegisterHandle("hud_frame_arrow",7);
++            arrowSide=Material_RegisterHandle("hud_frame_arrow_right",7);
++        }
++#endif
+     }
+     SplitGuestHudWidget &item = s_guestWidgets[index];
+     item.text = text; item.ownerDraw = ownerDraw; item.flags = flags;
+@@ -107,14 +124,29 @@ static void CG_SplitGuestNativeWidgets()
+         const rectDef_s &r = item.rect;
+         float color[4]; std::memcpy(color, item.color, sizeof(color));
+         if (item.text)
+-            CG_OwnerDrawText(1, item.parent, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign,
++            CG_OwnerDrawText(N4_Slot(), item.parent, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign,
+                 item.textX, item.textY, item.ownerDraw, item.flags, item.align,
+                 item.font, item.scale, color, item.material, item.textStyle,
+                 item.textAlignMode, nullptr, nullptr);
+         else
+-            CG_OwnerDraw(1, item.parent, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign,
++            CG_OwnerDraw(N4_Slot(), item.parent, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign,
+                 item.ownerDraw, item.flags, color, item.material);
+     }
++#ifdef BO1_LOCAL_MODULES
++    // A keyboard host omits the controller arrows entirely. The native slot
++    // rectangles still exist. Restore only the arrows using their own fade.
++    if(N4_Port(0)<0 && N4_Port(N4_Slot())>=0 && arrowUp && arrowSide) {
++        for(int i=0;i<s_guestWidgetCount;++i) {
++            auto &w=s_guestWidgets[i];
++            if(!w.text || (w.ownerDraw!=166 && w.ownerDraw!=168 && w.ownerDraw!=169)) continue;
++            rectDef_s r=w.rect;
++            if(w.ownerDraw==166) {r.x+=3;r.y+=40;r.w=25;r.h=-25;}
++            else {r.x+=w.ownerDraw==168?40:-9;r.y+=3;r.w=w.ownerDraw==168?-26:26;r.h=26;}
++            float color[]={1,1,1,.30f};
++            CG_DrawPlayerActionSlotArrow(N4_Slot(),&r,w.ownerDraw-166,color,w.ownerDraw==166?arrowUp:arrowSide);
++        }
++    }
++#endif
+     Dvar_SetIntIfChanged((dvar_s *)ui_right_ammo_width, hostClipWidth);
+     Dvar_SetIntIfChanged((dvar_s *)ui_ammo_stock_width, hostStockWidth);
+ }
+@@ -122,14 +154,18 @@ static void CG_SplitGuestNativeWidgets()
+ void CG_SplitGuestResetHud()
+ {
+     s_guestHud = SplitGuestHudState{};
+-    s_guestHudFrames = s_guestHudPaints = s_guestMenuPaints = 0;
+-    s_guestDamageCount = s_guestFeedbackUntil = s_guestHudTime = 0;
++    s_guestHudFrames[N4_Slot()] = s_guestHudPaints[N4_Slot()] = s_guestMenuPaints[N4_Slot()] = 0;
++    s_guestDamageCount[N4_Slot()] = s_guestFeedbackUntil[N4_Slot()] = s_guestHudTime[N4_Slot()] = 0;
+     s_guestWidgetCount = 0;
++#ifdef BO1_LOCAL_MODULES
++    bo1pad::resetFrame();
++    arrowUp=arrowSide=nullptr;
++#endif
+     CG_SplitGuestResetMpHud();
+ #ifdef KISAK_SP
+     CG_SplitGuestResetNames();
+ #endif
+-    cg_s *game = CG_GetLocalClientGlobals(1);
++    cg_s *game = CG_GetLocalClientGlobals(N4_Slot());
+     if (game)
+     {
+         game->v_dmg_time = 0;
+@@ -150,7 +186,7 @@ static void CG_SplitGuestUpdateDamage(cg_s *game, const playerState_s *ps)
+         std::memset(game->viewDamage, 0, sizeof(game->viewDamage));
+     }
+     else if (ps->damageEvent != s_guestHud.damageEvent && ps->damageCount > 0)
+-        CG_DamageFeedback(1, ps->damageYaw, ps->damagePitch, ps->damageCount);
++        CG_DamageFeedback(N4_Slot(), ps->damageYaw, ps->damagePitch, ps->damageCount);
+     s_guestHud.valid = true;
+     s_guestHud.damageEvent = ps->damageEvent;
+     s_guestHud.mode = ps->pm_type;
+@@ -159,15 +195,16 @@ static void CG_SplitGuestUpdateDamage(cg_s *game, const playerState_s *ps)
+ 
+ bool CG_SplitGuestDrawHud(const refdef_s *view)
+ {
+-    ++s_guestHudFrames;
+-    cg_s *game = CG_GetLocalClientGlobals(1);
++    ++s_guestHudFrames[N4_Slot()];
++    cg_s *game = CG_GetLocalClientGlobals(N4_Slot());
+     // A viewmodel can be absent (last stand, no weapon, hidden gun). HUD state
+     // must not depend on the viewmodel helper having supplied these snapshots.
+-    static snapshot_s snapshot;
+-    snapshot.ps = clients[1].snap.ps;
+-    snapshot.serverTime = clients[1].snap.serverTime;
++    static snapshot_s snapshots[MAX_LOCAL_CLIENTS];
++    snapshot_s &snapshot = snapshots[N4_Slot()];
++    snapshot.ps = clients[N4_Slot()].snap.ps;
++    snapshot.serverTime = clients[N4_Slot()].snap.serverTime;
+     game->snap = game->nextSnap = &snapshot;
+-    game->localClientNum = 1;
++    game->localClientNum = N4_Slot();
+     game->clientNum = snapshot.ps.clientNum;
+     game->predictedPlayerState = snapshot.ps;
+     CL_SplitGuestGetViewAngles(game->predictedPlayerState.viewangles);
+@@ -177,8 +214,8 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
+ #endif
+     game->drawHud = true;
+     game->refdef = *view;
+-    CG_SplitGuestUpdateMpHud(&snapshot);
+     std::memcpy(game->refdefViewAngles, game->predictedPlayerState.viewangles, sizeof(game->refdefViewAngles));
++    CG_SplitGuestUpdateMpHud(&snapshot);
+     game->gunPitch = game->refdefViewAngles[0];
+     game->gunYaw = game->refdefViewAngles[1];
+     game->playerEntity.bPositionToADS = snapshot.ps.fWeaponPosFrac >= s_guestHud.ads;
+@@ -198,9 +235,9 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
+         game->stanceFadeTime = game->time;
+     s_guestHud.flags = snapshot.ps.eFlags;
+     CG_SplitGuestUpdateDamage(game, &snapshot.ps);
+-    s_guestDamageCount = snapshot.ps.damageCount;
+-    s_guestFeedbackUntil = game->v_dmg_time;
+-    s_guestHudTime = game->time;
++    s_guestDamageCount[N4_Slot()] = snapshot.ps.damageCount;
++    s_guestFeedbackUntil[N4_Slot()] = game->v_dmg_time;
++    s_guestHudTime[N4_Slot()] = game->time;
+     bool drawHud = Dvar_GetBool("cg_draw2D");
+ #ifdef KISAK_SP
+     drawHud = drawHud && Dvar_GetBool("cg_drawHUD");
+@@ -218,22 +255,31 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
+     // Do not run a second Menu_PaintAll/CG_Draw2DInternal/clientscript lifecycle.
+     if (drawHud)
+     {
+-        ++s_guestHudPaints;
+-        CG_Draw2dHudElems(1, 0);
++        ++s_guestHudPaints[N4_Slot()];
++        CG_Draw2dHudElems(N4_Slot(), 0);
++#ifdef BO1_LOCAL_MODULES
++        bo1pad::drawFrame(N4_Slot());
++#endif
+         CG_SplitGuestNativeWidgets();
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++        bo1pad::drawCompassRim(N4_Slot());
++#endif
+         CG_SplitGuestDrawMpHudText();
+         if (snapshot.ps.pm_type != 4 && snapshot.ps.pm_type != 5
+             && !(snapshot.ps.otherFlags & 2))
+-            CG_DrawCrosshair(1);
+-        CG_Draw2dHudElems(1, 1);
++            CG_DrawCrosshair(N4_Slot());
++        CG_Draw2dHudElems(N4_Slot(), 1);
+         CG_DrawFlashDamage(game);
+-        CG_DrawDamageDirectionIndicators(1);
++        CG_DrawDamageDirectionIndicators(N4_Slot());
+ #ifdef KISAK_SP
+-        CG_DrawReviveIndicators_SP(1);
++        CG_DrawReviveIndicators_SP(N4_Slot());
+ #endif
+     }
+-    if (CL_SplitGuestOwnsMenu()) ++s_guestMenuPaints;
++    if (CL_SplitGuestOwnsMenu()) ++s_guestMenuPaints[N4_Slot()];
+     CL_SplitGuestDrawMenu();
++#ifdef BO1_LOCAL_MODULES
++    bo1pad::drawPause(N4_Slot());
++#endif
+     R_AddCmdSetScissorValues(false, 0, 0, 0, 0);
+     R_AddCmdEndOfList();
+     return true;
+diff --git a/src/cgame/cg_splitscreen_hud_mp.cpp b/src/cgame/cg_splitscreen_hud_mp.cpp
+index 778471d..cf2bc75 100644
+--- a/src/cgame/cg_splitscreen_hud_mp.cpp
++++ b/src/cgame/cg_splitscreen_hud_mp.cpp
+@@ -18,7 +18,7 @@ static int s_guestTextCount;
+ extern UiContext cgDC[];
+ void CG_SplitGuestCaptureHudText(int localClientNum, UiContext *dc, itemDef_s *item)
+ {
+-    if (localClientNum || dc != &cgDC[0] || !CL_IsSplitGuest(1) || !item || item->type != 1)
++    if (localClientNum || dc != &cgDC[0] || !CL_IsSplitGuest(N4_Slot()) || !item || item->type != 1)
+         return;
+     const textDef_s *text = Item_GetTextDef(item);
+     if (!text || (text->itemFlags & 2)) return;
+@@ -30,12 +30,12 @@ void CG_SplitGuestCaptureHudText(int localClientNum, UiContext *dc, itemDef_s *i
+ void CG_SplitGuestResetMpHud()
+ {
+     s_guestTextCount = 0;
+-    CG_ResetCompassData(1, 0);
++    CG_ResetCompassData(N4_Slot(), 0);
+ }
+ 
+ void CG_SplitGuestUpdateMpHud(snapshot_s *snapshot)
+ {
+-    cg_s *game = CG_GetLocalClientGlobals(1);
++    cg_s *game = CG_GetLocalClientGlobals(N4_Slot());
+     const cg_s *world = CG_GetLocalClientGlobals(0);
+     // Map calibration and score/team metadata belong to the shared loaded map.
+     // Keep private animation/DObj and camera state out of these copies.
+@@ -65,34 +65,34 @@ void CG_SplitGuestUpdateMpHud(snapshot_s *snapshot)
+         to.needsRevive = from.needsRevive;
+         std::memcpy(to.perks, from.perks, sizeof(to.perks));
+     }
+-    cgs_t *statics = CG_GetLocalClientStaticGlobals(1);
++    cgs_t *statics = CG_GetLocalClientStaticGlobals(N4_Slot());
+     const cgs_t *shared = CG_GetLocalClientStaticGlobals(0);
+     std::memcpy(statics->gametype, shared->gametype, sizeof(statics->gametype));
+     statics->maxclients = shared->maxclients;
+     statics->gameEndTime = shared->gameEndTime;
+     // Feed the compass only entities actually in this connection's snapshot.
+     // Its player state already contains P2's own radar/ping information.
+-    snapshot->numEntities = clients[1].snap.numEntities;
++    snapshot->numEntities = clients[N4_Slot()].snap.numEntities;
+     if (snapshot->numEntities > static_cast<int>(sizeof(snapshot->entities) / sizeof(snapshot->entities[0])))
+         snapshot->numEntities = sizeof(snapshot->entities) / sizeof(snapshot->entities[0]);
+     for (int i = 0; i < snapshot->numEntities; ++i)
+-        snapshot->entities[i] = clients[1].parseEntities[(clients[1].snap.parseEntitiesNum + i) & 2047];
++        snapshot->entities[i] = clients[N4_Slot()].parseEntities[(clients[N4_Slot()].snap.parseEntitiesNum + i) & 2047];
+     if (game->compassMapWorldSize[0] > 0 && game->compassMapWorldSize[1] > 0)
+-        CG_CompassUpdateActors(1);
++        CG_CompassUpdateActors(N4_Slot());
+ }
+ 
+ void CG_SplitGuestDrawMpHudText()
+ {
+     const ScreenPlacement saved = scrPlaceView[0];
+-    scrPlaceView[0] = scrPlaceView[1];
++    scrPlaceView[0] = scrPlaceView[N4_Slot()];
+     for (int i = 0; i < s_guestTextCount; ++i)
+     {
+         itemDef_s item = *s_guestText[i];
+         textDef_s text = *Item_GetTextDef(&item);
+         item.typeData.textDef = &text;
+         if (item.forecolorAExp.filename)
+-            item.window.foreColor[3] = static_cast<float>(GetExpressionFloat(1, &item, &item.forecolorAExp));
+-        Item_Text_Paint(1, &cgDC[0], &item);
++            item.window.foreColor[3] = static_cast<float>(GetExpressionFloat(N4_Slot(), &item, &item.forecolorAExp));
++        Item_Text_Paint(N4_Slot(), &cgDC[0], &item);
+     }
+     scrPlaceView[0] = saved;
+ }
+diff --git a/src/cgame/cg_weapons.cpp b/src/cgame/cg_weapons.cpp
+index 48002f8..a5da4dc 100644
+--- a/src/cgame/cg_weapons.cpp
++++ b/src/cgame/cg_weapons.cpp
+@@ -3828,7 +3828,7 @@ void __cdecl CG_AddViewWeapon(int localClientNum)
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+ bool CG_SplitGuestAddViewmodel(const refdef_s *view, int frameTime)
+ {
+-    const int localClientNum = 1;
++    const int localClientNum = N4_Slot();
+     cg_s *game = CG_GetLocalClientGlobals(localClientNum);
+     if (const playerState_s *predicted = CL_SplitGuestPredictedState())
+         game->predictedPlayerState = *predicted;
+@@ -3853,9 +3853,10 @@ bool CG_SplitGuestAddViewmodel(const refdef_s *view, int frameTime)
+         return false;
+     // Only initialize fields used by the viewmodel. Full CG_Init would reset
+     // shared world, audio and clientscript state belonging to the host.
+-    static snapshot_s snapshot;
+-    snapshot.ps = clients[1].snap.ps;
+-    snapshot.serverTime = clients[1].snap.serverTime;
++    static snapshot_s snapshots[MAX_LOCAL_CLIENTS];
++    snapshot_s &snapshot = snapshots[N4_Slot()];
++    snapshot.ps = clients[N4_Slot()].snap.ps;
++    snapshot.serverTime = clients[N4_Slot()].snap.serverTime;
+     game->snap = game->nextSnap = &snapshot;
+     game->localClientNum = localClientNum;
+     game->clientNum = ps->clientNum;
+@@ -3910,10 +3911,10 @@ bool CG_SplitGuestAddViewmodel(const refdef_s *view, int frameTime)
+ 
+ void CG_SplitGuestFreeViewmodel()
+ {
+-    if (!cg_viewModelArray || !cg_weaponsArray[1])
++    if (!cg_viewModelArray || !cg_weaponsArray[N4_Slot()])
+         return;
+-    CG_FreeWeapons(1);
+-    cg_s *game = CG_GetLocalClientGlobals(1);
++    CG_FreeWeapons(N4_Slot());
++    cg_s *game = CG_GetLocalClientGlobals(N4_Slot());
+     game->snap = game->nextSnap = nullptr;
+     memset(&game->viewModelPose, 0, sizeof(game->viewModelPose));
+ }
