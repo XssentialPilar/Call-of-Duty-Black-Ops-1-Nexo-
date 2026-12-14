@@ -2,6 +2,9 @@
 *.md text eol=lf
 *.yml text eol=lf
 *.py text eol=lf
+installer/*.cs whitespace=cr-at-eol
+installer/*.manifest text eol=lf
+installer/locales/*.txt text eol=lf
 *.patch -text diff
 *.png binary
 *.webp binary

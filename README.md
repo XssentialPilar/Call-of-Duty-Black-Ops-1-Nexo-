@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/media/cover.webp" width="100%" alt="Nexo BO1 1.0.1 — Local split-screen for Call of Duty Black Ops on PC">
+  <img src="docs/media/cover.webp" width="100%" alt="Nexo BO1 1.0.2 — Local split-screen for Call of Duty Black Ops on PC">
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.1/Nexo-BO1-1.0.1.exe">Download for Windows</a></strong>　·　<a href="docs/install.md">Installation &amp; restore</a>　·　<a href="docs/play.md">Player guide</a>　·　<a href="docs/gallery.md">Full gallery</a>　·　<a href="docs/build.md">Build from source</a>
+  <strong><a href="https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.2/Nexo-BO1-1.0.2.exe">Download for Windows</a></strong>　·　<a href="docs/install.md">Installation &amp; restore</a>　·　<a href="docs/play.md">Player guide</a>　·　<a href="docs/gallery.md">Full gallery</a>　·　<a href="docs/build.md">Build from source</a>
 </p>
 
 # Nexo BO1
@@ -13,13 +13,21 @@ Play **Multiplayer and Zombies with two to four people on one PC**. Bring a cont
 Nexo is an unofficial Windows patch built on [OpenBLOPS-NX](https://github.com/HDErick/OpenBLOPS-NX). It uses the maps, videos and language files in your existing **Call of Duty: Black Ops (2010)** PC installation. You need the game and any DLC you want to play.
 
 > [!IMPORTANT]
-> The installer replaces the main game executable under its existing name and keeps a backup. Close the game and back up your saves first. The installer is unsigned and its interface is in Spanish. [See the English walkthrough](docs/install.md) and [check the release hash](docs/install.md#verify-the-download) before running it.
+> The installer replaces the main game executable under its existing name and keeps a backup. Close the game and back up your saves first. The installer is unsigned. [Verify the download](docs/install.md#verify-the-download) before running it.
 
 [![Array in four views and Kino der Toten in two horizontal views](docs/media/local-play.webp)](docs/gallery.md#local-matches)
 
+## Install in your language
+
+**New in 1.0.2** · The offline installer starts in your Windows display language when supported. Use the selector in the upper right to switch between [14 languages](docs/languages.md). Your game language and saves stay as they are.
+
+[![Nexo BO1 installer with the language selector, game path and backup controls](docs/media/installer.webp)](docs/languages.md)
+
+Already playing the public 1.0.1 build? Keep playing. This update changes the installer only. [Read the release notes](docs/release-1.0.2.md).
+
 ## Your first match
 
-1. [Download Nexo BO1 1.0.1](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/tag/v1.0.1). Run the installer, check the game path and select **Instalar Nexo**.
+1. [Download Nexo BO1 1.0.2](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/tag/v1.0.2). Run the installer, check the game path and select **Install Nexo** and confirm.
 2. Launch the game from your usual shortcut. Open **Multiplayer → Split Screen** or **Zombies → Split Screen**.
 3. Ask each guest to press **A** on Xbox or **Cross** on PlayStation. Pick a different local profile for each seat.
 4. Choose a map and select **Start Match**. During the match, everyone must request a pause for play to stop.
@@ -44,10 +52,11 @@ Set resolution, refresh rate and frame sync in Graphics. In Game, choose whether
 
 | Looking for | Start here |
 | --- | --- |
+| Screenshots in all 14 languages | [Installer languages](docs/languages.md) |
 | Installation, repair or removal | [Windows guide](docs/install.md) |
 | Controls, profiles and pause rules | [Player guide](docs/play.md) |
 | Real captures and controller comparisons | [Screenshot gallery](docs/gallery.md) |
-| Compatibility and test coverage | [Release notes](docs/release-1.0.1.md) |
+| Compatibility and test coverage | [Release notes](docs/release-1.0.2.md) |
 | Source, dependencies and build steps | [Developer guide](docs/build.md) |
 | Authors, artwork and third-party notices | [Credits](docs/credits.md) |
 

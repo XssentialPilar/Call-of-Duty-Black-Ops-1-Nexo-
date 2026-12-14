@@ -6,9 +6,11 @@ Select any thumbnail to open the complete **1920 × 1200** frame. These captures
 
 [Opening and campaign](#opening-and-campaign) · [Lobbies](#lobbies) · [Local matches](#local-matches) · [Input switching](#input-switching) · [Gamepad settings](#gamepad-settings) · [Controller layouts](#controller-layouts) · [Preferences](#preferences)
 
-[![Windows installer and an English guide to the Spanish buttons](media/installer.webp)](install.md)
+[![Nexo BO1 1.0.2 installer with language selection](media/installer.webp)](install.md)
 
-The installer is shown at its native window size inside the annotated panel. Game captures use virtual controllers for repeatable input. A screenshot cannot verify physical rumble, LED response, sustained FPS or Steam service behavior. See [the test matrix](release-1.0.1.md).
+[View all 14 installer screenshots](languages.md) at their original size. The game files are identical to the public 1.0.1 release, so the original gameplay gallery still applies.
+
+Game captures use virtual controllers for repeatable input. A screenshot cannot verify physical rumble, LED response, sustained FPS or Steam service behavior. See [the test matrix](release-1.0.2.md).
 
 ## Opening and campaign
 

@@ -1,5 +1,7 @@
 from pathlib import Path
 import gzip,hashlib,subprocess,json,os,pefile,sys
+from check_locales import validate, CODES
+validate()
 base=Path(__file__).resolve().parent
 root=base.parent
 out=root/'Build'
@@ -19,7 +21,7 @@ assert digest((game/'NexoBO1/steam_api.dll').read_bytes())=='FDAFB7C65EC7D4182B4
 bink=sorted(set(n for d in deps for n in d['binkw32.dll']))
 s='namespace Nexo { internal static class Contents {\n'
 s+='public static readonly string[] Bink={'+','.join(map(json.dumps,bink))+'};\n'
-args=[]
+args=['/resource:'+str(base/'locales'/(code+'.txt'))+',locale.'+code for code in CODES]
 for category,parent,files in [('Game',game,sorted(f for f in game.rglob('*') if f.is_file() and f.suffix!='.exe')+[game/'BlackOps.exe']),('Dx',dx,sorted(dx.iterdir())),('Ucrt',redist,sorted(redist.glob('*.dll')))]:
     if category=='Game':assert len(files)==24
     if category=='Game':
@@ -45,9 +47,9 @@ for category,parent,files in [('Game',game,sorted(f for f in game.rglob('*') if 
 s+='} }\n'
 (out/'Contenido.cs').write_text(s,encoding='utf-8')
 csc=os.path.join(os.environ['WINDIR'],r'Microsoft.NET\Framework\v4.0.30319\csc.exe')
-for name,entry,flags in [('Nexo-BO1-1.0.1.exe','Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
+for name,entry,flags in [('Nexo-BO1-1.0.2.exe','Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
     file=(root/'Entrega' if entry=='Ventana' else out)/name
-    inputs=[base/(n+'.cs') for n in ['Motor','Disco',entry]]+[out/'Contenido.cs']
+    inputs=[base/(n+'.cs') for n in ['Motor','Disco',entry,'Localization','Dialogs']]+[out/'Contenido.cs']
     if not inputs[2].exists():continue
     if entry=='Ensayar':inputs.append(base/'Ventana.cs');flags.append('/main:Nexo.Ensayar')
     cmds=[csc,'/nologo','/optimize+','/platform:x86','/codepage:65001','/out:'+str(file),'/r:System.Core.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll']

@@ -1,6 +1,6 @@
 [Nexo BO1](../README.md) / Developer guide
 
-# Build Nexo BO1 1.0.1
+# Build Nexo BO1 1.0.2
 
 The release uses a **pinned upstream tree plus Nexo's changes**. The preparation step retrieves [OpenBLOPS-NX at f4231e4](https://github.com/HDErick/OpenBLOPS-NX/tree/f4231e41fcef1cb565462d90a49d83ef75195a62), applies 19 subsystem patches and copies the added source files. This keeps both the precise base and the local changes identifiable.
 
@@ -22,7 +22,7 @@ The release was built on Windows with Visual Studio 2026, MSVC 19.51, Windows SD
 From a clean checkout of the release tag, in PowerShell
 
 ```powershell
-git clone --branch v1.0.1 https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-.git Nexo
+git clone --branch v1.0.2 https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-.git Nexo
 Set-Location -LiteralPath .\Nexo
 $Out = 'C:\NexoBuild'
 python .\tools\build.py $Out
@@ -63,8 +63,26 @@ The launcher preserves the selected filename. It resolves private modules from `
 - [Checkpoint recovery](../engine/changes/game_mp.patch) clears old marks before model reconstruction. [Transform validation](../engine/overlay/src/gfx_d3d/mark_bones.h) checks the bone and finite transform before the renderer consumes a mark.
 - [Installer transaction](../installer/Motor.cs) checks the selected path, performs verified writes, stores recovery data and replaces the launcher last. [Discovery](../installer/Disco.cs) handles Steam libraries, known locations and manual selection.
 
+## Installer localization
+
+The public 1.0.2 installer packages the same game files as 1.0.1. The launcher resource version deliberately stays at 1.0.1. The installer assembly, manifest and download filename use 1.0.2.
+
+- [Languages and messages](../installer/Localization.cs) map the current Windows user's UI language to a bundled catalog. The language selector keeps the override in memory. Workers report message keys and arguments so changing language can redraw the active status without running the operation again.
+- [Main window](../installer/Ventana.cs) and [dialogs](../installer/Dialogs.cs) share the same language. The file picker, prompts and actions all use bundled strings. Windows and DirectX own any external permission and setup dialogs.
+- [Catalogs](../installer/locales) are UTF-8 text with one `key=value` per line. Preserve the numeric placeholders, file names and product names. You can reorder placeholders to fit the target language. Avoid leading spaces, empty values and literal braces.
+
+Run this check from the repository root with Python 3 before packaging.
+
+```powershell
+python installer/check_locales.py
+```
+
+The [validator](../installer/check_locales.py) checks all 14 catalogs against English, checks the picker order and rejects duplicate keys, missing values and parameter mismatches. Packaging runs the same check and embeds the text resources in both builds. No translation folder is copied into the game.
+
 ## Testing
 
-Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](release-1.0.1.md) for expected behavior.
+Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](release-1.0.2.md) for expected behavior.
+
+The harness also checks locale matching, interface changes during a simulated busy state, nested errors and manual file selection. It captures the main window, file picker and both confirmations in all 14 languages. Treat the resulting screenshots as private until you check the paths and drive names.
 
 When reporting a failure include the exact release tag, mode, map, controller connection and steps. Keep crash dumps, absolute paths and private profiles out of public issues.

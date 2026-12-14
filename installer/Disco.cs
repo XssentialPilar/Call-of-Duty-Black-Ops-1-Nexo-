@@ -16,7 +16,7 @@ internal static class Disco {
     }
     internal static bool Candidato(string exe,bool manual) {
         string n=Path.GetFileName(exe);
-        if(!File.Exists(exe)||!Igual(Path.GetExtension(n),".exe")||Regex.IsMatch(n,@"^(unins|setup|install|redist|dxsetup|vcredist|Nexo-)|^blackops(mp|server)\.",RegexOptions.IgnoreCase))return false;
+        if(!File.Exists(exe)||!Igual(Path.GetExtension(n),".exe")||Regex.IsMatch(n,@"^(unins|setup|install|redist|dxsetup|vcredist|Nexo-)|^blackops(mp|server)\.",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))return false;
         if(Igual(n,"BlackOps.exe")||Igual(n,"Call of Duty： Black Ops.exe"))return true;
         try{
             var v=FileVersionInfo.GetVersionInfo(exe);
@@ -33,7 +33,7 @@ internal static class Disco {
         foreach(Match m in Regex.Matches(File.ReadAllText(file),@"(?im)^\s*""(?:path|\d+)""\s*""([A-Z]:\\[^""]*)"""))
             yield return m.Groups[1].Value.Replace(@"\\",@"\");
     }
-    internal static List<string> Buscar(bool completo,Action<string> progreso,Func<bool> parar){
+    internal static List<string> Buscar(bool completo,Action<Msg> progreso,Func<bool> parar){
         var lista=new List<string>();
         var vistos=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Action<string> comprobar=dir=>{
@@ -105,7 +105,7 @@ internal static class Disco {
             while(pendientes.Count>0 && !parar()){
                 var dir=pendientes.Pop();
                 try{
-                    if((++n%1200)==1)progreso("Buscando en "+drive.Name+"    ·    "+n.ToString("N0")+" carpetas");
+                    if((++n%1200)==1)progreso(new Msg("Scanning",drive.Name,n.ToString("N0")));
                     if(dir.Length>230|| (File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)continue;
                     var name=Path.GetFileName(dir);
                     if(Igual(name,"Windows")||Igual(name,"System Volume Information")||Igual(name,"$Recycle.Bin")||Igual(name,"NexoBO1")||Igual(name,"AppData"))continue;
@@ -120,7 +120,7 @@ internal static class Disco {
     internal static void PE(string path,bool bink) {
         using(var f=File.OpenRead(path))
         using(var r=new BinaryReader(f)){
-            Action<bool> check=ok=>{if(!ok)throw new InvalidDataException("Archivo incompatible con BO1 de 32 bits. "+Path.GetFileName(path));};
+            Action<bool> check=ok=>{if(!ok)throw Msg.Invalid("Not32",Path.GetFileName(path));};
             check(f.Length>=512 && r.ReadUInt16()==0x5A4D);
             f.Position=60; long off=r.ReadUInt32();check(off+248<=f.Length); f.Position=off;
             check(r.ReadUInt32()==0x4550 && r.ReadUInt16()==0x14c);
@@ -134,7 +134,7 @@ internal static class Disco {
                     long start=r.ReadUInt32(),len=r.ReadUInt32(),raw=r.ReadUInt32();
                     if(rva>=start&&rva-start<len&&raw+rva-start<f.Length)return raw+rva-start;
                 }
-                throw new InvalidDataException("Tabla de vídeo incompatible.");
+                throw Msg.Invalid("Video");
             };
             f.Position=off+120;long exp=pos(r.ReadUInt32());f.Position=exp+24;
             int count=r.ReadInt32(); check(count>0&&count<4096);
@@ -154,15 +154,15 @@ internal static class Disco {
         string dir=Path.GetDirectoryName(exe);
         if(Environment.OSVersion.Platform!=PlatformID.Win32NT||Environment.OSVersion.Version<new Version(6,1,7601)||
            GetProcAddress(GetModuleHandle("kernel32.dll"),"AddDllDirectory")==IntPtr.Zero)
-            throw new NotSupportedException("Este motor requiere como mínimo Windows 7 SP1 con la actualización del cargador de DLL. En XP y Vista se conserva tu instalación.");
-        if(!Juego(dir)||!Candidato(exe,true))throw new InvalidDataException("Selecciona el ejecutable principal de Black Ops junto a main, zone, localization.txt y binkw32.dll.");
+            throw Msg.Unsupported("OS");
+        if(!Juego(dir)||!Candidato(exe,true))throw Msg.Invalid("Layout");
         if(dir.Length>175||exe.Length>220||exe.StartsWith(@"\\")||Encoding.Default.GetString(Encoding.Default.GetBytes(dir))!=dir)
-            throw new IOException("El motor necesita una ruta local corta compatible con la configuración regional de Windows.");
-        foreach(string n in datos)if(new FileInfo(Path.Combine(dir,n)).Length==0)throw new InvalidDataException("Archivo vacío. "+n);
+            throw Msg.IO("ShortPath");
+        foreach(string n in datos)if(new FileInfo(Path.Combine(dir,n)).Length==0)throw Msg.Invalid("Empty",n);
         PE(exe,false);PE(Path.Combine(dir,"binkw32.dll"),true);
         string system=Environment.SystemDirectory;
         foreach(var n in new[]{"d3d9.dll","dwmapi.dll","dxgi.dll","xinput9_1_0.dll"})
-            if(!File.Exists(Path.Combine(system,n)))throw new IOException("Falta "+n+" de Windows. Instala las actualizaciones de Windows antes de continuar.");
+            if(!File.Exists(Path.Combine(system,n)))throw Msg.IO("Component",n);
         return !File.Exists(Path.Combine(system,"d3dx9_43.dll"));
     }
 }

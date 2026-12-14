@@ -28,8 +28,10 @@ def build(out, deps):
     module = payload / "NexoBO1"
     (package / "Entrega").mkdir(parents=True)
     for filename in ("Compilar.py", "Disco.cs", "Ensayar.cs", "Motor.cs",
-                     "Nexo.ico", "Nexo.manifest", "Ventana.cs"):
+                     "Nexo.ico", "Nexo.manifest", "Ventana.cs", "Localization.cs", "Dialogs.cs", "check_locales.py"):
         copy(PROJECT / "installer" / filename, package / "installer" / filename)
+    for f in (PROJECT / "installer/locales").glob("*.txt"):
+        copy(f, package / "installer/locales" / f.name)
     for f in checked:
         location = {"SDL": module / "BO1-Pads", "runtime": module,
                     "DirectX": package / "DirectX", "UCRT": package / "UCRT"}
@@ -46,7 +48,7 @@ def build(out, deps):
         if f.suffix in (".png", ".txt", ".bgra") and f.is_file():
             copy(f, module / f.relative_to(PROJECT / "assets"))
     subprocess.run([sys.executable, package / "installer/Compilar.py"], check=True)
-    exe = package / "Entrega/Nexo-BO1-1.0.1.exe"
+    exe = package / "Entrega/Nexo-BO1-1.0.2.exe"
     (exe.parent / "SHA256SUMS.txt").write_bytes(
         (hashlib.sha256(exe.read_bytes()).hexdigest() + "  " + exe.name + "\n").encode("ascii"))
 

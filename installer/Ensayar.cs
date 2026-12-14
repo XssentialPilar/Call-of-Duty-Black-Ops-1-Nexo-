@@ -8,7 +8,10 @@ using System.Drawing;
 namespace Nexo{
 internal class Ensayar {
     static void Assert(bool ok,string reason){if(!ok)throw new Exception(reason);Console.WriteLine("OK "+reason);}
-    [STAThread] static void Main(){
+    [STAThread] static int Main(){
+        Console.OutputEncoding=System.Text.Encoding.UTF8;try{RunTests();return 0;}catch(Exception e){Console.Error.WriteLine(e);return 1;}
+    }
+    static void RunTests(){
         string area=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\Control Final"));
         if(!File.Exists(Path.Combine(area,"entorno.test")))throw new Exception("Ensayo");
         var detect=Disco.Buscar(false,x=>{},()=>false);
@@ -70,21 +73,96 @@ internal class Ensayar {
         var bak=File.ReadAllBytes(bink);
         try{
            File.WriteAllBytes(bink,new byte[512]);
-           try{plan.Run(false,false);throw new Exception("No se detecto el archivo roto");}catch(InvalidDataException){}
+           try{plan.Run(false,false);throw new Exception("No se detecto el archivo roto");}
+           catch(InvalidDataException err){
+               Assert(Msg.Reason(err).ToString()==new Msg("Not32","binkw32.dll").ToString(),"localized Bink error");
+           }
            Assert(Plan.Hash(file)==sha,"rechazo de bink danado");
         }finally{File.WriteAllBytes(bink,bak);}
         Console.WriteLine(plan.Run(false,false));
         Assert(plan.Check(out dx)==0 && File.ReadAllText(Path.Combine(area,@"players\prueba.dat"))=="Nexo","partidas intactas");
         }
         Application.EnableVisualStyles();
-        using(var view=new Ventana()){
-            view.CreateControl();
-            var box=(ComboBox)typeof(Ventana).GetField("choice",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(view);
-            view.Opacity=0;view.ShowInTaskbar=false;view.Show();
-            for(int i=0;i<80;i++){Application.DoEvents();System.Threading.Thread.Sleep(15);}
-            using(var bmp=new Bitmap(view.Width,view.Height)){
-                view.DrawToBitmap(bmp,new Rectangle(0,0,view.Width,view.Height));bmp.Save(Path.Combine(area,"instalador.png"));
+        Application.SetCompatibleTextRenderingDefault(false);
+        Ventana.CheckLanguages(area,detect.First(p=>p.EndsWith(@"\Call of Duty - Black Ops\BlackOps.exe")));
+    }
+}
+
+internal sealed partial class Ventana {
+    static void Require(bool ok,string text){if(!ok)throw new Exception(text);}
+    static void SaveFrame(Form view,string path){
+        Application.DoEvents();
+        foreach(Control item in view.Controls){
+            if(item is Button || item is Label){
+                var size=TextRenderer.MeasureText(item.Text,item.Font);
+                Require(size.Width<=item.Width&&size.Height<=item.Height,
+                    path+" overflow: "+item.Text+" "+size+" in "+item.Size);
             }
+            if(item is TextBox && ((TextBox)item).ReadOnly)
+                Require(((TextBox)item).ScrollBars==ScrollBars.None,path+" overflow: "+item.Text);
+        }
+        // Capture the client area only. Windows draws its own non-client frame.
+        using(var bmp=new Bitmap(view.Width,view.Height)){
+            view.DrawToBitmap(bmp,new Rectangle(Point.Empty,view.Size));
+            var bounds=new Rectangle(view.PointToScreen(Point.Empty)-new Size(view.Location),view.ClientSize);
+            using(var inner=bmp.Clone(bounds,bmp.PixelFormat))inner.Save(path,System.Drawing.Imaging.ImageFormat.Png);
+        }
+    }
+    internal static void CheckLanguages(string area,string game){
+        Console.WriteLine("Windows UI: "+System.Globalization.CultureInfo.CurrentUICulture.Name+" -> "+Languages.Code);
+        foreach(string code in Languages.Codes)Require(Languages.Resolve(code)==code,"locale "+code);
+        Require(Languages.Resolve("es-DO")=="es" && Languages.Resolve("fr-CA")=="fr" &&
+            Languages.Resolve("pt-PT")=="pt-BR" && Languages.Resolve("zh-Hant-TW")=="zh-CN" &&
+            Languages.Resolve("ja-JP")=="ja" && Languages.Resolve("ar-EG")=="en" &&
+            Languages.Resolve(null)=="en","regional and fallback");
+        var path=Path.Combine(area,"screens");Directory.CreateDirectory(path);
+        using(var view=new Ventana()){
+            view.Opacity=0;view.ShowInTaskbar=false;view.Show();Application.DoEvents();
+            for(int i=0;i<1000&&view.busy;i++){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+            Require(!view.busy&&view.choice.Items.Contains(game),"detection");
+            if(view.choice.SelectedItem as string!=game)view.choice.SelectedItem=game;
+            for(int i=0;i<1000&&view.busy;i++){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+            Require(!view.busy&&view.target.Exe==game,"preflight");
+            var initial=view.language.SelectedIndex;
+            Require(Languages.Codes[initial]==Languages.WindowsLanguage(),"startup");
+            bool canInstall=view.install.Enabled;
+            var failure=Msg.Reason(Msg.IO("Rollback",Msg.Reason(Msg.Invalid("Corrupt","{test}")),@"C:\Test",new Msg("Space")));
+            for(int i=0;i<Languages.Codes.Length;i++){
+                string code=Languages.Codes[i];
+                view.language.SelectedIndex=i;
+                Require(Languages.Code==code&&view.Text==Languages.T("Title")&&view.install.Enabled==canInstall&&
+                    view.choice.SelectedItem.ToString()==game,"switch "+code);
+                SaveFrame(view,Path.Combine(path,code+".png"));
+                using(var confirm=new Confirmation(game,false,true){Opacity=0}){
+                    confirm.Show();SaveFrame(confirm,Path.Combine(path,code+"-install.png"));
+                    Require(confirm.ActiveControl==confirm.CancelButton,"safe default");
+                }
+                using(var confirm=new Confirmation(game,true,false){Opacity=0}){
+                    confirm.Show();SaveFrame(confirm,Path.Combine(path,code+"-restore.png"));
+                }
+                using(var choose=new GamePicker(null){Opacity=0}){
+                    choose.Show();SaveFrame(choose,Path.Combine(path,code+"-picker.png"));
+                    choose.Visit(Path.GetDirectoryName(game));
+                    choose.Visit("localization.txt");
+                    Require(choose.FileName==null,"reject non-executable");
+                    choose.Visit(Path.GetFileName(game));
+                    Require(choose.FileName==game,"manual selection");
+                }
+                foreach(var key in new[]{"Stop","Repair","Install","Verified","Restore","Close","Scan","Browse"}){
+                    Button button=(key=="Browse"||key=="Scan"||key=="Stop")?view.find:view.install;
+                    Require(TextRenderer.MeasureText(T(key),button.Font).Width<button.Width-8,code+" "+key);
+                }
+                var saved=view.current;
+                view.searching=true;view.Lock(true);view.current=failure;
+                view.language.SelectedIndex=(i+1)%Languages.Codes.Length;
+                Require(view.status.Text==failure.ToString()&&view.status.Text.Contains("{test}")&&
+                    view.status.Text.Contains(Languages.T("Space"))&&view.find.Text==Languages.T("Stop")&&
+                    !view.install.Enabled,"progress and errors");
+                view.searching=false;view.Lock(false);view.install.Enabled=canInstall;
+                view.current=saved;view.language.SelectedIndex=i;view.Render();
+                Console.WriteLine("OK "+code+" controls, confirmations, picker and live switch");
+            }
+            view.language.SelectedIndex=initial;
         }
     }
 }
