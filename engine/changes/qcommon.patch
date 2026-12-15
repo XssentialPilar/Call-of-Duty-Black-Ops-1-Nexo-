@@ -51,16 +51,73 @@ index 69875ec..c5beba9 100644
              // rawfile lookup of a name no zone has waits for every queued zone:
              // the MP main menu sat behind ui_viewer_mp for them. Disk only. MP
 diff --git a/src/qcommon/common.cpp b/src/qcommon/common.cpp
-index 264dd9d..8eadcff 100644
+index 264dd9d..243feab 100644
 --- a/src/qcommon/common.cpp
 +++ b/src/qcommon/common.cpp
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,62 @@
  #include <openblops_directory/directory_engine.h>
 +#include <win32/bo1_local.h>
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_save_schedule.h"
++#include "bo1_frame_clock.h"
++#include <gfx_d3d/bo1_flow.h>
++#include <stdio.h>
++// Main-thread only. No per-frame allocations or file I/O. Save work is a
++// subset of a frame and does not prove causality for every long interval.
++struct BO1FrameSummary {
++    unsigned last=0,start=0,count=0,longFrames=0,worst=0;
++    unsigned pref=0,stats=0,slowSaves=0,worstSave=0;
++    unsigned paceMs=0,renderMs=0,worstPace=0,worstRender=0,peakAt=0;
++    bool tracking=false,sampling=false;
++    void finish() {
++        if(count) {
++            char line[192];
++            snprintf(line,sizeof line,"play intervals=%u over50=%u maxMs=%u autoConfig=%u statsChecks=%u savesOver16=%u maxSaveMs=%u",
++                count,longFrames,worst,pref,stats,slowSaves,worstSave);
++            BO1_Trace(line);
++            snprintf(line,sizeof line,"peak startMs=%u durationMs=%u rendererWaitMs=%u limiterMs=%u",
++                peakAt,worst,worstRender,worstPace);
++            BO1_Trace(line);
++            extern void BO1_QuerySummary(char*,size_t);
++            BO1_QuerySummary(line,sizeof line);
++            BO1_Trace(line);
++            extern void BO1_BufferReport(char*,size_t);
++            BO1_BufferReport(line,sizeof line);
++            BO1_Trace(line);
++        }
++        *this={};
++    }
++    void frame(unsigned now,bool playing,bool stopped) {
++        bo1flow::active.store(playing && !stopped,std::memory_order_relaxed);
++        if(!playing){if(tracking)finish();return;}
++        if(!tracking){tracking=true;start=now;}
++        if(!stopped && sampling){
++            const unsigned delta=now-last;
++            ++count;
++            if(delta>50)++longFrames;
++            if(delta>worst){
++                worst=delta; worstPace=paceMs; worstRender=renderMs; peakAt=last-start;
++            }
++        }
++        paceMs=renderMs=0;
++        sampling=!stopped && now-start>=1500u;
++        last=now;
++    }
++    void work(BO1SaveSchedule::Work op,unsigned elapsed) {
++        if(!sampling)return;
++        if(op==BO1SaveSchedule::Preferences)++pref;
++        else ++stats;
++        if(elapsed>16)++slowSaves;
++        if(elapsed>worstSave)worstSave=elapsed;
++    }
++};
++static BO1FrameSummary bo1Frames;
++void BO1_RenderWait(unsigned ms){ bo1Frames.renderMs+=ms; }
++#endif
  #include "common.h"
  #ifdef KISAK_NX
  #include <switch.h>
-@@ -654,16 +655,26 @@ void Com_PrintWarning(int channel, const char *fmt, ...)
+@@ -654,16 +712,26 @@ void Com_PrintWarning(int channel, const char *fmt, ...)
      Com_PrintMessage(channel, dest, 2);
  }
  
@@ -87,7 +144,7 @@ index 264dd9d..8eadcff 100644
          Com_AssetLoadUI();
      }
  }
-@@ -680,8 +691,10 @@ void __cdecl Com_ShutdownInternal(const char *finalmsg)
+@@ -680,8 +748,10 @@ void __cdecl Com_ShutdownInternal(const char *finalmsg)
          CL_Disconnect(localClientNum, 0);
      SV_AllowPackets(0);
      CL_ShutdownAll();
@@ -98,7 +155,7 @@ index 264dd9d..8eadcff 100644
  #ifdef KISAK_SP
      if (!fs_gameDirVar || !fs_gameDirVar->current.string[0])
      {
-@@ -692,6 +705,7 @@ void __cdecl Com_ShutdownInternal(const char *finalmsg)
+@@ -692,6 +762,7 @@ void __cdecl Com_ShutdownInternal(const char *finalmsg)
      }
  #endif
      Com_Restart();
@@ -106,18 +163,21 @@ index 264dd9d..8eadcff 100644
      Com_UnloadFrontEnd();
      CL_FreePerLocalClientMemory();
  }
-@@ -955,6 +969,10 @@ void __cdecl    Com_Quit_f()
+@@ -955,6 +1026,13 @@ void __cdecl    Com_Quit_f()
      Com_Printf(0, "quitting...\n");
      R_PopRemoteScreenUpdate();
      Com_SyncThreads();
 +#ifdef BO1_LOCAL_MODULES
-+    if (!com_errorEntered && com_fullyInitialized && BO1_Local()) BO1_SaveExit();
++    if (!com_errorEntered && com_fullyInitialized && BO1_Local()) {
++        if(Sys_IsMainThread())bo1Frames.finish();
++        BO1_SaveExit();
++    }
 +    else
 +#endif
      if (!com_errorEntered)
          LiveStorage_SaveOfflineStats(0);
      Sys_EnterCriticalSection(CRITSECT_COM_ERROR);
-@@ -1862,6 +1880,11 @@ void __cdecl Com_InitUIAndCommonXAssets()
+@@ -1862,6 +1940,11 @@ void __cdecl Com_InitUIAndCommonXAssets()
  
  unsigned int __cdecl Com_CalculateStreamBuffer()
  {
@@ -129,7 +189,7 @@ index 264dd9d..8eadcff 100644
      return 402653184;
  }
  
-@@ -1994,7 +2017,11 @@ void __cdecl Com_Init(char *commandLine)
+@@ -1994,7 +2077,11 @@ void __cdecl Com_Init(char *commandLine)
              UI_SetActiveMenuSp(0, UISP_FULLSCREEN_ERROR);
              return;
          }
@@ -142,7 +202,7 @@ index 264dd9d..8eadcff 100644
          {
              R_Cinematic_SetNextPlayback("number_lady_intro", 0);
              Dvar_SetBool((dvar_s *)com_startupIntroPlayed, true);
-@@ -2304,6 +2331,9 @@ void __cdecl Com_Init_Try_Block_Function(char *commandLine)
+@@ -2304,6 +2391,9 @@ void __cdecl Com_Init_Try_Block_Function(char *commandLine)
      R_StreamSetInitData(Com_CalculateStreamBuffer());
      com_recommendedSet = _Dvar_RegisterBool("com_recommendedSet", 0, 1u, "Use recommended settings");
      Com_CheckSetRecommended(0);
@@ -152,7 +212,7 @@ index 264dd9d..8eadcff 100644
      SEH_ApplyInstalledLanguage();
  #ifdef KISAK_NX
      Com_NX_ApplySettingsRevisions();
-@@ -2808,7 +2838,7 @@ void Com_InitDvars()
+@@ -2808,7 +2898,7 @@ void Com_InitDvars()
                                              0x7FFFFFFF,
                                              0,
                                              "Target menu to navigate to when possible");
@@ -161,7 +221,7 @@ index 264dd9d..8eadcff 100644
      com_animCheck = _Dvar_RegisterBool("com_animCheck", 0, 0, "Check anim tree");
      com_hiDef = _Dvar_RegisterBool("hiDef", 1, 0x40u, "True if the game video is running in high-def.");
      com_wideScreen = _Dvar_RegisterBool(
-@@ -2871,6 +2901,9 @@ void __cdecl Com_StartupConfigs(int localClientNum)
+@@ -2871,6 +2961,9 @@ void __cdecl Com_StartupConfigs(int localClientNum)
      // array. The note above is exactly right. Con_Restricted_
      // ValidateConfig/"config_mp.cfg" has no retail counterpart on the SP boot path.
      Com_ExecStartupConfigs(localClientNum, "config.cfg");
@@ -171,7 +231,7 @@ index 264dd9d..8eadcff 100644
  #else
      if ( Con_Restricted_ValidateConfig("config_mp.cfg") )
          Com_ExecStartupConfigs(localClientNum, "config_mp.cfg");
-@@ -2948,6 +2981,18 @@ void __cdecl Com_WriteConfigToFile(int localClientNum, char *filename)
+@@ -2948,6 +3041,18 @@ void __cdecl Com_WriteConfigToFile(int localClientNum, char *filename)
  {
      int f; // [esp+4h] [ebp-4h]
  
@@ -190,7 +250,7 @@ index 264dd9d..8eadcff 100644
      f = FS_FOpenFileWriteToDir(filename, (char*)"players", fs_homepath->current.string);
      if ( f )
      {
-@@ -2965,7 +3010,16 @@ void __cdecl Com_WriteConfigToFile(int localClientNum, char *filename)
+@@ -2965,10 +3070,23 @@ void __cdecl Com_WriteConfigToFile(int localClientNum, char *filename)
          Directory_BeforeConfigWrite();
          Dvar_WriteVariables(f);
          Con_WriteFilterConfigString(f);
@@ -200,6 +260,7 @@ index 264dd9d..8eadcff 100644
          FS_FCloseFile(f);
 +#ifdef BO1_LOCAL_MODULES
 +        if (profile && !BO1_CommitConfig()) {
++            dvar_modifiedFlags|=1u;
 +            BO1_Trace("config commit failed");
 +            Com_PrintError(16,"Failed to save local config. Previous version preserved.\n");
 +        }
@@ -207,7 +268,13 @@ index 264dd9d..8eadcff 100644
      }
      else
      {
-@@ -3100,6 +3154,14 @@ void Com_LoadUiFastFile()
++#ifdef BO1_LOCAL_MODULES
++        if(profile)dvar_modifiedFlags|=1u;
++#endif
+         Com_Printf(16, "Couldn't write %s.\n", filename);
+     }
+ }
+@@ -3100,6 +3218,14 @@ void Com_LoadUiFastFile()
          ScreenPlacement *scrPlace = R_UI3D_ScrPlaceFromTextureWindow(0);
          ScrPlace_SetupUI3DForFullscreen(scrPlace, &scrPlaceFull);
  
@@ -222,7 +289,7 @@ index 264dd9d..8eadcff 100644
          zone = 0;
  #ifdef KISAK_DEDICATED
          zoneInfo[zone].name = "ui_mp";
-@@ -3512,7 +3574,9 @@ void __cdecl Com_AssetLoadUI()
+@@ -3512,7 +3638,9 @@ void __cdecl Com_AssetLoadUI()
  #endif
      if ( useFastFile->current.enabled )
      {
@@ -232,58 +299,71 @@ index 264dd9d..8eadcff 100644
          Com_LoadUiFastFile();
      }
      UI_SetMap((char *)"", "");
-@@ -3522,12 +3586,67 @@ void __cdecl Com_AssetLoadUI()
+@@ -3522,12 +3650,80 @@ void __cdecl Com_AssetLoadUI()
      Com_LoadFrontEnd();
  }
  
 +#ifdef BO1_LOCAL_MODULES
-+static LONGLONG localFrameTick;
++static BO1Cadence localCadence;
 +struct LocalFrameTimer {
-+    HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* high resolution */, TIMER_MODIFY_STATE | SYNCHRONIZE);
-+    ~LocalFrameTimer() { if (handle) CloseHandle(handle); }
-+    void wait(LONGLONG microseconds) const {
-+        if (microseconds <= 150) { SwitchToThread(); return; }
-+        LARGE_INTEGER due;
-+        due.QuadPart = -10 * (microseconds - 100);
-+        if (handle && SetWaitableTimer(handle,&due,0,nullptr,nullptr,FALSE) &&
-+            WaitForSingleObject(handle,10)==WAIT_OBJECT_0) return;
-+        if (microseconds >= 2000) Sleep(1);
++    HANDLE handle=nullptr;
++    long long guard=80;
++    long long deviation=0;
++    LocalFrameTimer() {
++        using CreateTimer=HANDLE (WINAPI *)(LPSECURITY_ATTRIBUTES,LPCWSTR,DWORD,DWORD);
++        auto fn=reinterpret_cast<CreateTimer>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"CreateWaitableTimerExW"));
++        if(fn)handle=fn(nullptr,nullptr,2u,TIMER_MODIFY_STATE|SYNCHRONIZE);
++    }
++    ~LocalFrameTimer(){ if(handle)CloseHandle(handle); }
++    void wait(long long us, long long start, long long hz) {
++        if(us<=45){ YieldProcessor(); return; }
++        if(handle && us>=guard+60){
++            const long long requested=us-guard;
++            LARGE_INTEGER due;
++            due.QuadPart=-10*requested;
++            if(SetWaitableTimer(handle,&due,0,nullptr,nullptr,FALSE) &&
++               WaitForSingleObject(handle,10)==WAIT_OBJECT_0) {
++                const long long error=(BO1Clock::read()-start)*1000000/hz-requested;
++                // Learn normal timer latency only, never a long interruption.
++                if(error>=0 && error<1000) {
++                    // Track oversleep jitter as well as its mean. Do not
++                    // extend the final spin window when the system is busy.
++                    const long long late=(std::max)(0LL,error-guard);
++                    deviation=(7*deviation+late)/8;
++                    guard=(std::min)(220LL,(7*guard+error+40+deviation)/8);
++                }
++                return;
++            }
++        }
++        if(us>=1600) Sleep(1);
 +        else SwitchToThread();
 +    }
 +};
-+// The clock advances only by elapsed wall time. Never borrow a future
-+// millisecond from the next frame, even when the requested rate changes.
-+static int Com_LocalFrameTime(int rate, int &previous, bool synchronized = false)
++static int Com_LocalFrameTime(int rate, int &previous, bool synchronized=false)
 +{
-+    static const LONGLONG frequency = [] {
-+        LARGE_INTEGER f;
-+        QueryPerformanceFrequency(&f);
-+        return f.QuadPart;
-+    }();
-+    static const LocalFrameTimer timer;
-+    const LONGLONG interval = rate > 0 ? (frequency+rate-1) / rate : 0;
-+    const LONGLONG deadline = localFrameTick ? localFrameTick + interval : 0;
++    static LocalFrameTimer timer;
++    bo1flow::frameUs.store(bo1flow::period(unsigned(rate)),std::memory_order_relaxed);
++    const auto &clock=BO1Clock::get();
 +    Com_EventLoop();
-+    for (;;) {
-+        LARGE_INTEGER now;
-+        QueryPerformanceCounter(&now);
-+        com_frameTime = Sys_Milliseconds();
-+        const int elapsed = int(unsigned(com_frameTime) - unsigned(previous));
-+        const LONGLONG remaining = deadline - now.QuadPart;
-+        if (elapsed < 0 || (elapsed > 0 && remaining <= 0)) {
-+            // Present already waited for a retrace. Allow the CPU to prepare
-+            // at most one frame ahead, without drifting past the monitor rate
-+            // when the driver ignores VSync. Never accumulate a catch-up queue.
-+            if (synchronized && interval && elapsed >= 0)
-+                localFrameTick = (std::max)(deadline,now.QuadPart-interval);
-+            else
-+                localFrameTick = remaining < -interval/8 ? now.QuadPart : deadline;
-+            previous = com_frameTime;
-+            return elapsed > 0 ? elapsed : 1;
++    const auto start=clock.read();
++    auto now=start;
++    for(;;) {
++        const auto remaining=localCadence.remaining(now,clock.hz,rate,synchronized);
++        const unsigned ms=clock.millis(now);
++        const int elapsed=int(ms-unsigned(previous));
++        if(!remaining && elapsed!=0) {
++            localCadence.advance(now,clock.hz,rate,synchronized);
++            previous=com_frameTime=ms;
++            bo1Frames.paceMs=unsigned((now-start)*1000/clock.hz);
++            return elapsed>0?elapsed:1;
 +        }
-+        const auto delay=(std::min)(remaining*1000000/frequency,4000LL);
-+        timer.wait(delay);
-+        if (delay>=1000) Com_EventLoop();
++        // The simulation needs a positive whole millisecond, even uncapped.
++        const auto untilMs=clock.hz-((now-clock.origin)*1000)%clock.hz;
++        const auto ticks=elapsed==0?(std::max)(remaining,(untilMs+999)/1000):remaining;
++        const auto delay=(std::min)(ticks*1000000/clock.hz,4000LL);
++        timer.wait(delay,now,clock.hz);
++        if(delay>=1000) Com_EventLoop();
++        now=clock.read();
 +    }
 +}
 +#endif
@@ -295,12 +375,12 @@ index 264dd9d..8eadcff 100644
  
      timeMsec = Sys_Milliseconds();
 +#ifdef BO1_LOCAL_MODULES
-+    localFrameTick = 0;
++    localCadence = {};
 +#endif
  #ifdef KISAK_NX
      com_lastClientFrameTick = armGetSystemTick();
  #endif
-@@ -3654,6 +3773,10 @@ unsigned int Com_Frame_Try_Block_Function()
+@@ -3654,7 +3850,32 @@ unsigned int Com_Frame_Try_Block_Function()
  #endif
      PROF_SCOPED("Com_Frame");
  
@@ -309,9 +389,31 @@ index 264dd9d..8eadcff 100644
 +    BO1_TextureRoom(false);
 +#endif
      Directory_Frame();
++#ifdef BO1_LOCAL_MODULES
++    if(com_fullyInitialized && BO1_Local()){
++        static BO1SaveSchedule schedule;
++        const bool active=com_sv_running && com_sv_running->current.enabled &&
++            sv_mapname && sv_mapname->current.string && !Com_IsMenuLevel(nullptr);
++        const bool stopped=sv_paused && sv_paused->current.integer && cl_paused && cl_paused->current.integer;
++#ifdef KISAK_MP
++        constexpr bool mp=true;
++#else
++        constexpr bool mp=false;
++#endif
++        const unsigned now=Sys_Milliseconds();
++        bo1Frames.frame(now,active && CL_GetLocalClientConnectionState(0)==CA_ACTIVE,stopped);
++        const auto work=schedule.frame(now,(dvar_modifiedFlags&1)!=0,active,stopped,mp);
++        if(work!=BO1SaveSchedule::Idle){
++            if(work==BO1SaveSchedule::Preferences)Com_WriteConfiguration(0);
++            else LiveStorage_OfflineStatsFrame();
++            bo1Frames.work(work,unsigned(Sys_Milliseconds())-now);
++        }
++    }else
++#endif
      Com_WriteConfiguration(0);
      Sys_UpdateHotkeyBlock();
-@@ -3662,6 +3785,14 @@ unsigned int Com_Frame_Try_Block_Function()
+     SetAnimCheck(com_animCheck->current.color[0], SCRIPTINSTANCE_SERVER);
+@@ -3662,6 +3883,14 @@ unsigned int Com_Frame_Try_Block_Function()
      minMsec = 1;
  #ifdef KISAK_NX
      maxFPS = Com_GetFrameRateLimit();
@@ -326,7 +428,7 @@ index 264dd9d..8eadcff 100644
  #else
      maxFPS = com_maxfps->current.integer;
  #endif
-@@ -3711,6 +3842,9 @@ unsigned int Com_Frame_Try_Block_Function()
+@@ -3711,6 +3940,9 @@ unsigned int Com_Frame_Try_Block_Function()
      {
  #ifdef KISAK_NX
          msec = Com_WaitForClientFrame(maxFPS, com_lastFrameTime[lastFrameIndex]);
@@ -336,6 +438,16 @@ index 264dd9d..8eadcff 100644
  #else
          // adapted from kcod4
          for (int i = 0; i < 50; ++i)
+@@ -3847,6 +4079,9 @@ void __cdecl Com_WriteConfiguration(int localClientNum)
+ 
+     if ( com_fullyInitialized )
+     {
++#ifdef BO1_LOCAL_MODULES
++        if(!BO1_Local())
++#endif
+         LiveStorage_OfflineStatsFrame();
+         if ( (dvar_modifiedFlags & 1) != 0 )
+         {
 diff --git a/src/qcommon/dvar_cmds.cpp b/src/qcommon/dvar_cmds.cpp
 index c66e2b4..114170f 100644
 --- a/src/qcommon/dvar_cmds.cpp
@@ -378,10 +490,102 @@ index c66e2b4..114170f 100644
          if ( clanName && *(_BYTE *)clanName->current.string )
          {
 diff --git a/src/qcommon/threads.cpp b/src/qcommon/threads.cpp
-index e88c70a..7693ce5 100644
+index e88c70a..7f2208a 100644
 --- a/src/qcommon/threads.cpp
 +++ b/src/qcommon/threads.cpp
-@@ -745,6 +745,16 @@ void __cdecl Sys_SetWorkerCmdEvent()
+@@ -107,6 +107,13 @@ unsigned int __cdecl Sys_GetCpuCount()
+     return s_cpuCount;
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_processors.h"
++// Main, renderer, both job queues, server, stream, database, occlusion.
++static void BO1_HintCore(HANDLE thread,unsigned role) {
++    BO1Processors::get().hint(thread,role);
++}
++#endif
+ void __cdecl Sys_InitMainThread()
+ {
+     HANDLE process; // [esp+8h] [ebp-Ch]
+@@ -117,7 +124,11 @@ void __cdecl Sys_InitMainThread()
+     pseudoHandle = GetCurrentThread();
+     DuplicateHandle(process, pseudoHandle, process, threadHandle, 0, 0, 2u);
+     Win_InitThreads();
++#ifdef BO1_LOCAL_MODULES
++    BO1_HintCore(threadHandle[0],0);
++#else
+     SetThreadIdealProcessor(threadHandle[0], 0);
++#endif
+     g_dwTlsIndex = g_threadValues[0];
+     Com_InitThreadData(0);
+ }
+@@ -143,9 +154,10 @@ unsigned int Win_InitThreads()
+ 
+     CurrentProcess = GetCurrentProcess();
+     result = GetProcessAffinityMask(CurrentProcess, &processAffinityMask, &systemAffinityMask);
++    if(!result || !processAffinityMask)processAffinityMask=1;
+     s_affinityMaskForProcess = processAffinityMask;
+     cpuCount = 0;
+-    for ( threadAffinityMask = 1; (processAffinityMask & -(int)threadAffinityMask) != 0; threadAffinityMask *= 2 )
++    for ( threadAffinityMask = 1; threadAffinityMask != 0; threadAffinityMask *= 2 )
+     {
+         if ( (processAffinityMask & threadAffinityMask) != 0 )
+         {
+@@ -226,10 +238,14 @@ char __cdecl Sys_SpawnRenderThread(void (__cdecl *function)(unsigned int))
+     if ( !threadHandle[1] )
+         return 0;
+     SetThreadPriority(threadHandle[1], 1);
++#ifdef BO1_LOCAL_MODULES
++    BO1_HintCore(threadHandle[1],1);
++#else
+     if ( s_cpuCount == 1 )
+         SetThreadIdealProcessor(threadHandle[1], 0);
+     else
+         SetThreadIdealProcessor(threadHandle[1], 1u);
++#endif
+     Sys_ResumeThread(THREAD_CONTEXT_BACKEND);
+     return 1;
+ }
+@@ -369,6 +385,9 @@ char __cdecl Sys_SpawnServerThread(void (__cdecl *function)(unsigned int))
+     Sys_CreateThread(function, THREAD_CONTEXT_SERVER);
+     if ( !threadHandle[10] )
+         return 0;
++#ifdef BO1_LOCAL_MODULES
++    BO1_HintCore(threadHandle[10],4);
++#endif
+     Sys_ResumeThread(THREAD_CONTEXT_SERVER);
+     return 1;
+ }
+@@ -382,6 +401,9 @@ char __cdecl Sys_SpawnDatabaseThread(void (__cdecl *function)(unsigned int))
+     Sys_CreateThread(function, THREAD_CONTEXT_DATABASE);
+     if ( !threadHandle[13] )
+         return 0;
++#ifdef BO1_LOCAL_MODULES
++    BO1_HintCore(threadHandle[13],6);
++#else
+     if ( s_cpuCount == 1 )
+     {
+         SetThreadIdealProcessor(threadHandle[13], 0);
+@@ -394,6 +416,7 @@ char __cdecl Sys_SpawnDatabaseThread(void (__cdecl *function)(unsigned int))
+     {
+         SetThreadIdealProcessor(threadHandle[13], 2u);
+     }
++#endif
+     Sys_ResumeThread(THREAD_CONTEXT_DATABASE);
+     return 1;
+ }
+@@ -455,6 +478,10 @@ void __cdecl Sys_InitWorkerThreadContext()
+ {
+     threadId[2] = jqWorkers[1].ThreadId;
+     threadId[3] = jqWorkers[2].ThreadId;
++#ifdef BO1_LOCAL_MODULES
++    BO1_HintCore(jqWorkers[1].Thread,2);
++    BO1_HintCore(jqWorkers[2].Thread,3);
++#endif
+ }
+ 
+ void __cdecl Sys_ResumeThread(unsigned int threadContext)
+@@ -745,6 +772,16 @@ void __cdecl Sys_SetWorkerCmdEvent()
      Sys_SetEvent(backendEvent);
  }
  
@@ -398,3 +602,33 @@ index e88c70a..7693ce5 100644
  bool __cdecl Sys_WaitBackendEvent(unsigned int msec)
  {
      return Sys_WaitForSingleObjectTimeout(&backendEvent[1], msec);
+@@ -908,10 +945,14 @@ char __cdecl Sys_SpawnStreamThread(void (__cdecl *function)(unsigned int))
+     Sys_CreateThread(function, THREAD_CONTEXT_STREAM);
+     if ( !threadHandle[14] )
+         return 0;
++#ifdef BO1_LOCAL_MODULES
++    BO1_HintCore(threadHandle[14],5);
++#else
+     if ( s_cpuCount && s_cpuCount <= 2 )
+         SetThreadIdealProcessor(threadHandle[14], 0);
+     else
+         SetThreadIdealProcessor(threadHandle[14], 2u);
++#endif
+     Sys_ResumeThread(THREAD_CONTEXT_STREAM);
+     return 1;
+ }
+@@ -951,10 +992,14 @@ void __cdecl Sys_SpawnOcclusion(void (__cdecl *function)(unsigned int))
+         Sys_CreateEvent(0, 0, &occlusionEvent);
+         Sys_CreateThread(function, THREAD_CONTEXT_OCCLUSION);
+         iassert(threadHandle[THREAD_CONTEXT_OCCLUSION]);
++#ifdef BO1_LOCAL_MODULES
++        BO1_HintCore(threadHandle[11],7);
++#else
+         if ( s_cpuCount && s_cpuCount <= 3 )
+             SetThreadIdealProcessor(threadHandle[11], 0);
+         else
+             SetThreadIdealProcessor(threadHandle[11], 3u);
++#endif
+         SetThreadPriority(threadHandle[11], -1);
+         Sys_ResumeThread(THREAD_CONTEXT_OCCLUSION);
+     }

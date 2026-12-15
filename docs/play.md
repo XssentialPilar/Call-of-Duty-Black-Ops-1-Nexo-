@@ -23,11 +23,36 @@ For solo play, use the regular menu. Split Screen needs at least two seats. Each
 
 Two players share the screen horizontally, with Player 1 on top. Three players get one wide view above two smaller views. Four players get a 2 × 2 grid. Each view has its own HUD and input prompts.
 
+### Guest controls
+
+Each guest can use their own four D-pad assignments. An action is available only when the mode and current game state allow it. With the default layout, hold the button below to see the scoreboard in your view. Release it to return to the HUD. Use D-pad up and down to scroll a long scoreboard.
+
+| Controller | Scoreboard |
+| --- | --- |
+| Xbox 360 | Back |
+| Xbox One or Series | View |
+| DualShock 3 | Select |
+| DualShock 4 | Share or click the touchpad |
+| DualSense or DualSense Edge | Create or click the touchpad |
+| Other mapped controller | The button mapped to Back |
+
+Touchpad clicks require a driver that exposes the click to SDL. Touching or swiping the surface does not open the scoreboard. A controller exposed as a virtual Xbox device follows its Xbox mapping.
+
+[Compare guest scoreboards in Multiplayer and Zombies](gallery-1.0.4.md#guest-scoreboards).
+
 ## Pause and return
 
-In a local split-screen match, press **Esc** on the host keyboard or **Start / Menu / Options** on the assigned controller. In 1.0.3 each input opens a menu in that player’s view. The host has the native menu. Guests can resume or review the controls. The local simulation stops when all menus are open and resumes as soon as any player returns. Opening a menu alone leaves the other players in control.
+In local split screen, press **Esc** on the host keyboard or **Start / Menu / Options** on an assigned controller. Each player opens the game's pause menu in their own view. Other players can keep playing.
 
-Player 1 can choose **Leave Game** to finish a session. [See each pause menu](gallery-1.0.3.md#local-pause). **Alt+F4** requests a coordinated shutdown, including the other mode when present. Let the game finish saving. Progress after the latest campaign checkpoint may be lost.
+When all players have opened their menus, wait for the **GAME PAUSED** badge. It appears once the local server and client have both stopped. Returning to play from any seat resumes the match. Only Player 1 can restart a level or leave the match.
+
+**Alt+F4** requests a coordinated shutdown, including the other mode when present. Let the game finish saving. Progress after the latest campaign checkpoint may be lost.
+
+[See individual pause menus and a confirmed shared pause](gallery-1.0.4.md#pause-and-resume).
+
+### Zombies results
+
+A down affects the individual player. When the final survivor falls, the world turns monochrome for everyone and revive markers clear. HUD colors remain visible. The [results screen](gallery-1.0.4.md#zombies-matches-and-results) brings everyone together. Restarting restores the map colors.
 
 ## Controllers
 

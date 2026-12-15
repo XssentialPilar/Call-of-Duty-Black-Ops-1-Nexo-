@@ -152,18 +152,20 @@ index d6f3bda..b8ba12e 100644
                          x = v10;
                          v9 = floor((float)(y + 0.5));
 diff --git a/src/cgame/cg_splitscreen_hud.cpp b/src/cgame/cg_splitscreen_hud.cpp
-index bbfd81f..3e49149 100644
+index bbfd81f..b003eae 100644
 --- a/src/cgame/cg_splitscreen_hud.cpp
 +++ b/src/cgame/cg_splitscreen_hud.cpp
-@@ -1,3 +1,7 @@
+@@ -1,3 +1,9 @@
 +#ifdef BO1_LOCAL_MODULES
 +#include <ui/bo1_buttons.h>
++#include <cgame_mp/cg_scoreboard_mp.h>
++#include <ui/ui_atoms.h>
 +#include <gfx_d3d/r_material.h>
 +#endif
  #include <client/splitscreen.h>
  #include <client/client.h>
  #include <client/screen_placement.h>
-@@ -25,17 +29,18 @@ struct SplitGuestHudState
+@@ -25,17 +31,18 @@ struct SplitGuestHudState
      int weapon = 0, clip = -1, reserve = -1, flags = 0;
      float ads = 0.0f;
  };
@@ -188,7 +190,7 @@ index bbfd81f..3e49149 100644
      return status;
  }
  
-@@ -53,26 +58,32 @@ struct SplitGuestHudWidget
+@@ -53,26 +60,32 @@ struct SplitGuestHudWidget
  };
  static SplitGuestHudWidget s_guestWidgets[96];
  static int s_guestWidgetCount = 0;
@@ -226,7 +228,7 @@ index bbfd81f..3e49149 100644
  #endif
      if (!include)
          return;
-@@ -85,6 +96,12 @@ void CG_SplitGuestCaptureHudWidget(int localClientNum, bool text, int ownerDraw,
+@@ -85,6 +98,12 @@ void CG_SplitGuestCaptureHudWidget(int localClientNum, bool text, int ownerDraw,
          if (s_guestWidgetCount == 96)
              return;
          ++s_guestWidgetCount;
@@ -239,7 +241,7 @@ index bbfd81f..3e49149 100644
      }
      SplitGuestHudWidget &item = s_guestWidgets[index];
      item.text = text; item.ownerDraw = ownerDraw; item.flags = flags;
-@@ -107,14 +124,29 @@ static void CG_SplitGuestNativeWidgets()
+@@ -107,14 +126,29 @@ static void CG_SplitGuestNativeWidgets()
          const rectDef_s &r = item.rect;
          float color[4]; std::memcpy(color, item.color, sizeof(color));
          if (item.text)
@@ -271,7 +273,7 @@ index bbfd81f..3e49149 100644
      Dvar_SetIntIfChanged((dvar_s *)ui_right_ammo_width, hostClipWidth);
      Dvar_SetIntIfChanged((dvar_s *)ui_ammo_stock_width, hostStockWidth);
  }
-@@ -122,14 +154,18 @@ static void CG_SplitGuestNativeWidgets()
+@@ -122,14 +156,18 @@ static void CG_SplitGuestNativeWidgets()
  void CG_SplitGuestResetHud()
  {
      s_guestHud = SplitGuestHudState{};
@@ -293,7 +295,7 @@ index bbfd81f..3e49149 100644
      if (game)
      {
          game->v_dmg_time = 0;
-@@ -150,7 +186,7 @@ static void CG_SplitGuestUpdateDamage(cg_s *game, const playerState_s *ps)
+@@ -150,24 +188,64 @@ static void CG_SplitGuestUpdateDamage(cg_s *game, const playerState_s *ps)
          std::memset(game->viewDamage, 0, sizeof(game->viewDamage));
      }
      else if (ps->damageEvent != s_guestHud.damageEvent && ps->damageCount > 0)
@@ -302,8 +304,48 @@ index bbfd81f..3e49149 100644
      s_guestHud.valid = true;
      s_guestHud.damageEvent = ps->damageEvent;
      s_guestHud.mode = ps->pm_type;
-@@ -159,15 +195,16 @@ static void CG_SplitGuestUpdateDamage(cg_s *game, const playerState_s *ps)
+     s_guestHud.teleport = ps->eFlags & 2;
+ }
  
++#ifdef BO1_LOCAL_MODULES
++static void SplitGuestScoreboard(cg_s *game)
++{
++    if(!game->showScores || unsigned(game->clientNum)>=32)return;
++    const int k=N4_Slot();
++    const cg_s *world=CG_GetLocalClientGlobals(0);
++    if(!world->nextSnap || world->numScores<0 || world->numScores>32)return;
++#ifdef KISAK_SP
++    game->numScores=world->numScores;
++    std::memcpy(game->teamPlayers,world->teamPlayers,sizeof(game->teamPlayers));
++    std::memcpy(game->teamScores,world->teamScores,sizeof(game->teamScores));
++    std::memcpy(game->scoreOrder,world->scoreOrder,sizeof(game->scoreOrder));
++#endif
++    // Copy only public row data while a board is open. Keep local selection,
++    // highlight, scroll, snapshot pointers and animation state private.
++    for(int i=0;i<32;++i) {
++        auto &to=game->bgs.clientinfo[i];
++        const auto &from=world->bgs.clientinfo[i];
++#ifdef KISAK_SP
++        to.infoValid=from.infoValid;
++        to.team=from.team;
++        to.score=from.score;
++#endif
++        if(!from.infoValid)continue;
++        std::memcpy(to.name,from.name,sizeof(to.name));
++        std::memcpy(to.clanAbbrev,from.clanAbbrev,sizeof(to.clanAbbrev));
++        to.rank=from.rank;
++        to.hRankIcon=from.hRankIcon;
++        to.hStatusIcon=from.hStatusIcon;
++    }
++    auto *statics=CG_GetLocalClientStaticGlobals(k);
++    std::memcpy(statics->szHostName,CG_GetLocalClientStaticGlobals(0)->szHostName,sizeof(statics->szHostName));
++    if(game->scoresTop>CG_ScoreboardTotalLines(k))game->scoresTop=0;
++    float shade[4]={0,0,0,.35f};
++    UI_FillRect(&scrPlaceView[k],0,0,640,480,4,4,shade);
++    CG_DrawScoreboard(k);
++}
++#endif
++
  bool CG_SplitGuestDrawHud(const refdef_s *view)
  {
 -    ++s_guestHudFrames;
@@ -325,7 +367,7 @@ index bbfd81f..3e49149 100644
      game->clientNum = snapshot.ps.clientNum;
      game->predictedPlayerState = snapshot.ps;
      CL_SplitGuestGetViewAngles(game->predictedPlayerState.viewangles);
-@@ -177,8 +214,8 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
+@@ -177,8 +255,8 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
  #endif
      game->drawHud = true;
      game->refdef = *view;
@@ -335,7 +377,7 @@ index bbfd81f..3e49149 100644
      game->gunPitch = game->refdefViewAngles[0];
      game->gunYaw = game->refdefViewAngles[1];
      game->playerEntity.bPositionToADS = snapshot.ps.fWeaponPosFrac >= s_guestHud.ads;
-@@ -198,9 +235,9 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
+@@ -198,9 +276,9 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
          game->stanceFadeTime = game->time;
      s_guestHud.flags = snapshot.ps.eFlags;
      CG_SplitGuestUpdateDamage(game, &snapshot.ps);
@@ -348,11 +390,17 @@ index bbfd81f..3e49149 100644
      bool drawHud = Dvar_GetBool("cg_draw2D");
  #ifdef KISAK_SP
      drawHud = drawHud && Dvar_GetBool("cg_drawHUD");
-@@ -209,7 +246,11 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
+@@ -209,31 +287,57 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
      // native HUD functions use hud_enable (CG_AntiBurnInHUD_RegisterDvars).
      drawHud = drawHud && Dvar_GetBool("hud_enable");
  #endif
 -    if (!drawHud && !CL_SplitGuestOwnsMenu())
++#ifdef BO1_LOCAL_MODULES
++    // This seat's UI is not registered in P1's key catcher. Apply the native
++    // HUD gate explicitly, without hiding another seat's independent HUD.
++    if(bo1pad::paused(N4_Slot()) || CL_SplitGuestMenuBlocksInput())drawHud=false;
++    game->drawHud=drawHud;
++#endif
 +    if (!drawHud && !CL_SplitGuestOwnsMenu()
 +#ifdef BO1_LOCAL_MODULES
 +        && !bo1pad::paused(N4_Slot())
@@ -361,8 +409,16 @@ index bbfd81f..3e49149 100644
          return false;
      R_BeginClientCmdList2D();
      R_AddCmdProjectionSet2D();
-@@ -218,22 +259,31 @@ bool CG_SplitGuestDrawHud(const refdef_s *view)
+     R_AddCmdSetScissorValues(true, view->x, view->y, view->width, view->height);
+     // Both script HUD layers come from this connection's replicated ps.hud.
      // Do not run a second Menu_PaintAll/CG_Draw2DInternal/clientscript lifecycle.
++#ifdef BO1_LOCAL_MODULES
++    // Avoid floating round text or interaction prompts crossing the native
++    // score columns. Scissor and placement still belong to this viewport.
++    if(drawHud && game->showScores)
++        SplitGuestScoreboard(game);
++    else
++#endif
      if (drawHud)
      {
 -        ++s_guestHudPaints;
@@ -401,10 +457,19 @@ index bbfd81f..3e49149 100644
      R_AddCmdEndOfList();
      return true;
 diff --git a/src/cgame/cg_splitscreen_hud_mp.cpp b/src/cgame/cg_splitscreen_hud_mp.cpp
-index 778471d..cf2bc75 100644
+index 778471d..36831f8 100644
 --- a/src/cgame/cg_splitscreen_hud_mp.cpp
 +++ b/src/cgame/cg_splitscreen_hud_mp.cpp
-@@ -18,7 +18,7 @@ static int s_guestTextCount;
+@@ -15,10 +15,16 @@
+ // event script, UI initialization or clientscript lifecycle.
+ static itemDef_s *s_guestText[128];
+ static int s_guestTextCount;
++// Only replay text selected by this frame's native visibility expressions.
++// In particular the transient mode name and the winning/tied label occupy
++// the same rectangle. Preserve the last complete pass while P1 is paused.
++void CG_SplitGuestBeginText() { s_guestTextCount=0; }
++struct GuestHudSnapshot { const snapshot_s *snapshot; int time,base,count,server; };
++static GuestHudSnapshot hudSnapshots[MAX_LOCAL_CLIENTS]{};
  extern UiContext cgDC[];
  void CG_SplitGuestCaptureHudText(int localClientNum, UiContext *dc, itemDef_s *item)
  {
@@ -413,11 +478,12 @@ index 778471d..cf2bc75 100644
          return;
      const textDef_s *text = Item_GetTextDef(item);
      if (!text || (text->itemFlags & 2)) return;
-@@ -30,12 +30,12 @@ void CG_SplitGuestCaptureHudText(int localClientNum, UiContext *dc, itemDef_s *i
+@@ -30,12 +36,13 @@ void CG_SplitGuestCaptureHudText(int localClientNum, UiContext *dc, itemDef_s *i
  void CG_SplitGuestResetMpHud()
  {
      s_guestTextCount = 0;
 -    CG_ResetCompassData(1, 0);
++    hudSnapshots[N4_Slot()]={};
 +    CG_ResetCompassData(N4_Slot(), 0);
  }
  
@@ -428,7 +494,7 @@ index 778471d..cf2bc75 100644
      const cg_s *world = CG_GetLocalClientGlobals(0);
      // Map calibration and score/team metadata belong to the shared loaded map.
      // Keep private animation/DObj and camera state out of these copies.
-@@ -65,34 +65,34 @@ void CG_SplitGuestUpdateMpHud(snapshot_s *snapshot)
+@@ -65,34 +72,41 @@ void CG_SplitGuestUpdateMpHud(snapshot_s *snapshot)
          to.needsRevive = from.needsRevive;
          std::memcpy(to.perks, from.perks, sizeof(to.perks));
      }
@@ -441,7 +507,14 @@ index 778471d..cf2bc75 100644
      // Feed the compass only entities actually in this connection's snapshot.
      // Its player state already contains P2's own radar/ping information.
 -    snapshot->numEntities = clients[1].snap.numEntities;
-+    snapshot->numEntities = clients[N4_Slot()].snap.numEntities;
++    const auto &cl=clients[N4_Slot()];
++    auto &last=hudSnapshots[N4_Slot()];
++    if(last.snapshot==snapshot && last.time==cl.snap.serverTime &&
++        last.base==cl.snap.parseEntitiesNum && last.count==cl.snap.numEntities &&
++        last.server==cl.serverId)return;
++    last={snapshot,cl.snap.serverTime,cl.snap.parseEntitiesNum,cl.snap.numEntities,cl.serverId};
++    snapshot->numEntities = cl.snap.numEntities;
++    if(snapshot->numEntities<0)snapshot->numEntities=0;
      if (snapshot->numEntities > static_cast<int>(sizeof(snapshot->entities) / sizeof(snapshot->entities[0])))
          snapshot->numEntities = sizeof(snapshot->entities) / sizeof(snapshot->entities[0]);
      for (int i = 0; i < snapshot->numEntities; ++i)
@@ -471,7 +544,7 @@ index 778471d..cf2bc75 100644
      scrPlaceView[0] = saved;
  }
 diff --git a/src/cgame/cg_weapons.cpp b/src/cgame/cg_weapons.cpp
-index 48002f8..a5da4dc 100644
+index 48002f8..7d5eb12 100644
 --- a/src/cgame/cg_weapons.cpp
 +++ b/src/cgame/cg_weapons.cpp
 @@ -3828,7 +3828,7 @@ void __cdecl CG_AddViewWeapon(int localClientNum)
@@ -511,3 +584,148 @@ index 48002f8..a5da4dc 100644
      game->snap = game->nextSnap = nullptr;
      memset(&game->viewModelPose, 0, sizeof(game->viewModelPose));
  }
+@@ -4616,24 +4617,23 @@ unsigned int __cdecl NextWeapInCycle(
+     return 0;
+ }
+ 
+-void __cdecl CG_ActionSlotDown_f()
++// One dispatcher for console bindings and split-screen gamepads. Guests
++// supply their own slot directly and never tokenize commands in P1's buffer.
++void CG_ApplyActionSlot(int localClientNum, int slot)
+ {
+     bool v0; // [esp+0h] [ebp-50h]
+     ActionSlotType v1; // [esp+4h] [ebp-4Ch]
+     cg_s *cgameGlob; // [esp+30h] [ebp-20h]
+-    int slot; // [esp+34h] [ebp-1Ch] BYREF
+     int weapon; // [esp+38h] [ebp-18h]
+-    int localClientNum; // [esp+3Ch] [ebp-14h]
+     bool didSomething; // [esp+43h] [ebp-Dh]
+     playerState_s *ps; // [esp+44h] [ebp-Ch]
+     const WeaponDef *weapDef; // [esp+48h] [ebp-8h]
+     bool new_weapon_has_no_ammo; // [esp+4Fh] [ebp-1h]
+ 
+-    slot = 0;
+-    localClientNum = 0;
+-    cgameGlob = CG_GetLocalClientGlobals(0);
++    if (unsigned(slot) >= 4) return;
++    cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+     ps = &cgameGlob->predictedPlayerState;
+-    if ( ActionSlotUsageAllowed(cgameGlob) && cgameGlob->time - cgameGlob->lastActionSlotTime >= 250 && ActionParms(&slot) )
++    if ( ActionSlotUsageAllowed(cgameGlob) && cgameGlob->time - cgameGlob->lastActionSlotTime >= 250 )
+     {
+         switch ( slot )
+         {
+@@ -4743,6 +4743,12 @@ void __cdecl CG_ActionSlotDown_f()
+     }
+ }
+ 
++void __cdecl CG_ActionSlotDown_f()
++{
++    int slot = 0;
++    if (ActionParms(&slot)) CG_ApplyActionSlot(0, slot);
++}
++
+ char __cdecl ToggleWeaponAltMode(int localClientNum)
+ {
+     bool v2; // [esp+3h] [ebp-25h]
+@@ -7631,7 +7637,12 @@ void __cdecl CG_SelectWeaponIndex(int localClientNum, const playerState_s *ps, u
+                 cgameGlob->weaponLatestPrimaryIdx = ps->weapon;
+             }
+             cgameGlob->weaponSelect = weaponIndex;
+-            CG_MenuShowNotify(localClientNum, 1);
++#ifdef BO1_LOCAL_MODULES
++            if (CL_IsSplitGuest(localClientNum))
++                cgameGlob->ammoFadeTime = cgameGlob->offhandFadeTime = cgameGlob->time;
++            else
++#endif
++                CG_MenuShowNotify(localClientNum, 1);
+             if ( !altSwitch )
+                 CL_SetADS(localClientNum, 0);
+         }
+diff --git a/src/cgame/cg_splitscreen_hud.h b/src/cgame/cg_splitscreen_hud.h
+index 46c0e95..0e84bcc 100644
+--- a/src/cgame/cg_splitscreen_hud.h
++++ b/src/cgame/cg_splitscreen_hud.h
+@@ -5,6 +5,9 @@
+ struct snapshot_s;
+ void CG_SplitGuestCaptureHudText(int localClientNum, UiContext *dc, itemDef_s *item);
+ void CG_SplitGuestResetMpHud();
++#ifndef KISAK_SP
++void CG_SplitGuestBeginText();
++#endif
+ void CG_SplitGuestUpdateMpHud(snapshot_s *snapshot);
+ void CG_SplitGuestDrawMpHudText();
+ 
+diff --git a/src/cgame/cg_weapons.h b/src/cgame/cg_weapons.h
+index 07f6bdb..cd3abdf 100644
+--- a/src/cgame/cg_weapons.h
++++ b/src/cgame/cg_weapons.h
+@@ -316,6 +316,7 @@ unsigned int __cdecl NextWeapInCycle(
+                 bool cycleForward,
+                 bool skipEmpties,
+                 bool skipHaveNoAlts);
++void CG_ApplyActionSlot(int localClientNum, int slot);
+ void __cdecl CG_ActionSlotDown_f();
+ char __cdecl ToggleWeaponAltMode(int localClientNum);
+ bool __cdecl ActionSlotUsageAllowed(cg_s *cgameGlob);
+diff --git a/src/cgame/cg_hudelem.cpp b/src/cgame/cg_hudelem.cpp
+index 324c572..812b804 100644
+--- a/src/cgame/cg_hudelem.cpp
++++ b/src/cgame/cg_hudelem.cpp
+@@ -1,3 +1,6 @@
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++#include <client/bo1_zm_end.h>
++#endif
+ #include "cg_hudelem.h"
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+ #include <client/splitscreen.h>
+@@ -2549,6 +2552,9 @@ void CG_DrawObjectiveIndicators_SP(int localClientNum)
+ 
+ void CG_DrawReviveIndicators_SP(int localClientNum)
+ {
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++    if (bo1zm::shared()) return;
++#endif
+     // Retail BlackOps.exe registers waypoint_revive at 0x0088ECC8 and draws
+     // downed-player waypoints in the HUD routine containing 0x006335B0.
+     // The MP-derived HUD never submitted those indicators in this SP port.
+diff --git a/src/cgame/cg_visionsets.cpp b/src/cgame/cg_visionsets.cpp
+index bcec604..7f2cc46 100644
+--- a/src/cgame/cg_visionsets.cpp
++++ b/src/cgame/cg_visionsets.cpp
+@@ -1,3 +1,6 @@
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++#include <client/bo1_zm_end.h>
++#endif
+ #include "cg_visionsets.h"
+ #include <server_mp/sv_init_mp.h>
+ #include <universal/com_memory.h>
+@@ -1520,6 +1523,12 @@ void __cdecl CG_VisionSetApplyToRefdef(int localClientNum, bool isExtracam)
+     reviveFx = &cgameGlob->refdef.visionset.reviveFx;
+     charLightScale = &cgameGlob->refdef.visionset.charPrimaryLightScale;
+ #ifdef KISAK_SP
++#ifdef BO1_LOCAL_MODULES
++    const bool ending=!isExtracam && bo1zm::gameOver(bo1zm::shared(),cgameGlob->predictedPlayerState.pm_type);
++    if (ending && cgameGlob->visionNameLastStand[0] && cgameGlob->visionSetLerpData[VISIONSETMODE_LASTSTAND].style)
++        visionChannel = VISIONSETMODE_LASTSTAND;
++    else
++#endif
+     if (CG_InFlareVision(localClientNum))
+         visionChannel = VISIONSETMODE_FLARE;
+     else if (cgameGlob->lowHealthVision)
+@@ -1745,6 +1754,15 @@ void __cdecl CG_VisionSetApplyToRefdef(int localClientNum, bool isExtracam)
+         reviveFx->enabled = 0;
+         cgameGlob->refdef.postEmissiveBrightening = 0.0f;
+     }
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++    // Some maps do not send a final last-stand preset to the last survivor.
++    // Desaturate only the world pass, never the HUD or the next snapshot.
++    if (ending) {
++        auto &film=cgameGlob->refdef.visionset.film;
++        film.enabled=true;
++        film.filmSaturation[0]=film.filmSaturation[1]=film.filmSaturation[2]=0.f;
++    }
++#endif
+ }
+ 
+ void __cdecl CG_InitExposure(int localClientNum, char *mapname)

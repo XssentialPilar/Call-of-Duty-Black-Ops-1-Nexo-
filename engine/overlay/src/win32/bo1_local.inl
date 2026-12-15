@@ -340,6 +340,7 @@ namespace LocalModes {
         if (!N4_BackgroundTest()) AllowSetForegroundWindow(page->pid[other]);
         pending=false;
 #ifdef BO1_LOCAL_MODULES
+        bo1pad::stopFeedback();
         InterlockedExchange(&page->inputDevice,bo1pad::handoffPad());
 #endif
         page->requestedAt=GetTickCount();
@@ -517,7 +518,7 @@ namespace LocalModes {
 #ifdef BO1_LOCAL_MODULES
 void BO1_SaveExit() {
     bo1pad::finishProfiles();
-    bo1pad::closeDevices();
+    bo1pad::closeDevices(!BO1_Standby());
     using namespace LocalModes;
     if (!page) return;
     if (me && read(page->retiring) && !read(page->closing) && read(page->owner)==0) {
@@ -627,6 +628,13 @@ void BO1_WindowFrame() {
 }
 bool BO1_Local() { return LocalModes::page!=nullptr; }
 #ifdef BO1_LOCAL_MODULES
+// Only signal progress from the loader while it is actually pumping messages.
+// Never extend an unresponsive child or a handoff already in progress.
+void BO1_DisplayBootProgress() {
+    using namespace LocalModes;
+    if(page && me && !read(page->ready[1]) && !read(page->bootGuard) && !read(page->closing))
+        InterlockedExchange(&page->bootPulse,LONG(GetTickCount()));
+}
 bool BO1_Closing() {
     using namespace LocalModes;
     return page && read(page->closing)!=0;

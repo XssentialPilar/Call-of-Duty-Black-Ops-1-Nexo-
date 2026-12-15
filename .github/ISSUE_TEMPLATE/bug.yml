@@ -9,7 +9,7 @@ body:
     id: version
     attributes:
       label: Nexo version and Windows version
-      placeholder: Nexo 1.0.3, Windows 11
+      placeholder: Nexo 1.0.4, Windows 11
     validations:
       required: true
   - type: dropdown

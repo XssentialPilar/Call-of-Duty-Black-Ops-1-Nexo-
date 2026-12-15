@@ -13,18 +13,18 @@
 
 ## Verify the download
 
-Download [Nexo-BO1-1.0.3.exe](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.3/Nexo-BO1-1.0.3.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.3/SHA256SUMS.txt) from the same release. GitHub's automatically generated source archives are for developers.
+Download [Nexo-BO1-1.0.4.exe](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.4/Nexo-BO1-1.0.4.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.4/SHA256SUMS.txt) from the same release. GitHub's automatically generated source archives are for developers.
 
 Open PowerShell in the download folder and run
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.0.3.exe').Hash
+(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.0.4.exe').Hash
 ```
 
 Expected SHA-256, ignoring letter case
 
 ```text
-82c0d04dbd93fca3f2c19e7d210f60906253ec2bde8863b4d88cd7bc6547f312
+e56f320e2d59e6c3ed86f469bd70489c8d3f51dddd2c63d58e2d48bdc66ff956
 ```
 
 If it differs, stop and download the official release asset again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
@@ -35,9 +35,11 @@ Open the installer from outside the game directory. It reads your Windows displa
 
 [![Nexo BO1 with the language menu and installation actions](media/installer.webp)](languages.md)
 
-[See all 14 languages and localized button names](languages.md). This setting only affects the installer. Version 1.0.3 updates the launcher and both game modules. Use the installer to upgrade them together.
+[See all 14 languages and localized button names](languages.md). This setting only affects the installer. Version 1.0.4 updates the launcher and both game modules. Use the installer to upgrade them together.
 
-## Steam libraries in 1.0.3
+<a id="steam-libraries-in-103"></a>
+
+## Steam libraries
 
 Select the original `BlackOps.exe` in the game's `steamapps\common` directory. Steam keeps launching its original executables. Open `NexoBO1.exe` in that directory to use the patch. If an earlier patch already replaced the original, restore it with the prior installer or verify the game in Steam first. The installer stops if the separate launcher's name belongs to another file. Local play never grants Steam ownership.
 

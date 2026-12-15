@@ -95,7 +95,8 @@ bool BO1_SavePreferences() {
     if (!page || read(page->owner)!=me || !read(page->ready[me])) return true;
     auto values=load(), old=values, now=parse(BO1Store::live);
     if (now.empty()) return false;
-    for (auto &v:parse(BO1Store::live+".bak"))
+    // The previous snapshot may describe a stale unbind from another mode.
+    if(!BO1Store::unchangedConfig) for (auto &v:parse(BO1Store::live+".bak"))
         if (v.first[0]=='@' && !now.count(v.first)) values[v.first]="";
     for (auto &v:now) values[v.first]=v.second;
     values["r_fullscreen"]=read(page->windowed) ? "0" : "1";

@@ -1,26 +1,78 @@
 diff --git a/src/cgame_mp/cg_draw_mp.cpp b/src/cgame_mp/cg_draw_mp.cpp
-index 0b094e5..3ac875a 100644
+index 0b094e5..dbb8512 100644
 --- a/src/cgame_mp/cg_draw_mp.cpp
 +++ b/src/cgame_mp/cg_draw_mp.cpp
-@@ -1,3 +1,6 @@
+@@ -1,3 +1,7 @@
 +#ifdef BO1_LOCAL_MODULES
 +#include <ui/bo1_buttons.h>
++#include <cgame/cg_splitscreen_hud.h>
 +#endif
  #include <universal/local_client_limits.h>
  #include "cg_draw_mp.h"
  #include <cgame/cg_hudelem.h>
-@@ -352,7 +355,14 @@ bool __cdecl CG_AreAllPlayerNamesVisible()
+@@ -352,7 +356,20 @@ bool __cdecl CG_AreAllPlayerNamesVisible()
  
  void __cdecl CG_Draw2D(int localClientNum)
  {
 +#ifdef BO1_LOCAL_MODULES
++    // UI_Refresh draws the native pause independently. Do not let script
++    // layers or owner draws leak through it or erase guests' cached layout.
++    if(!localClientNum && bo1pad::paused(0))return;
++#ifndef KISAK_SP
++    if(!localClientNum && CL_SplitScreenSessionRequested())CG_SplitGuestBeginText();
++#endif
 +    if(!localClientNum) bo1pad::layoutPass(true);
 +#endif
      CG_Draw2DInternal(localClientNum);
 +#ifdef BO1_LOCAL_MODULES
 +    if(!localClientNum) bo1pad::layoutPass(false);
-+    if(!localClientNum) bo1pad::drawPause(0);
++
 +#endif
  }
  
  #ifdef KISAK_SP
+diff --git a/src/cgame_mp/cg_scoreboard_mp.cpp b/src/cgame_mp/cg_scoreboard_mp.cpp
+index c879530..53be0e8 100644
+--- a/src/cgame_mp/cg_scoreboard_mp.cpp
++++ b/src/cgame_mp/cg_scoreboard_mp.cpp
+@@ -1,5 +1,8 @@
+ #include <universal/local_client_limits.h>
+ #include "cg_scoreboard_mp.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/splitscreen.h>
++#endif
+ #include <universal/assertive.h>
+ #include "cg_local_mp.h"
+ #include <client_mp/cl_ui_pc_mp.h>
+@@ -926,6 +929,10 @@ int __cdecl CG_DrawScoreboard(int localClientNum)
+         menuNames[3] = 0;
+         menuCount = 0;
+         clearErrors = 0;
++        // Guests have their own board, never a second copy of the host's UI stack.
++#ifdef BO1_LOCAL_MODULES
++        if (!CL_IsSplitGuest(localClientNum))
++#endif
+         while ( menuNames[menuCount] )
+         {
+             if ( Menu_IsMenuOpenAndVisible(localClientNum, menuNames[menuCount]) )
+@@ -1295,6 +1302,10 @@ void __cdecl CG_GetScoreboardInfo(int localClientNum, const listColumnInfo_t **c
+     }
+ #else
+     Demo_IsPlaying();
++#ifdef BO1_LOCAL_MODULES
++    // Game-type column descriptors are initialized once by the primary UI.
++    if(CL_IsSplitGuest(localClientNum))localClientNum=0;
++#endif
+     *colInfo = matchScoreBoardData[localClientNum].inGameScoreboardColumnInfo;
+     *numFields = matchScoreBoardData[localClientNum].numInGameScoreboardColumns;
+ #endif
+@@ -2294,6 +2305,9 @@ bool __cdecl CG_IsScoreboardDisplayed(int localClientNum)
+     // Retail SP 0x00415580; CG_DrawScoreboard also reads this flag at 0x0042f2b3.
+     return CG_GetLocalClientGlobals(localClientNum)->showScores != 0;
+ #else
++#ifdef BO1_LOCAL_MODULES
++    if(CL_IsSplitGuest(localClientNum))return CG_GetLocalClientGlobals(localClientNum)->showScores!=0;
++#endif
+     return UI_GetActiveMenu(localClientNum) == UIMENU_SCOREBOARD;
+ #endif
+ }

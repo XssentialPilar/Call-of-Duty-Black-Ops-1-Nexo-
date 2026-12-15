@@ -1,3 +1,4 @@
+#include "bo1_feedback.h"
 #include "bo1_profile_store.h"
 #include <bgame/bg_misc.h>
 #include <cgame_mp/cg_main_mp.h>
@@ -13,7 +14,8 @@ static char names[8][17];
 static store::Book book;
 static store::Snapshot initial;
 static bool dirty,active,started[4];
-static DWORD nextWrite,nextSample;
+static DWORD nextWrite,nextSample,pauseSince;
+static bool inPause,checkpointed;
 static int freeId(int id,int count) {
     for(int i=0;i<8;++i) {
         bool available=true;
@@ -58,7 +60,8 @@ static void begin() {
     if(active || dirty) return;
     if(!book.load(BO1_Home(),mode)) {BO1_Trace("profiles unavailable, preservation mode");return;}
     initial=book.data;
-    active=true;nextWrite=nextSample=0;
+    active=true;nextSample=0;nextWrite=GetTickCount()+60000;
+    inPause=checkpointed=false;
     for(bool &b:started) b=false;
 }
 static void flush() {
@@ -101,45 +104,70 @@ struct Feedback {
     int nextShake;
 };
 static Feedback last[4];
-static void effect(int k,int p,const playerState_s &ps,int time,bool enabled) {
+static signal::Mixer mixers[4];
+void stopFeedback(){
+    for(int i=0;i<4;++i) {
+        if(last[i].valid)pulse(last[i].port,0,0,0);
+        last[i]={};mixers[i]={};
+        consumeShake(i);
+    }
+}
+static void effect(int k,int p,const playerState_s &ps,int time,bool enabled,DWORD now,bool hurt) {
     auto &f=last[k];
-    if(f.valid && time==f.time && f.subject==ps.clientNum && p==f.port && enabled) return;
+    auto &motors=mixers[k];
+    using Mix=signal::Mixer;
+    auto send=[p](WORD lo,WORD hi,DWORD ms){pulse(p,lo,hi,ms);};
+    const bool same=enabled && f.valid && f.port==p && f.subject==ps.clientNum
+        && time>=f.time && time-f.time<=500;
+    if(!same){
+        if(f.valid)pulse(f.port,0,0,0);
+        motors={};
+    }
+    if(same && time==f.time){
+        if(motors.running)motors.tick(now,send);
+        return;
+    }
     const float shake=consumeShake(k);
-    int next=f.valid && f.time<=time ? f.nextShake : 0;
+    int next=same?f.nextShake:0;
     unsigned short seq[]={static_cast<unsigned short>(ps.predictableEventSequence),static_cast<unsigned short>(ps.unpredictableEventSequence)};
-    if(enabled && f.valid && f.port==p && f.subject==ps.clientNum && time>f.time && time-f.time<=500) {
-        WORD low=0,high=0;DWORD duration=0;
-        auto mix=[&](WORD l,WORD h,DWORD ms) {
-            if(l>low)low=l;if(h>high)high=h;if(ms>duration)duration=ms;
-        };
-        if(ps.damageEvent!=f.damage && ps.damageCount>0) mix(44000,25000,145);
+    if(same) {
+        if(hurt || (ps.damageEvent!=f.damage && ps.damageCount>0))
+            motors.add(Mix::Damage,now,44000,25000,145);
         for(int q=0;q<2;++q) {
             int n=static_cast<unsigned short>(seq[q]-f.seq[q]);
-            if(n>4) continue;
+            if(n>4)continue;
             for(;n>0;--n) {
-                int j=(seq[q]-n)&3;
-                int ev=q ? ps.unpredictableEvents[j] : ps.predictableEvents[j];
-                if(ev>=EV_FIRE_WEAPON && ev<=EV_FIRE_WEAPON_LASTSHOT_LEFT) mix(19500,33000,76);
-                if(ev==EV_RELOAD_END || ev==EV_RELOAD_ADDAMMO) mix(7500,14200,46);
-                if(ev>=EV_LANDING_FIRST && ev<=EV_LANDING_PAIN_LAST) mix(26000,4900,90);
-                if(ev==EV_MANTLE || ev==EV_JUMP) mix(7900,3200,44);
+                const int j=(seq[q]-n)&3;
+                const int ev=q ? ps.unpredictableEvents[j] : ps.predictableEvents[j];
+                if(ev>=EV_FIRE_WEAPON && ev<=EV_FIRE_WEAPON_LASTSHOT_LEFT)
+                    motors.add(Mix::Action,now,19500,33000,76);
+                else if(ev==EV_RELOAD_END || ev==EV_RELOAD_ADDAMMO)
+                    motors.add(Mix::Action,now,7500,14200,46);
+                else if(ev==EV_MELEE_HIT || ev==EV_MELEE_BLOOD)
+                    motors.add(Mix::Action,now,31500,18500,95);
+                else if(ev==EV_USE_OFFHAND)
+                    motors.add(Mix::Action,now,10500,18500,55);
+                else if(ev>=EV_LANDING_FIRST && ev<=EV_LANDING_PAIN_LAST)
+                    motors.add(Mix::Motion,now,26000,4900,90);
+                else if(ev==EV_MANTLE || ev==EV_JUMP)
+                    motors.add(Mix::Motion,now,7900,3200,44);
             }
         }
         if(shake>.025f && time>=next) {
-            mix(WORD(shake*52000),WORD(shake*22000),92);
+            motors.add(Mix::Shake,now,WORD(shake*52000),WORD(shake*22000),92);
             next=time+65;
         }
-        if(duration){
-            pulse(p,low,high,duration);
-            if(next<time+int(duration)-18)next=time+int(duration)-18;
-        }
+        motors.tick(now,send);
     }
     f={enabled,ps.clientNum,time,ps.damageEvent,p,{seq[0],seq[1]},next};
 }
 void progressFrame() {
     const bool split=CL_SplitScreenSessionRequested();
+    if(BO1_Standby())return;
     const bool visible=IN_IsForegroundWindow() && !N4_BackgroundTest();
-    const bool rumble=visible && gpad_rumble && gpad_rumble->current.enabled && !Dvar_GetInt("cl_paused");
+    const bool stoppedWorld=Dvar_GetInt("cl_paused")!=0;
+    const bool rumble=gpad_rumble && gpad_rumble->current.enabled && !stoppedWorld;
+    const bool loaded=clients && clientConnections && clients[0].snap.valid && !Com_IsMenuLevel(nullptr);
     const DWORD now=GetTickCount();
     // Light feedback must work even with vibration switched off.
     struct LightSample { bool valid; int port,client,time,event,health; };
@@ -149,44 +177,59 @@ void progressFrame() {
     if(sample) records::nextSample=now+200;
     for(int k=0;k<4;++k) {
         int p=split ? N4_Port(k) : k ? -1 : host();
-        const bool feedback=rumble && p>=0 && !paused(k) && GPad_IsActive(p);
-        if(unsigned(p)<4 && (!k || (split && k<N4_Count()))){
+        const bool assigned=unsigned(p)<4 && (!k || (split && k<N4_Count())) && GPad_IsActive(p);
+        const bool foreground=visible || (assigned && virtualInput(p));
+        const bool feedback=assigned && loaded && foreground && rumble && !paused(k);
+        bool hit=false;
+        if(assigned){
             used[p]=true;
             auto &previous=samples[k];
             int hp=-1;
-            bool hit=false;
-            if(clients && clientConnections && (!k || CL_IsSplitGuest(k)) &&
+            if(loaded && (!k || CL_IsSplitGuest(k)) &&
                CL_GetLocalClientConnectionState(k)==CA_ACTIVE && clients[k].snap.valid){
                 auto &s=clients[k].snap.ps;
                 if(s.clientNum==clientConnections[k].clientNum){
                     hp=s.stats[2]>0 ? int(100.f*s.stats[0]/s.stats[2]) : s.stats[0];
                     if(hp<0)hp=0;
                     const int stamp=clients[k].snap.serverTime;
-                    hit=visible && previous.valid && previous.port==p && previous.client==s.clientNum &&
+                    hit=foreground && previous.valid && previous.port==p && previous.client==s.clientNum &&
                         stamp>previous.time && stamp-previous.time<1000 && previous.health>0 &&
                         ((s.damageCount>0 && s.damageEvent!=previous.event) || hp<previous.health);
-                    previous={visible,p,s.clientNum,stamp,s.damageEvent,hp};
+                    previous={foreground && !stoppedWorld && !paused(k),p,s.clientNum,stamp,s.damageEvent,hp};
                 }
             }
             if(hp<0)previous={};
-            light(p,k,hp,hit,paused(k)||Dvar_GetInt("cl_paused"),visible,now);
+            light(p,k,hp,hit,paused(k)||stoppedWorld,foreground,now);
         }else samples[k]={};
         if(!feedback && !sample && !last[k].valid) continue;
         if((k && (!split || k>=N4_Count() || !CL_IsSplitGuest(k))) || !clients || !clientConnections ||
            CL_GetLocalClientConnectionState(k)!=CA_ACTIVE || !clients[k].snap.valid) {
             if(last[k].valid) pulse(last[k].port,0,0,0);
-            last[k]={};continue;
+            last[k]={};mixers[k]={};consumeShake(k);continue;
         }
         const auto &snap=clients[k].snap;
         const int id=clientConnections[k].clientNum;
         const bool own=unsigned(id)<32 && id==snap.ps.clientNum;
         if(sample && own && (snap.ps.pm_type==0 || records::started[k])) records::score(k,id);
-        if(last[k].valid && (!feedback || !own || last[k].port!=p)) pulse(last[k].port,0,0,0);
-        effect(k,p,snap.ps,snap.serverTime,feedback && own);
+        effect(k,p,snap.ps,snap.serverTime,feedback && own,now,hit);
     }
     for(int i=0;i<4;i++)if(!used[i])light(i,i,-1,false,false,visible,now);
-    if(sample && records::dirty && (!records::nextWrite || LONG(now-records::nextWrite)>=0)) {
-        records::flush();records::nextWrite=now+60000;
+    if(sample){
+        // Allow the automatic preferences and stats pass to finish before
+        // committing profiles. A single open menu cannot trigger a flush.
+        const bool stopped=unanimous() && sv_paused && sv_paused->current.integer &&
+            cl_paused && cl_paused->current.integer;
+        if(stopped && !records::inPause){
+            records::pauseSince=now;
+            records::checkpointed=false;
+        }
+        records::inPause=stopped;
+        const bool checkpoint=stopped && !records::checkpointed && now-records::pauseSince>=650u;
+        if(records::dirty && (checkpoint || (!stopped && LONG(now-records::nextWrite)>=0))){
+            records::flush();
+            records::checkpointed=true;
+            records::nextWrite=now+60000;
+        }
     }
 }
 }

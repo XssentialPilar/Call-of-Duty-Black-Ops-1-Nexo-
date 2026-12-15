@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cwchar>
 #include <ui/bo1_buttons.h>
+#include <ui/bo1_feedback.h>
 namespace bo1pad {
 namespace bank {
 #define PAD_API(X) X(GetJoysticks) X(IsGamepad) X(GetJoystickTypeForID) X(OpenJoystick) X(CloseJoystick) \
@@ -33,7 +34,8 @@ struct Device {
     DWORD nextColour;
     bool colourFailed;
     DWORD nextRumble;
-    DWORD impactEnd;
+    signal::Lamp lamp;
+    DWORD refreshed;
 };
 static Device pad[4]{};
 static HMODULE lib;
@@ -189,6 +191,10 @@ static DWORD read(int i,XINPUT_STATE *state) {
         static constexpr WORD map[]={0x1000,0x2000,0x4000,0x8000,0x20,0,0x10,0x40,0x80,0x100,0x200,1,2,4,8};
         static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT==14);
         for(int j=0;j<15;++j) if(map[j] && api.GetGamepadButton(h,SDL_GamepadButton(j))) g.wButtons|=map[j];
+        // Share/Create and View are SDL Back. PlayStation also supports a
+        // physical click of the pad, never finger motion or a mere touch.
+        if((d.family==DS4 || d.family==DualSense) && api.GetGamepadButton(h,SDL_GAMEPAD_BUTTON_TOUCHPAD))
+            g.wButtons|=XINPUT_GAMEPAD_BACK;
         auto axis=[h](SDL_GamepadAxis a) {return api.GetGamepadAxis(h,a);};
         auto invert=[](int y) {return SHORT(y==-32768 ? 32767 : -y);};
         auto trigger=[](int t) {return BYTE(t>0 ? (t*255+16383)/32767 : 0);};
@@ -243,18 +249,16 @@ void light(int p,int seat,int health,bool damage,bool paused,bool foreground,DWO
     if(unsigned(p)>=4)return;
     auto &d=bank::pad[p];
     if(!d.handle || !d.rgb)return;
-    if(!foreground || paused || health<=0)d.impactEnd=0;
-    else if(damage)d.impactEnd=now+260;
-    else if(d.impactEnd && LONG(now-d.impactEnd)>=0)d.impactEnd=0;
-    const unsigned phase=(now/100u)%16u;
-    const unsigned red=100u+18u*(phase<8u?phase:16u-phase);
-    constexpr unsigned colours[]={0x175dff,0xf05616,0x11c581,0xa044de};
-    const unsigned rgb=!foreground ? 0 : paused ? 0xe88516 : health<0 ? 0x15518c :
-        !health ? 0x480210 : d.impactEnd ? 0xff2420 :
-        health<30 ? ((red<<16)|0x0810u) : colours[seat&3];
-    if(rgb==d.colour || ((foreground || d.colourFailed) && d.nextColour && LONG(now-d.nextColour)<0))return;
+    const auto old=d.lamp.state;
+    const unsigned rgb=d.lamp.color(seat,health,damage,paused,foreground,now);
+    // An impact, pause or focus transition is urgent. Rate-limit only
+    // continuous changes, and slowly refresh a Bluetooth light after sleep.
+    const bool refresh=foreground && now-d.refreshed>=5000u;
+    if(rgb==d.colour && !refresh)return;
+    if(d.nextColour && LONG(now-d.nextColour)<0 &&
+        (d.colourFailed || (foreground && d.lamp.state==old)))return;
     bool ok=bank::api.SetGamepadLED(d.handle,BYTE(rgb>>16),BYTE(rgb>>8),BYTE(rgb));
-    if(ok)d.colour=rgb;
+    if(ok){d.colour=rgb;d.refreshed=now;}
     d.colourFailed=!ok;
     d.nextColour=now+(ok?80:3000);
 }
@@ -273,12 +277,19 @@ void pulse(int p,WORD low,WORD high,DWORD ms) {
 }
 // Process-local SDL test devices. Never create virtual pads in the user's input stack.
 #ifndef BO1_STANDALONE_TEST
-bool testDevices(int port,bool down,bool start) {
+static SDL_JoystickID qaDevices[4]{};
+bool virtualInput(int port) {
+    return unsigned(port)<4 && qaDevices[port] && bank::pad[port].handle
+        && bank::pad[port].id==qaDevices[port];
+}
+bool testDevices(int port,bool down,bool start,int testButton) {
     using namespace bank;
     if(!std::getenv("BO1_N4_QA") || !std::getenv("BO1_QA_VIRTUAL") || !init()) return false;
     static SDL_Joystick *joy[4]{};
     static int ledWrites=0,rumbleWrites=0;
     static unsigned colourReadback;
+    static int indices[]={0,1,2,3};
+    static unsigned samples[4][3]{};
     if(!joy[0]) {
         int n=0;auto *list=api.GetGamepads(&n);api.free(list);
         if(n) return false;
@@ -287,29 +298,48 @@ bool testDevices(int port,bool down,bool start) {
         if(!add || !open) return false;
         for(int i=0;i<4;++i) {
             SDL_VirtualJoystickDesc d{};d.version=sizeof d;d.type=SDL_JOYSTICK_TYPE_GAMEPAD;
-            d.SetLED=[](void *,Uint8 r,Uint8 g,Uint8 b)->bool{colourReadback=(r<<16)|(g<<8)|b;++ledWrites;return true;};
-            d.Rumble=[](void *,Uint16,Uint16)->bool{++rumbleWrites;return true;};
-            d.naxes=6;d.nbuttons=15;d.name="Local QA";
+            d.userdata=&indices[i];
+            d.SetLED=[](void *data,Uint8 r,Uint8 g,Uint8 b)->bool{
+                samples[*static_cast<int *>(data)][2]=colourReadback=(r<<16)|(g<<8)|b;++ledWrites;return true;};
+            d.Rumble=[](void *data,Uint16 lo,Uint16 hi)->bool{
+                auto *v=samples[*static_cast<int *>(data)];v[0]=lo;v[1]=hi;++rumbleWrites;return true;};
+            d.naxes=6;d.nbuttons=SDL_GAMEPAD_BUTTON_COUNT;d.name="Local QA";
             const WORD ids[]={0x0b13,0x09cc,0x0df2,0x0268};
-            d.vendor_id=i ? 0x054c : 0x045e;d.product_id=ids[i];
-            joy[i]=open(add(&d));
+            const int modelIndex=std::getenv("NEXO_QA_XBOX_GUEST") && i<=1 ? 1-i : i;
+            d.vendor_id=modelIndex ? 0x054c : 0x045e;d.product_id=ids[modelIndex];
+            qaDevices[i]=add(&d);
+            joy[i]=open(qaDevices[i]);
             if(!joy[i]) return false;
         }
         nextScan=0;GPad_UpdateAll();GPad_UpdateAll();
         if(std::getenv("NEXO_TEST_FEEDBACK")){
             for(int i=0;i<4;++i){
-                pulse(i,9800,12000,55); pulse(i,0,0,0);
-                if(i==1 || i==2){
+                signal::Mixer mix;
+                auto send=[i](WORD lo,WORD hi,DWORD ms){pulse(i,lo,hi,ms);};
+                mix.add(signal::Mixer::Damage,0,44000,25000,145);
+                mix.tick(0,send);
+                if(samples[i][0]!=44000 || samples[i][1]!=25000)return false;
+                mix.add(signal::Mixer::Action,10,19500,33000,76);
+                mix.tick(10,send);
+                if(samples[i][0]!=44000 || samples[i][1]!=33000)return false;
+                for(int j=0;j<4;++j)if(i!=j && (samples[j][0] || samples[j][1]))return false;
+                mix.tick(86,send);
+                if(samples[i][0]!=44000 || samples[i][1]!=25000)return false;
+                mix.tick(145,send);
+                if(samples[i][0] || samples[i][1])return false;
+                if(pad[i].family==DS4 || pad[i].family==DualSense){
                     const DWORD t=GetTickCount();
                     auto verify=[&](int ms,int hp,bool hit,bool paused,bool visible,unsigned rgb){
                         light(i,i,hp,hit,paused,visible,t+ms);
-                        return pad[i].colour==rgb && colourReadback==rgb;
+                        return pad[i].colour==rgb && colourReadback==rgb && samples[i][2]==rgb;
                     };
                     pad[i].nextColour=0;
-                    if(!verify(0,100,false,false,true,i==1?0xf05616:0x11c581))return false;
+                    if(!verify(0,100,false,false,true,i==0?0x175dff:i==1?0xf05616:0x11c581))return false;
                     const int writes=ledWrites;
                     light(i,i,100,false,false,true,t+100);
                     if(ledWrites!=writes || !verify(200,85,true,false,true,0xff2420) ||
+                       !verify(205,85,false,true,true,0xe88516) ||
+                       !verify(210,85,false,false,true,i==0?0x175dff:i==1?0xf05616:0x11c581) ||
                        !verify(300,85,false,true,true,0xe88516) ||
                        !verify(400,0,false,false,true,0x480210) ||
                        !verify(500,-1,false,false,true,0x15518c))return false;
@@ -320,24 +350,32 @@ bool testDevices(int port,bool down,bool start) {
                     pad[i].nextColour=0;
                 }
             }
-            if(ledWrites<8 || rumbleWrites<4)return false;
+            if(ledWrites<8 || rumbleWrites<8)return false;
             if(FILE *report=fopen("Nexo-feedback-qa.txt","w")){
                 fprintf(report,"LED %d, rumble %d\n",ledWrites,rumbleWrites);fclose(report);
             }
         }
     }
     auto button=reinterpret_cast<decltype(&SDL_SetJoystickVirtualButton)>(GetProcAddress(lib,"SDL_SetJoystickVirtualButton"));
-    if(!button || unsigned(port)>=4 || !joy[port] || !button(joy[port],start?6:0,down)) return false;
+    const int index=testButton>=0?testButton:start?6:0;
+    if(!button || !virtualInput(port) || !joy[port] || !button(joy[port],index,down)) return false;
     GPad_UpdateAll();
     for(int i=0;i<4;i++) if(!GPad_IsActive(i)) return false;
+    if(testButton>=0) {
+        const GamePadButton directions[]={GPAD_UP,GPAD_DOWN,GPAD_LEFT,GPAD_RIGHT};
+        return (GPad_GetButton(port,index>=11 && index<=14?directions[index-11]:GPAD_BACK)>.15)==down;
+    }
     return (GPad_GetButton(port,start?GPAD_START:GPAD_A)>.15)==down;
 }
 #endif
-void closeDevices() {
+void closeDevices(bool owner) {
     using namespace bank;
     for(int i=0;i<4;++i) {
-        if(pad[i].handle || pad[i].stop) pulse(i,0,0,0);
-        if(pad[i].handle){light(i,i,0,false,false,false,GetTickCount());api.CloseGamepad(pad[i].handle);}
+        if(owner && (pad[i].handle || pad[i].stop))pulse(i,0,0,0);
+        if(pad[i].handle){
+            if(owner)light(i,i,0,false,false,false,GetTickCount());
+            api.CloseGamepad(pad[i].handle);
+        }
         pad[i]={};
     }
     if(ready) api.QuitSubSystem(SDL_INIT_GAMEPAD);

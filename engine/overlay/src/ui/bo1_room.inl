@@ -1,4 +1,5 @@
 #include "bo1_buttons.h"
+#include "ui_localvars.h"
 #include <universal/com_files.h>
 #include "ui_atoms.h"
 #include "ui_main_pc.h"
@@ -184,10 +185,9 @@ struct Room {
 };
 static Room room;
 static int primary=-1, lastPhysicalPad=-1;
-// One menu bit per local seat. Only the host owns the shared T5 UI.
+// Only the main thread changes seat menus. The server reads atomic bits.
 static LONG votes=0;
-struct SeatMenu {unsigned held=~0u;bool controls=false,second=false;};
-static SeatMenu seats[4];
+#include "bo1_pause.inl"
 static LONG required=0;
 static bool startHeld[4]{};
 static bool escapeHeld=false;
@@ -246,7 +246,7 @@ bool unanimous() {
 void clearVotes() {
     InterlockedExchange(&required,0);InterlockedExchange(&votes,0);
     escapeHeld=false;
-    for(auto &seat:seats)seat={};
+    for(auto &seat:seats)releaseSeat(seat);
     for(auto &h:startHeld) h=true;
 }
 static bool playing() {
@@ -262,23 +262,26 @@ static void menuState(int slot,bool open) {
     InterlockedExchange(&required,(1L<<N4_Count())-1);
     if(open) InterlockedOr(&votes,bit);
     else InterlockedAnd(&votes,~bit);
-    seats[slot]={};
+    if(!open)releaseSeat(seats[slot]);
     if(open && N4_Port(slot)>=0 && !preview())pulse(N4_Port(slot),0,0,0);
 }
 static void syncPause(){
     if(!votes)return;
     if(!playing()){clearVotes();return;}
+    if(required!=((1L<<N4_Count())-1)){clearVotes();return;}
     if(paused(0) && !hostMenu())menuState(0,false);
+    for(int k=1;k<N4_Count();++k)
+        if(paused(k) && (!guestAlive(k) || !CL_IsSplitGuest(k)))menuState(k,false);
 }
 static void vote(int slot) {
     if(!playing() || slot<0 || slot>=N4_Count() || CL_SplitGuestOwnsMenu())return;
-    if(slot){menuState(slot,!paused(slot));return;}
+    if(slot){menuState(slot,!paused(slot) && openGuest(slot));return;}
     if(paused(0)){
         if(hostMenu())UI_SetActiveMenu(0,UIMENU_NONE);
         menuState(0,false);
     }else if(!Key_IsCatcherActive(0,16)){
         UI_SetActiveMenu(0,UIMENU_INGAME);
-        menuState(0,hostMenu());
+        menuState(0,hostMenu() && Named(Menu_GetFocused(&UI_GetInfo(0)->uiDC)->window.name,pauseRoot));
         // Zombies may pause on opening the host panel. Only a full set of
         // menus can stop the shared clocks in a local split session.
         if(!unanimous())Dvar_SetIntByName("cl_paused",0);
@@ -299,23 +302,83 @@ bool pauseKey(int key,int down) {
     escapeHeld=true;
     vote(0);return true;
 }
+static void guestKey(int k,unsigned edge){
+    bool close=false;
+    const char *target=nullptr;
+    {
+        SeatScope scope(k);
+        auto &dc=scope.dc;
+        auto *m=Menu_GetFocused(&dc);
+        if(!m)return;
+        if(edge&2){
+            if(dc.openMenuCount==1)close=true;
+            else {
+                m->window.dynamicFlags[0]=0;
+                --dc.openMenuCount;
+                dc.menuStack[dc.openMenuCount-1].menu->window.dynamicFlags[0]|=6;
+            }
+        }else if(edge&4)Menu_SetPrevCursorItem(0,&dc,m,0);
+        else if(edge&8)Menu_SetNextCursorItem(0,&dc,m,0,0);
+        else {
+            const int ix=m->cursorItem[0];
+            if(ix<0 || ix>=m->itemCount)return;
+            auto *it=m->items[ix];
+            if(restricted(it) || ((it->dvarFlags&3) && !Item_EnableShowViaDvar(it,1)) || !Item_IsVisible(0,0,it) || !Window_HasFocus(0,&it->window))return;
+            // Never run a root action script in the shared command buffer.
+            if(dc.openMenuCount==1){
+                if(!(edge&1))return;
+                if(HasAction(it,"close pausedmenu") || HasAction(it,"\"back\""))close=true;
+                else if(HasAction(it,"options_new_pc"))target="options_new_pc";
+#ifndef KISAK_SP
+                else if(HasAction(it,"open players"))target="players";
+                else if(HasAction(it,"menu_friends"))target="menu_friends";
+                else if(HasAction(it,"open callvote"))target="callvote";
+                else if(HasAction(it,"scriptMenuResponse")){
+                    for(auto response:{"changeclass_custom","changeclass_barebones","changeclass_marines","changeclass_opfor","changeteam"})
+                        if(HasAction(it,response)){
+                            close=CL_SplitGuestPauseResponse(response);
+                            break;
+                        }
+                }
+#endif
+            }else if(it->dvar && (it->type==10 || it->type==9 || it->type==13 || it->type==11)){
+                Item_HandleKey(0,&dc,it,(edge&16)?K_LEFTARROW:K_RIGHTARROW,1);
+            }else if(edge&1){
+                for(auto name:{"options_controls_new_pc","options_graphics","options_gamepad","options_sound","options_voice","options_game","options_multiplayer","options_view","options_move","options_combat","options_interact","options_coop"})
+                    if(HasAction(it,name)){target=name;break;}
+            }
+        }
+    }
+    if(close)menuState(k,false);
+    else if(target){
+        auto &s=seats[k];
+        auto &dc=s.context;
+        if(dc.openMenuCount>=12)return;
+        auto *next=Menus_FindByName(&dc,target);
+        if(!next && dc.menuCount<32 && addPage(s,target,false))next=&s.pages.back().menu;
+        if(!next)return;
+        for(int i=0;i<dc.openMenuCount;i++)if(dc.menuStack[i].menu==next)return;
+        SeatScope scope(k);
+        auto &ui=scope.dc;
+        ui.menuStack[ui.openMenuCount-1].menu->window.dynamicFlags[0]&=~2;
+        ui.menuStack[ui.openMenuCount++]={next,0};
+        next->window.dynamicFlags[0]=6;
+        Menu_UpdatePosition(0,next);
+        Menu_FocusFirstSelectableItem(0,&ui,next);
+    }
+}
 static void guestMenuInput(int k,int p){
     auto &seat=seats[k];
     unsigned held=(GPad_GetButton(p,GPAD_A)>.2?1:0)|(GPad_GetButton(p,GPAD_B)>.2?2:0)|
         (GPad_GetButton(p,GPAD_UP)>.2 || GPad_GetStick(p,GPAD_LY)>.6?4:0)|
-        (GPad_GetButton(p,GPAD_DOWN)>.2 || GPad_GetStick(p,GPAD_LY)<-.6?8:0);
+        (GPad_GetButton(p,GPAD_DOWN)>.2 || GPad_GetStick(p,GPAD_LY)<-.6?8:0)|
+        (GPad_GetButton(p,GPAD_LEFT)>.2 || GPad_GetStick(p,GPAD_LX)<-.6?16:0)|
+        (GPad_GetButton(p,GPAD_RIGHT)>.2 || GPad_GetStick(p,GPAD_LX)>.6?32:0);
     unsigned edge=held&~seat.held;
     seat.held=held;
-    if(edge&2){
-        if(seat.controls)seat.controls=false;
-        else menuState(k,false);
-    }else if(!seat.controls){
-        if(edge&12)seat.second=!seat.second;
-        if(edge&1){
-            if(seat.second)seat.controls=true;
-            else menuState(k,false);
-        }
-    }
+    if(edge&60)seat.repeat=cls.realtime+350;
+    else if(!edge && (held&60) && cls.realtime>=seat.repeat){edge=held&60;seat.repeat=cls.realtime+140;}
+    if(edge)guestKey(k,edge);
 }
 void poll() {
     if(preview() && !std::getenv("BO1_QA_VIRTUAL")) return;
@@ -344,7 +407,10 @@ void poll() {
     if(!playing()) return;
     for(int k=0;k<N4_Count();++k) {
         int p=N4_Port(k);
-        if(p<0 || !GPad_IsActive(p)) {startHeld[k]=true;seats[k].held=~0u;continue;}
+        if(p<0 || !GPad_IsActive(p)) {
+            if(k && paused(k))menuState(k,false);
+            startHeld[k]=true;seats[k].held=~0u;continue;
+        }
         const bool start=GPad_GetButton(p,GPAD_START)>.2;
         if(start && !startHeld[k])vote(k);
         startHeld[k]=start;
@@ -400,42 +466,47 @@ static void write(float x,float y,const char *text,float scale=.30f,bool black=f
         UI_DrawText(&scrPlaceFull,const_cast<char *>(text),256,font,x,y,2,2,scale,c,0);
 }
 static const char *actionTitle(const char *cmd);
+float pauseBlur(int slot) {
+    if(slot<=0 || !paused(slot))return 0.f;
+    const float r=seats[slot].context.blurRadiusOut;
+    return r>0.f?r:6.f;
+}
+static bool confirmed() {
+    return unanimous() && sv_paused && cl_paused &&
+        sv_paused->current.integer && cl_paused->current.integer;
+}
 void drawPause(int slot) {
-    // P1 already has the native menu. Guests keep independent cursor and
-    // button state. Never dispatch guest actions into the host's menu stack.
-    if(slot<=0 || !paused(slot))return;
-    const auto &seat=seats[slot];
-    auto *view=&scrPlaceView[slot];
-    const int port=N4_Port(slot);
-    float bg[]={.028f,.048f,.071f,.92f},dark[]={0,0,0,.55f};
-    float white[]={1,1,1,1},black[]={0,0,0,1},accent[]={1,.69f,.16f,1};
-    auto text=[&](float x,float y,const char *line,float size,float *color){
-        if(auto *font=UI_GetFontHandle(view,0,size))
-            UI_DrawText(view,const_cast<char*>(line),120,font,x,y,2,2,size,color,0);
-    };
-    char title[96],a[12],b[12],hint[72];
-    label(port,0,a);label(port,1,b);
-    snprintf(title,sizeof title,"P%d     %s",slot+1,seat.controls?"CONTROLS":unanimous()?"PAUSED":"GAME MENU");
-    UI_FillRect(view,-233,-157,466,314,2,2,bg);
-    UI_FillRect(view,-212,-97,424,1,2,2,accent);
-    text(-208,-112,title,.51f,white);
-    if(seat.controls){
-        for(int i=0;i<16;++i){
-            char icon[12];label(port,i,icon);
-            const float y=-71.f+(i%8)*25.f,x=i<8?-207.f:15.f;
-            text(x,y,icon,.44f,white);
-            text(x+32,y-2,actionTitle(Key_GetBinding(0,buttons[i],0)),.33f,white);
+    if(slot<=0 || slot>=N4_Count() || !paused(slot))return;
+    if(!guestAlive(slot)){menuState(slot,false);return;}
+    bool painted=false;
+    {
+        SeatScope scope(slot);
+        auto &dc=scope.dc;
+        ScreenPlacementStack stack{};
+        // Match Menu_PaintAll. Blur is applied by the scene pass on the next frame.
+        dc.blurRadiusOut=0.f;
+        // Guest views bypass the host-only cinematic dimmer. Stretch to
+        // this viewport's full virtual rect, including extra-wide splits.
+        float dim[4]={0,0,0,.52f};
+        UI_FillRect(&scrPlaceView[0],0,0,640,480,4,4,dim);
+        if(dc.openMenuCount>2 && Named(dc.menuStack[1].menu->window.name,"options_new_pc")){
+            Menu_Paint(0,&dc,&stack,dc.menuStack[1].menu,(const ScreenPlacement*)-1);
         }
-        snprintf(hint,sizeof hint,"%s  Back",b);
-    }else{
-        for(int i=0;i<2;++i){
-            const bool selected=(i==int(seat.second));
-            UI_FillRect(view,-211,-51.f+i*49,422,45,2,2,selected?white:dark);
-            text(-191,-19.f+i*49,i?"CONTROLS":"RESUME GAME",.46f,selected?black:white);
-        }
-        snprintf(hint,sizeof hint,"%s  Select        %s  Resume",a,b);
+        painted=Menu_Paint(0,&dc,&stack,Menu_GetFocused(&dc),(const ScreenPlacement*)-1)!=0;
     }
-    text(-208,137,hint,.32f,white);
+    if(!painted){menuState(slot,false);return;}
+    if(slot==1 && confirmed()) {
+        auto *v=&scrPlaceView[slot];
+        const char *msg=Dvar_GetInt("loc_language")==5?"PARTIDA EN PAUSA":"GAME PAUSED";
+        float dark[]={.012f,.018f,.024f,.84f},gold[]={1.f,.70f,.18f,1.f},white[]={1,1,1,1};
+        if(auto *font=UI_GetFontHandle(v,0,.35f)){
+            const float w=UI_TextWidth(msg,0,font,.35f)+40.f;
+            const float x=-.5f*w;
+            UI_FillRect(v,x,-221,w,26,2,2,dark);
+            for(int i=0;i<2;++i)UI_FillRect(v,x+9+i*6.f,-215,3.5f,14,2,2,gold);
+            UI_DrawText(v,const_cast<char*>(msg),64,font,x+28,-202,2,2,.35f,white,0);
+        }
+    }
 }
 static void roster() {
     char line[128],icon[12]{};

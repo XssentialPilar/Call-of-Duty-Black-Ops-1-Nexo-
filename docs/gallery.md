@@ -2,17 +2,19 @@
 
 # Nexo in play
 
+**[Explore the 1.0.4 gallery](gallery-1.0.4.md)** · See native pause menus, guest scoreboards and shared Zombies results in 16 full frames.
+
 **[Explore the 1.0.3 gallery](gallery-1.0.3.md)** · Compare 27 controller layouts, all six local match configurations, the updated XP bar and the new installer icon.
 
-Select any thumbnail to open the full frame. This reference gallery includes earlier 1920 × 1200 game captures with 8× MSAA and refreshed 1.0.3 pause and progress screens. The full frames use lossless WebP. The comparison panels use real captures with crops and typography.
+Select any thumbnail to open the full frame. This reference gallery includes earlier 1920 × 1200 game captures with 8× MSAA and the 1.0.4 pause menus and 1.0.3 XP display. The full frames use lossless WebP. The comparison panels use real captures with crops and typography.
 
 [Opening and campaign](#opening-and-campaign) · [Lobbies](#lobbies) · [Local matches](#local-matches) · [Input switching](#input-switching) · [Gamepad settings](#gamepad-settings) · [Controller layouts](#controller-layouts) · [Preferences](#preferences)
 
-[![Nexo BO1 1.0.3 installer with language selection](media/installer.webp)](install.md)
+[![Nexo BO1 1.0.4 installer with language selection](media/installer.webp)](install.md)
 
 [View all 14 installer screenshots](languages.md) at their original size.
 
-Game captures use virtual controllers for repeatable input. A screenshot cannot verify physical rumble, LED response, sustained FPS or Steam service behavior. See [the test matrix](release-1.0.3.md#verification).
+Game captures use virtual controllers for repeatable input. A screenshot cannot verify physical rumble, LED response, sustained FPS or Steam service behavior. See [the test matrix](release-1.0.4.md#verification).
 
 ## Opening and campaign
 
@@ -58,7 +60,7 @@ Player 1 selects the mode and map. The local roster shows seats, profiles and th
 
 ## Local matches
 
-Compare the HUD and minimap positions across layouts. [See play and pause for each player count](gallery-1.0.3.md#local-pause).
+Compare the HUD and minimap positions across layouts. [Compare individual and shared pause in 1.0.4](gallery-1.0.4.md#pause-and-resume).
 
 <table>
 <tr>
@@ -74,8 +76,8 @@ Compare the HUD and minimap positions across layouts. [See play and pause for ea
 <td width="50%"><a href="media/frames/kino-four.webp"><img src="media/thumbs/kino-four.webp" alt="Kino der Toten with four players" width="100%"></a><br><strong>Kino der Toten with four players</strong></td>
 </tr>
 <tr>
-<td width="50%"><a href="media/v103/mp-4p-pause.webp"><img src="media/v103/mp-4p-pause.webp" alt="All four players pause Multiplayer" width="100%"></a><br><strong>All four players pause Multiplayer</strong></td>
-<td width="50%"><a href="media/v103/zm-2p-pause.webp"><img src="media/v103/zm-2p-pause.webp" alt="Both players pause Zombies" width="100%"></a><br><strong>Both players pause Zombies</strong></td>
+<td width="50%"><a href="media/v104/array-pause.webp"><img src="media/v104/array-pause.webp" alt="All four players pause Multiplayer" width="100%"></a><br><strong>All four players pause Multiplayer</strong></td>
+<td width="50%"><a href="media/v104/kino-pause.webp"><img src="media/v104/kino-pause.webp" alt="Both players pause Zombies" width="100%"></a><br><strong>Both players pause Zombies</strong></td>
 </tr>
 <tr>
 <td width="50%"><a href="media/frames/training.webp"><img src="media/thumbs/training.webp" alt="Combat Training setup on Summit" width="100%"></a><br><strong>Combat Training setup on Summit</strong></td>

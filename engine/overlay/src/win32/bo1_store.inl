@@ -8,6 +8,7 @@ namespace BO1Store {
     char home[MAX_PATH]{};
     std::string live;
     bool committed=false;
+    bool unchangedConfig=false;
     const char footer[]="// BO1 complete\n";
     bool exists(const std::string& file) {
         return GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -17,7 +18,15 @@ namespace BO1Store {
         const auto flags=GetFileAttributesA(file.c_str());
         return flags!=INVALID_FILE_ATTRIBUTES && (flags&FILE_ATTRIBUTE_DIRECTORY);
     }
-    bool seal(const std::string& file,bool writing=false) {
+    bool samePending(const std::string& pending,const std::string& payload) {
+        FILE *fp=std::fopen(pending.c_str(),"rb");
+        if(!fp)return false;
+        std::string data(payload.size(),'\0');
+        const bool equal=std::fread(data.data(),1,data.size(),fp)==data.size()
+            && std::fgetc(fp)==EOF && !std::ferror(fp) && data==payload;
+        return std::fclose(fp)==0 && equal;
+    }
+    bool seal(const std::string& file,bool writing=false,std::string *verified=nullptr) {
         auto *fp=std::fopen(file.c_str(),writing?"rb+":"rb");
         if (!fp) return false;
         bool ok=std::fseek(fp,0,SEEK_END)==0;
@@ -40,7 +49,9 @@ namespace BO1Store {
             ok=std::fseek(fp,0,SEEK_END)==0 && std::fwrite(sum,1,16,fp)==16
                 && std::fflush(fp)==0 && _commit(_fileno(fp))==0;
         } else if (ok) ok=std::memcmp(data.data()+payload,sum,16)==0;
-        return std::fclose(fp)==0 && ok;
+        if(std::fclose(fp)!=0 || !ok)return false;
+        if(verified && !writing)verified->assign(data.data(),payload);
+        return true;
     }
     bool move(const std::string& src,const std::string& dest) {
         return MoveFileExA(src.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
@@ -125,10 +136,20 @@ bool BO1_CommitConfig() {
     using namespace BO1Store;
     const auto tmp=live+".pending";
     const auto backup=live+".bak";
+    // A forced save on quit or mode handoff clears committed. Do not skip
+    // recovery, a changed payload, or a missing/corrupt backup.
+    std::string verified;
+    if(committed && seal(live,false,&verified) && samePending(tmp,verified)
+        && seal(backup) && DeleteFileA(tmp.c_str())) {
+        unchangedConfig=true;
+        committed=BO1_SavePreferences();
+        return true;
+    }
     if (!seal(tmp,true) || !seal(tmp)) return false;
     if (exists(live) && (!seal(live) || !archive(live,backup))) return false;
     if (!exists(backup) && !archive(tmp,backup)) return false;
     if (!move(tmp,live)) return false;
+    unchangedConfig=false;
     BO1_Trace("config committed");
     committed=BO1_SavePreferences();
     return true;

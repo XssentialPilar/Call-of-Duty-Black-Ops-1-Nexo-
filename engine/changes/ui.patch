@@ -1,5 +1,5 @@
 diff --git a/src/ui/ui_main.cpp b/src/ui/ui_main.cpp
-index ca2a191..ded2818 100644
+index ca2a191..2b958f4 100644
 --- a/src/ui/ui_main.cpp
 +++ b/src/ui/ui_main.cpp
 @@ -1,4 +1,8 @@
@@ -112,7 +112,17 @@ index ca2a191..ded2818 100644
          UI_DoServerRefresh(localClientNum, uiInfo);
          UI_BuildServerStatus(localClientNum, uiInfo, 0);
          UI_BuildServerStatusScoreBoard(localClientNum, uiInfo, 0);
-@@ -1820,7 +1888,10 @@ void __cdecl UI_MouseEvent(int localClientNum, int x, int y)
+@@ -921,6 +989,9 @@ void __cdecl UI_Shutdown(int localClientNum)
+     uiInfo = UI_GetInfo(localClientNum);
+     Menus_CloseAll(localClientNum, &uiInfo->uiDC);
+     sharedUiInfo.assets.whiteMaterial = 0;
++#ifdef BO1_LOCAL_MODULES
++    if(!localClientNum)bo1pad::clearVotes();
++#endif
+     UILocalVar_Shutdown(&uiInfo->uiDC.localVars);
+     if ( !useFastFile->current.enabled )
+         Menus_FreeAllMemory(&uiInfo->uiDC);
+@@ -1820,7 +1891,10 @@ void __cdecl UI_MouseEvent(int localClientNum, int x, int y)
      if ( uiInfo->uiDC.isCursorVisible )
      {
          if ( Menu_Count(&uiInfo->uiDC) > 0 )
@@ -124,7 +134,7 @@ index ca2a191..ded2818 100644
      }
  #endif
  }
-@@ -1939,9 +2010,11 @@ bool __cdecl UI_AnyMenuVisible(int localClientNum)
+@@ -1939,9 +2013,11 @@ bool __cdecl UI_AnyMenuVisible(int localClientNum)
  #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
      // HUD elements hidden by menus belong to the player using the shared UI.
      // P1's class prompt must not hide P2's HUD, or P2's pause hide P1's HUD.
@@ -138,7 +148,7 @@ index ca2a191..ded2818 100644
  #endif
      return UI_GetInfo(localClientNum)->uiDC.openMenuCount != 0;
  }
-@@ -3847,7 +3920,7 @@ static int NX_UI_GamepadDirectionToArrow(int key)
+@@ -3847,7 +3923,7 @@ static int NX_UI_GamepadDirectionToArrow(int key)
  #endif
  
  int bypassKeyClear;
@@ -147,7 +157,7 @@ index ca2a191..ded2818 100644
  void UI_NX_RequestCinematicSkip(int localClientNum, int key);   // ui_main_mp.cpp
  #endif
  void __cdecl UI_KeyEvent(int localClientNum, int key, int down)
-@@ -3881,12 +3954,56 @@ void __cdecl UI_KeyEvent(int localClientNum, int key, int down)
+@@ -3881,12 +3957,56 @@ void __cdecl UI_KeyEvent(int localClientNum, int key, int down)
      if ( down )
          UI_NX_RequestCinematicSkip(localClientNum, key);   // ui_main_mp.cpp: load-movie skip
  #endif
@@ -521,10 +531,17 @@ index cc112b8..d55041b 100644
      if (menu && (menu->window.staticFlags & 0x1000000) != 0)
      {
 diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
-index 9915105..4267708 100644
+index 9915105..631d0c3 100644
 --- a/src/ui/ui_splitscreen.cpp
 +++ b/src/ui/ui_splitscreen.cpp
-@@ -8,9 +8,36 @@
+@@ -1,3 +1,6 @@
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++#include <client/bo1_zm_end.h>
++#endif
+ #include "ui_splitscreen.h"
+ #include "ui_shared.h"
+ #include "ui_utils.h"
+@@ -8,9 +11,37 @@
  #include <qcommon/common.h>
  #include <qcommon/cmd.h>
  #include <cstring>
@@ -537,6 +554,7 @@ index 9915105..4267708 100644
 +#include <gfx_d3d/r_cinematic.h>
 +#ifdef BO1_LOCAL_MODULES
 +#include <qcommon/threads.h>
++#include <ui/ui_utils.h>
 +#include <game_mp/g_checkpoint_sp.h>
 +#include <client/cl_keys.h>
 +#include <client/cl_gamepad.h>
@@ -561,7 +579,7 @@ index 9915105..4267708 100644
  namespace
  {
      bool zombieSelection;
-@@ -73,11 +100,13 @@ namespace
+@@ -73,11 +104,13 @@ namespace
          Menus_CloseAll(0, dc);
  #ifndef KISAK_SP
          Dvar_SetStringByName("ui_gametype", gametype);
@@ -576,7 +594,7 @@ index 9915105..4267708 100644
      bool HasAction(const itemDef_s *item, const char *token)
      {
          for (const auto *event = item->onEvent; event; event = event->next)
-@@ -86,7 +115,6 @@ namespace
+@@ -86,7 +119,6 @@ namespace
                      if (script->action && std::strstr(script->action, token)) return true;
          return false;
      }
@@ -584,7 +602,7 @@ index 9915105..4267708 100644
  
      void CopyItem(ItemCopy &copy, const itemDef_s *source, menuDef_t *parent, float dy)
      {
-@@ -325,6 +353,9 @@ namespace
+@@ -325,6 +357,9 @@ namespace
  #endif
  }
  
@@ -594,7 +612,7 @@ index 9915105..4267708 100644
  bool UI_SplitScreenIsCustomMenu(const menuDef_t *menu)
  {
  #ifdef KISAK_SP
-@@ -336,9 +367,70 @@ bool UI_SplitScreenIsCustomMenu(const menuDef_t *menu)
+@@ -336,9 +371,70 @@ bool UI_SplitScreenIsCustomMenu(const menuDef_t *menu)
  #endif
  }
  
@@ -665,7 +683,7 @@ index 9915105..4267708 100644
  #ifdef KISAK_SP
      if (!Named(menu->window.name, "main_online")) return;
      for (int i = 0; i < menu->itemCount; ++i)
-@@ -400,6 +492,27 @@ void UI_SplitScreenMenuOpening(int localClientNum, UiContext *dc, menuDef_t *men
+@@ -400,6 +496,27 @@ void UI_SplitScreenMenuOpening(int localClientNum, UiContext *dc, menuDef_t *men
  {
      UI_SplitScreenAddMenus(localClientNum, dc, menu);
      if (localClientNum || !menu) return;
@@ -693,7 +711,7 @@ index 9915105..4267708 100644
      if (Named(menu->window.name, "main_online") || Named(menu->window.name, "main_text"))
      {
  #ifndef KISAK_SP
-@@ -412,6 +525,9 @@ void UI_SplitScreenMenuOpening(int localClientNum, UiContext *dc, menuDef_t *men
+@@ -412,6 +529,9 @@ void UI_SplitScreenMenuOpening(int localClientNum, UiContext *dc, menuDef_t *men
          RestorePrivateLobby(dc);
  #endif
          zombieSelection = false;
@@ -703,7 +721,7 @@ index 9915105..4267708 100644
          CL_SplitScreenFrontendEntered();
      }
  #ifndef KISAK_SP
-@@ -424,12 +540,36 @@ void UI_SplitScreenMenuOpening(int localClientNum, UiContext *dc, menuDef_t *men
+@@ -424,12 +544,36 @@ void UI_SplitScreenMenuOpening(int localClientNum, UiContext *dc, menuDef_t *men
  bool UI_SplitScreenHandleEvent(int localClientNum, UiContext *dc, itemDef_s *item, const char *event)
  {
      if (localClientNum || !item || !Named(event, "action")) return false;
@@ -740,7 +758,7 @@ index 9915105..4267708 100644
              CL_SplitScreenResetSession();
              Item_RunScript(0, dc, item, "play uin_navigation_click ; setDvar menu_parent_3d_tv_name main_online ; "
                  "setDvar next_menu_name levels_zombie ; open blackout_3d_tv ;");
-@@ -442,7 +582,11 @@ bool UI_SplitScreenHandleEvent(int localClientNum, UiContext *dc, itemDef_s *ite
+@@ -442,7 +586,11 @@ bool UI_SplitScreenHandleEvent(int localClientNum, UiContext *dc, itemDef_s *ite
      for (auto &row : frontRows)
          if (item == &row.button.item)
          {
@@ -752,7 +770,7 @@ index 9915105..4267708 100644
              return true;
          }
      if (item->parent && Named(item->parent->window.name, "main_text"))
-@@ -459,6 +603,18 @@ bool UI_SplitScreenStartZombieMap(int localClientNum, const char *notify)
+@@ -459,6 +607,18 @@ bool UI_SplitScreenStartZombieMap(int localClientNum, const char *notify)
  #ifdef KISAK_SP
      if (!localClientNum && zombieSelection && Named(notify, "startlevel 0"))
      {
@@ -771,7 +789,7 @@ index 9915105..4267708 100644
          // Reuse all native map choices, but start the real co-op host rather
          // than the frontend script's single-player startlevel path.
          if (StartSelectedMap(&UI_GetInfo(0)->uiDC, Dvar_GetString("ui_load_level")))
-@@ -503,6 +659,9 @@ bool UI_SplitScreenStartMpMatch()
+@@ -503,6 +663,9 @@ bool UI_SplitScreenStartMpMatch()
  #ifndef KISAK_SP
      if (splitLobby)
      {
@@ -781,7 +799,7 @@ index 9915105..4267708 100644
          CL_SplitGuestLog("Split-Screen native Start Match selected");
          StartSelectedMap(&UI_GetInfo(0)->uiDC, Dvar_GetString("ui_mapname"));
          return true;
-@@ -513,3 +672,966 @@ bool UI_SplitScreenStartMpMatch()
+@@ -513,3 +676,1126 @@ bool UI_SplitScreenStartMpMatch()
  #endif
      return false;
  }
@@ -1095,6 +1113,55 @@ index 9915105..4267708 100644
 +            name=menu && menu->window.name ? menu->window.name : "";
 +        }
 +#endif
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++        if (std::getenv("NEXO_QA_ZM_END") && bo1pad::preview() && clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE) {
++            static bool gameOver=false, results=false;
++            static unsigned restart=0;
++            static unsigned started=0, checked=0, lastChange=0, counter=0, lastMask=~0u;
++            if(!started) started=now;
++            if(now-checked<250)return;
++            checked=now;
++            if(now-started>215000) N4_TestFailure("zm-end timeout");
++            const bool end=bo1zm::shared();
++            const bool table=clients[0].snap.ps.pm_type==5;
++            static unsigned endAt=0, confirmed=0;
++            if(end && !table && !gameOver) { gameOver=true;endAt=now; }
++            if(table && gameOver && !confirmed) N4_TestFailure("zm-end not observed");
++            if(table && gameOver)results=true;
++            if(results && !end && clients[0].snap.ps.pm_type==0){
++                if(!restart)restart=now;
++                if(now-restart>2200){BO1_Trace("zm-end reset OK");Cbuf_AddText(0,"quit\n");step=102;return;}
++            }
++            const bool verify=end && !table && now-endAt>=500;
++            unsigned mask=end?1u<<31:0;
++            char log[960]{};
++            int n=snprintf(log,sizeof(log),"zm-end %u t=%d end=%d",now-started,clients[0].snap.serverTime,int(end));
++            for(int i=0;i<N4_Count();i++) {
++                auto &cl=clients[i];
++                if(!cl.snap.valid)return;
++                auto &ps=cl.snap.ps;
++                auto *cg=CG_GetLocalClientGlobals(i);
++                auto &film=cg->refdef.visionset.film;
++                const float sat=film.filmSaturation[1];
++                if(verify && ps.pm_type!=5 && (!film.enabled || sat!=0.f || film.filmSaturation[0]!=0.f || film.filmSaturation[2]!=0.f))
++                    N4_TestFailure("zm-end color left active");
++                if(restart && now-restart>1400 && (end || sat<0.05f))
++                    N4_TestFailure("zm-end stale filter");
++                mask|=unsigned((ps.pm_type&15)|(cg->lowHealthVision?16:0)|(cg->damageVisionEndTime>cg->time?32:0)|(sat<0.05f?64:0))<<(7*i);
++                n+=snprintf(log+n,sizeof(log)-n," |%d id%d m%d h%d L%d D%d s%.2f %.2f %.2f %.32s/%.32s",i+1,ps.clientNum,int(ps.pm_type),ps.stats[0],(int)cg->lowHealthVision,cg->damageVisionEndTime,film.filmSaturation[0],sat,film.filmSaturation[2],cg->visionNameNaked,cg->visionNameLastStand);
++            }
++            if(verify)++confirmed;
++            if(mask!=lastMask || now-lastChange>(table?7500u:end?900u:9500u) || (restart && now-restart<300)){
++                BO1_Trace(log);
++                if(counter<60){
++                    static char tags[60][16];char *tag=tags[counter];snprintf(tag,16,"end%02u",counter);++counter;
++                    BO1_CaptureMenu(tag);
++                }
++                lastChange=now;lastMask=mask;
++            }
++            return;
++        }
++#endif
 +        static DWORD entered=0;
 +        // Only the background QA route reaches this code. Sample the main
 +        // frame in memory, excluding loading, warm-up and PNG readback.
@@ -1119,6 +1186,80 @@ index 9915105..4267708 100644
 +            if (prev.QuadPart) ms[count++]=1000.0*(tick.QuadPart-prev.QuadPart)/freq.QuadPart;
 +            prev=tick;
 +        }
++#ifdef BO1_LOCAL_MODULES
++        // Offline test only. Exercise actual SDL buttons and check the command
++        // rings instead of calling a handler directly or writing a usercmd.
++        if(entered && bo1pad::preview() && std::getenv("NEXO_QA_GUEST_KEYS") && bo1pad::playing()) {
++            static int phase=0, first[4]{}, stepKey=0;
++            static DWORD due=0;
++            auto key=[](int k,int number,bool down){
++                if(!bo1pad::testDevices(N4_Port(k),down,false,number))N4_TestFailure("virtual guest key");
++            };
++            auto boards=[](int mask){
++                int seen=0;
++                for(int i=0;i<N4_Count();++i)if(CG_GetLocalClientGlobals(i)->showScores)seen|=1<<i;
++                if(seen!=mask)N4_TestFailure("guest board isolation");
++                char status[80];
++                snprintf(status,sizeof status,"OK board mask=%d expected=%d",seen,mask);
++                BO1_Trace(status);
++            };
++            const unsigned elapsed=now-entered;
++            if(!phase && elapsed>2300 && !Key_IsCatcherActive(0,-1) && !CL_SplitGuestOwnsMenu()){
++                for(int k=1;k<N4_Count();++k)if(!clients[k].snap.valid || clients[k].snap.ps.pm_type!=0)return;
++                boards(0);
++                key(1,4,true);
++                due=now+350;++phase;
++            }else if(phase==1 && LONG(now-due)>=0){
++                boards(2);BO1_CaptureMenu("scores2");
++                for(int k=2;k<N4_Count();++k)key(k,4,true);
++                due=now+300;++phase;
++            }else if(phase==2 && LONG(now-due)>=0){
++                boards((1<<N4_Count())-2);
++                if(N4_Count()>2)BO1_CaptureMenu("scoresall");
++                for(int k=1;k<N4_Count();++k)key(k,4,false);
++                due=now+230;++phase;
++            }else if(phase==3 && LONG(now-due)>=0){
++                boards(0);
++                for(int k=1;k<N4_Count();++k)
++                    if(bo1pad::detected(N4_Port(k))>=bo1pad::DS4)key(k,20,true);
++                due=now+180;++phase;
++            }else if(phase==4 && LONG(now-due)>=0){
++                int mask=0;
++                for(int k=1;k<N4_Count();++k)
++                    if(bo1pad::detected(N4_Port(k))>=bo1pad::DS4){key(k,20,false);mask|=1<<k;}
++                boards(mask);
++                due=now+200;++phase;
++            }else if(phase==5 && LONG(now-due)>=0) {
++                boards(0);BO1_Trace("guest boards checked");BO1_CaptureMenu("scoreclosed");++phase;
++            }else if(phase==6 && elapsed>17000 && !bo1pad::unanimous() && !bo1pad::paused(1)){
++                if(elapsed>23000)N4_TestFailure("guest controls not released");
++                for(int k=1;k<N4_Count();++k)if(clients[k].snap.ps.pm_flags&0xC00)return;
++                for(int k=0;k<N4_Count();++k)first[k]=clients[k].cmdNumber;
++                for(int k=1;k<N4_Count();++k)key(k,11+((stepKey+k-1)%4),true);
++                due=now+130;++phase;
++            }else if(phase==7 && LONG(now-due)>=0){
++                for(int k=1;k<N4_Count();++k)key(k,11+((stepKey+k-1)%4),false);
++                due=now+210;++phase;
++            }else if(phase==8 && LONG(now-due)>=0){
++                for(int k=0;k<N4_Count();++k){
++                    const auto &cl=clients[k];
++                    int count=0,mask=0;
++                    for(int n=first[k]+1;n<=cl.cmdNumber && n<=first[k]+128;++n)
++                        for(int d=0;d<4;++d)if(cl.cmds[n&127].button_bits.testBit(45+d)){++count;mask|=1<<d;}
++                    const int expected=k ? 1<<((stepKey+k-1)%4) : 0;
++                    char report[128];
++                    snprintf(report,sizeof report,"guest action p=%d count=%d mask=%d expected=%d dt=%d",
++                             k+1,count,mask,expected,cl.cmdNumber-first[k]);
++                    BO1_Trace(report);
++                    if(mask!=expected || count!=(k?1:0) || cl.cmdNumber-first[k]>128)N4_TestFailure("guest action mismatch");
++                }
++                if(++stepKey<4)phase=6;
++                else {++phase;BO1_Trace("guest action sequence done");}
++            }
++            if(phase>0 && phase<6)return;
++            if(phase<9 && elapsed>23000)N4_TestFailure("guest input test incomplete");
++        }
++#endif
 +        if (now-when<1200) return;
 +        when=now;
 +        if (clients && CL_GetLocalClientConnectionState(0)==CA_ACTIVE && clients[0].snap.valid) {
@@ -1145,7 +1286,18 @@ index 9915105..4267708 100644
 +                    static int phase=0, before=0, clientTime=0;
 +                    auto check=[&](const char *state) {
 +                        char s[128];snprintf(s,sizeof s,"votes %s time=%d delta=%d stop=%d",state,snapshot.serverTime,snapshot.serverTime-before,int(bo1pad::unanimous()));BO1_Trace(s);
-+                        if(phase==2)clientTime=clients[0].serverTime;
++                        if(phase==2){
++                            clientTime=clients[0].serverTime;
++                            if(!bo1pad::confirmed())N4_TestFailure("server did not confirm pause");
++                            for(int k=1;k<N4_Count();++k){
++                                if(!bo1pad::guestAlive(k))N4_TestFailure("no guest root");
++                                auto &root=bo1pad::seats[k].pages.front();
++                                for(int j=0;j<root.menu.itemCount;j++)
++                                    if(bo1pad::restricted(root.source->items[j]) &&
++                                        (root.items[j]->onEvent || Window_IsVisible(0,&root.items[j]->window)))
++                                        N4_TestFailure("guest host-only action");
++                            }
++                        }
 +                        if((phase==1 || phase==2) != bo1pad::unanimous() ||
 +                           (phase==3 && (snapshot.serverTime!=before || clients[0].serverTime!=clientTime)) ||
 +                           (phase==4 && snapshot.serverTime<=before))N4_TestFailure("pause clocks");
@@ -1168,9 +1320,33 @@ index 9915105..4267708 100644
 +                        }
 +                        if(bo1pad::paused(k)==before) N4_TestFailure("pause input not applied");
 +                    };
-+                    if(!phase && now-entered>5500 && bo1pad::playing()) {voteQA(0);check("first");}
-+                    else if(phase==1 && now-entered>7700) {for(int k=1;k<N4_Count();++k)voteQA(k);check("all");}
++#ifdef KISAK_SP
++                    static int settings=0;
++#endif
++                    const bool guestFirst=std::getenv("NEXO_QA_GUEST_FIRST")!=nullptr;
++                    if(!phase && now-entered>5500 && bo1pad::playing()) {voteQA(guestFirst?1:0);check("first");}
++                    else if(phase==1 && now-entered>7700) {for(int k=0;k<N4_Count();++k)if(!bo1pad::paused(k))voteQA(k);check("all");}
++                    else if(phase==1) {
++                        static bool captured=false;
++                        if(!captured){captured=true;BO1_CaptureMenu(guestFirst?"guestonly":"hostonly");}
++                    }
 +                    else if(phase==2 && now-entered>9100) {check("settled");BO1_CaptureMenu("pausa");}
++#ifdef KISAK_SP
++                    else if(phase==3 && std::getenv("NEXO_QA_SETTINGS") && settings<3){
++                        auto &dc=bo1pad::seats[1].context;
++                        if(!settings){
++                            bo1pad::guestKey(1,8);bo1pad::guestKey(1,1);
++                            if(dc.openMenuCount!=2)N4_TestFailure("guest settings failed to open");
++                            ++settings;
++                        }else if(settings==1){
++                            BO1_CaptureMenu("guestsettings");++settings;
++                        }else if(settings==2){
++                            bo1pad::guestKey(1,2);
++                            if(dc.openMenuCount!=1 || !bo1pad::confirmed())N4_TestFailure("guest settings back");
++                            BO1_Trace("guest settings back OK");++settings;
++                        }
++                    }
++#endif
 +                    else if(phase==3 && now-entered>11500) {voteQA(N4_Port(0)<0?0:1);check("resume");}
 +                    else if(phase==4 && now-entered>13800) {
 +                        for(int k=0;k<N4_Count();++k)if(bo1pad::paused(k))voteQA(k);
@@ -1183,7 +1359,7 @@ index 9915105..4267708 100644
 +                }
 +                // Observe normal simulation beyond the MP pre-match countdown.
 +                if (snapshot.ps.pm_type!=0) { entered=0; prev.QuadPart=0; count=0; }
-+                if (entered && now-entered>(std::getenv("BO1_QA_XP") ? 11000u : Named(scenario,"array") ? 60000u : 20000u)) {
++                if (entered && now-entered>(std::getenv("BO1_QA_XP") ? 11000u : Named(scenario,"array") ? 60000u : std::getenv("NEXO_QA_GUEST_KEYS") ? 24000u : 20000u)) {
 +                    if (count) {
 +                        std::sort(ms,ms+count);
 +                        std::snprintf(note,sizeof(note),"frames %s n=%u p50=%.2f p95=%.2f p99=%.2f max=%.2f over50=%u",
@@ -1591,9 +1767,10 @@ index 9915105..4267708 100644
 +            if(std::getenv("BO1_QA_MIXED")) bo1pad::keyboard(true);
 +            for(int i=0;i<4;++i) {
 +                const int expected[]={0,2,3,1};
-+                ok=ok && int(bo1pad::detected(i))==expected[i];
++                const int index=std::getenv("NEXO_QA_XBOX_GUEST") && i<=1 ? 1-i : i;
++                ok=ok && int(bo1pad::detected(i))==expected[index];
 +            }
-+            BO1_Trace(ok?"SDL DS4 -> keyboard -> Xbox OK":"FAIL SDL dynamic");
++            BO1_Trace(ok?(std::getenv("NEXO_QA_XBOX_GUEST")?"SDL Xbox -> keyboard -> DS4 OK":"SDL DS4 -> keyboard -> Xbox OK"):"FAIL SDL dynamic");
 +        }
 +        if (bo1pad::visible() && step<=2 && bo1pad::room.count==1) {
 +            if (bo1pad::commit()) BO1_Trace("FAIL admitted single player");
@@ -1650,9 +1827,10 @@ index 9915105..4267708 100644
 +            UI_KeyEvent(0,pad?K_BUTTON_A:K_ENTER,1);
 +        }
 +        if (step==4) BO1_CaptureMenu("picker");
-+        if (step==5 && !action(nullptr,Named(match,"mp")?"zombie_pentagon":"zombie_theater")) return;
++        const char *qaMap=Named(match,"mp") || std::getenv("NEXO_QA_FIVE") ? "zombie_pentagon" : "zombie_theater";
++        if (step==5 && !action(nullptr,qaMap)) return;
 +        if (step==6 && (!bo1pad::visible() || bo1pad::room.picker ||
-+            !Named(bo1pad::room.map,Named(match,"mp")?"zombie_pentagon":"zombie_theater"))) BO1_Trace("FAIL change map");
++            !Named(bo1pad::room.map,qaMap))) BO1_Trace("FAIL change map");
 +        if (step==6) BO1_CaptureMenu("roomzm");
 +        if (step==7) {
 +            if (Named(match,"back")) {

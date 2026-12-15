@@ -21,3 +21,51 @@ index 4c955f4..9a4b9f4 100644
      auto* cg=CG_GetLocalClientGlobals(0);CG_ShutdownEntities(0);CG_ShutdownEntity(0,&cg->predictedPlayerEntity,1);CG_ShutdownFakeEntities(0);CG_FreeDestructibles_SP(0);
      FX_KillAllEffects(0);CG_FreeClientEntityCaches(0);CG_FreeClientDObjInfo(0);CG_FreeEntityDObjInfo(0);
      Scr_ShutdownSystem(SCRIPTINSTANCE_CLIENT,1,1);for(unsigned i=0;i<CLASS_NUM_COUNT;++i)Scr_RemoveClassMap(SCRIPTINSTANCE_CLIENT,i);
+diff --git a/src/game_mp/g_combat_mp.cpp b/src/game_mp/g_combat_mp.cpp
+index ed1c043..c575612 100644
+--- a/src/game_mp/g_combat_mp.cpp
++++ b/src/game_mp/g_combat_mp.cpp
+@@ -408,12 +408,17 @@ void __cdecl DeathGrenadeDrop(gentity_s *self)
+     float launchspot[3]; // [esp+48h] [ebp-10h] BYREF
+     const WeaponDef *weapDef; // [esp+54h] [ebp-4h]
+ 
+-    if (self->client->ps.grenadeTimeLeft && (self->client->ps.eFlags & 0x4000) == 0)
++    // A death can interrupt a slot transition while the old timer is still
++    // nonzero. Only the selected slot owns this event. Never guess a different
++    // item or skip the independent perk handling below.
++    grenadeWeaponIndex = (self->client->ps.weapFlags & 2) != 0
++        ? self->client->ps.offHandIndex : self->client->ps.weapon;
++    if (self->client->ps.grenadeTimeLeft && (self->client->ps.eFlags & 0x4000) == 0
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        && grenadeWeaponIndex != 0 && grenadeWeaponIndex < BG_GetNumWeapons()
++#endif
++        )
+     {
+-        if ((self->client->ps.weapFlags & 2) != 0)
+-            grenadeWeaponIndex = self->client->ps.offHandIndex;
+-        else
+-            grenadeWeaponIndex = self->client->ps.weapon;
+         launchvel[0] = G_crandom();
+         launchvel[1] = G_crandom();
+         launchvel[2] = G_crandom();
+diff --git a/src/game_mp/g_main_mp.cpp b/src/game_mp/g_main_mp.cpp
+index 91890cb..80a442d 100644
+--- a/src/game_mp/g_main_mp.cpp
++++ b/src/game_mp/g_main_mp.cpp
+@@ -1,3 +1,6 @@
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++#include <client/bo1_zm_end.h>
++#endif
+ #include <bit>
+ #ifdef KISAK_SP
+ #include <game/actor_badplace.h>
+@@ -901,6 +904,9 @@ void __cdecl    G_InitGame(int levelTime, int randomSeed, int restart, int regis
+     G_CheckpointInit_SP();
+     g_zombiesEndGameRequested.store(false);
+     g_zombiesEndGameSent.store(false);
++#ifdef BO1_LOCAL_MODULES
++    bo1zm::match.reset();
++#endif
+ #endif
+     if ( !Dvar_GetBool("sv_cheats") && !restart )
+         Dvar_SetCheatState();

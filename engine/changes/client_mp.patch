@@ -1,8 +1,8 @@
 diff --git a/src/client_mp/cl_cgame_mp.cpp b/src/client_mp/cl_cgame_mp.cpp
-index 7cae597..84d30c2 100644
+index 7cae597..a63168f 100644
 --- a/src/client_mp/cl_cgame_mp.cpp
 +++ b/src/client_mp/cl_cgame_mp.cpp
-@@ -840,6 +840,91 @@ void __cdecl CL_DrawStretchPicW(
+@@ -840,6 +840,93 @@ void __cdecl CL_DrawStretchPicW(
      }
  }
  
@@ -28,8 +28,10 @@ index 7cae597..84d30c2 100644
 +}
 +static bool collecting;
 +void layoutPass(bool begin) {
-+    collecting=begin && CL_SplitScreenSessionRequested() && CL_SplitGuestHasViewport();
-+    if(begin) {
++    // A host menu suppresses the stock HUD draw. Preserve the last valid
++    // layout for players still in the game; resetFrame handles map changes.
++    collecting=begin && CL_SplitScreenSessionRequested() && !paused(0) && CL_SplitGuestHasViewport();
++    if(collecting) {
 +        used=0;
 +        compassBacking.mat=compassRim.mat=nullptr;
 +    }
@@ -94,7 +96,7 @@ index 7cae597..84d30c2 100644
  void __cdecl CL_DrawStretchPic(
                  const ScreenPlacement *scrPlace,
                  float x,
-@@ -857,6 +942,32 @@ void __cdecl CL_DrawStretchPic(
+@@ -857,6 +944,32 @@ void __cdecl CL_DrawStretchPic(
  {
      if ( !color || color[3] != 0.0 )
      {

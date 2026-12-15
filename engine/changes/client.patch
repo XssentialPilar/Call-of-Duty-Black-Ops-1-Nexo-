@@ -269,10 +269,10 @@ index 4c392dd..ac8ca32 100644
              return (y - scrPlace->realViewportBase[1]) / scrPlace->scaleVirtualToFull[1];
          case 5:
 diff --git a/src/client/splitscreen.cpp b/src/client/splitscreen.cpp
-index d53f1c3..01d9b8a 100644
+index d53f1c3..08a4d98 100644
 --- a/src/client/splitscreen.cpp
 +++ b/src/client/splitscreen.cpp
-@@ -1,7 +1,10 @@
+@@ -1,7 +1,11 @@
  #ifdef KISAK_NX
  #include <nx/nx_stall_scope.h>
  #endif
@@ -280,11 +280,12 @@ index d53f1c3..01d9b8a 100644
 +#include <client/bo1_layout.h>
 +#ifdef BO1_LOCAL_MODULES
 +#include <win32/native4_qa.h>
++#include <ui/bo1_buttons.h>
 +#endif
  #include <universal/assertive.h>
  #include <ui/ui_main.h>
  #include <qcommon/com_clients.h>
-@@ -119,17 +122,28 @@ const char *__cdecl CL_ControllerIndex_GetUsername()
+@@ -119,17 +123,28 @@ const char *__cdecl CL_ControllerIndex_GetUsername()
  #include <universal/com_workercmds.h>
  #include <gfx_d3d/r_rendercmds.h>
  #include <universal/com_math_anglevectors.h>
@@ -317,7 +318,7 @@ index d53f1c3..01d9b8a 100644
      char path[MAX_PATH];
      const DWORD length = GetModuleFileNameA(nullptr, path, sizeof(path));
      if (!length || length >= sizeof(path))
-@@ -145,14 +159,15 @@ void CL_SplitGuestLog(const char *event)
+@@ -145,14 +160,15 @@ void CL_SplitGuestLog(const char *event)
      FILE *file = std::fopen(path, "a");
      if (!file)
          return;
@@ -336,7 +337,7 @@ index d53f1c3..01d9b8a 100644
          const char *guestName = "(connecting)";
          if (svs.clients && com_maxclients && state >= CA_PRIMED
              && connection.clientNum >= 0 && connection.clientNum < com_maxclients->current.integer)
-@@ -175,9 +190,9 @@ void CL_SplitGuestLog(const char *event)
+@@ -175,9 +191,9 @@ void CL_SplitGuestLog(const char *event)
                  ? svs.clients[connection.clientNum].header.state : -1);
  #endif
      }
@@ -348,7 +349,7 @@ index d53f1c3..01d9b8a 100644
          std::fprintf(file, "  guest_hud weapon=%u weapon_state=%d weapon_flags=%x hint=%d hint_string=%d host_mode=%d\n",
              static_cast<unsigned int>(ps.weapon), ps.weaponstate, ps.weapFlags,
              ps.cursorHint, ps.cursorHintString, CG_GetLocalClientGlobals(0)->predictedPlayerState.pm_type);
-@@ -200,17 +215,17 @@ int CL_SplitGuestExpectedPlayers()
+@@ -200,17 +216,17 @@ int CL_SplitGuestExpectedPlayers()
      const bool supported = !Dvar_GetBool("onlinegame") && !std::strncmp(map, "mp_", 3);
  #endif
      return CL_SplitScreenSessionRequested() && Dvar_GetBool("systemlink")
@@ -369,7 +370,7 @@ index d53f1c3..01d9b8a 100644
  {
  #ifdef KISAK_SP
      return CL_SplitGuestHasView();
-@@ -224,18 +239,28 @@ bool CL_SplitGuestHasViewport()
+@@ -224,18 +240,28 @@ bool CL_SplitGuestHasViewport()
  #endif
  }
  
@@ -404,7 +405,7 @@ index d53f1c3..01d9b8a 100644
  #ifndef KISAK_SP
              || CL_SplitGuestOwnsMenu() /* waiting spectators still need a menu draw target */
  #endif
-@@ -259,7 +284,7 @@ bool CL_SplitGuestGetWorldCamera(float *origin, float (*axis)[3])
+@@ -259,7 +285,7 @@ bool CL_SplitGuestGetWorldCamera(float *origin, float (*axis)[3])
          AnglesToAxis(angles, axis);
          return true;
      }
@@ -413,7 +414,7 @@ index d53f1c3..01d9b8a 100644
      std::memcpy(origin, player.origin, sizeof(player.origin));
      origin[2] += player.viewHeightCurrent;
      if (!CL_SplitGuestGetViewAngles(angles))
-@@ -268,22 +293,23 @@ bool CL_SplitGuestGetWorldCamera(float *origin, float (*axis)[3])
+@@ -268,22 +294,23 @@ bool CL_SplitGuestGetWorldCamera(float *origin, float (*axis)[3])
      return true;
  }
  
@@ -442,7 +443,7 @@ index d53f1c3..01d9b8a 100644
          listening = false;
      }
  }
-@@ -291,41 +317,43 @@ void CL_SplitGuestUpdateSound()
+@@ -291,41 +318,43 @@ void CL_SplitGuestUpdateSound()
  void CL_SplitGuestApplyHostViewport(refdef_s *view)
  {
      LocalClientViewport bounds;
@@ -496,7 +497,7 @@ index d53f1c3..01d9b8a 100644
      std::memcpy(view.vieworg, player.origin, sizeof(view.vieworg));
      view.vieworg[2] += player.viewHeightCurrent;
      view.playerTeleported = !s_splitGuestViewSubmitted;
-@@ -336,9 +364,9 @@ void CL_SplitGuestRender()
+@@ -336,9 +365,9 @@ void CL_SplitGuestRender()
          std::memcpy(angles, player.viewangles, sizeof(angles));
      AnglesToAxis(angles, view.viewaxis);
      view.yaw = angles[1];
@@ -508,7 +509,15 @@ index d53f1c3..01d9b8a 100644
          angles, sizeof(angles));
      view.useScissorViewport = false;
      view.extraCamPosValid = false;
-@@ -350,14 +378,14 @@ void CL_SplitGuestRender()
+@@ -346,18 +375,22 @@ void CL_SplitGuestRender()
+     // This pass draws the already submitted world from a different camera.
+     // The primary still owns entity models/FX; no second CG_Init or simulation.
+     view.localClientNum = 0;
++#ifdef BO1_LOCAL_MODULES
++    view.blurRadius = bo1pad::pauseBlur(N4_Slot());
++#else
+     view.blurRadius = 0.0f;
++#endif
      std::memset(&view.doubleVision, 0, sizeof(view.doubleVision));
      std::memset(&view.saveScreenFx, 0, sizeof(view.saveScreenFx));
      CL_SplitGuestApplyVision(&view);
@@ -526,7 +535,7 @@ index d53f1c3..01d9b8a 100644
      }
  }
  
-@@ -367,21 +395,21 @@ static void CL_SplitGuestDrainPackets()
+@@ -367,21 +400,21 @@ static void CL_SplitGuestDrainPackets()
      msg_t message;
      netadr_t from;
      MSG_Init(&message, data, sizeof(data));
@@ -555,7 +564,7 @@ index d53f1c3..01d9b8a 100644
      }
      CL_SplitGuestLog("Removing guest");
      CL_SplitGuestResetMenu();
-@@ -394,16 +422,16 @@ void CL_SplitGuestRemove(bool notifyServer)
+@@ -394,16 +427,16 @@ void CL_SplitGuestRemove(bool notifyServer)
      CG_SplitGuestFreeViewmodel();
      // Do not use CL_Disconnect: its audio/profile/cinematic teardown is shared.
      if (clientConnections)
@@ -577,7 +586,7 @@ index d53f1c3..01d9b8a 100644
  {
      // A full map load retains the server's network clients. Retire the old
      // local guest before its client state is cleared, otherwise its new join
-@@ -412,7 +440,7 @@ void CL_SplitGuestBeginMap()
+@@ -412,7 +445,7 @@ void CL_SplitGuestBeginMap()
      if (s_splitGuestConnected && com_sv_running->current.enabled && svs.clients
          && clientConnections && com_maxclients)
      {
@@ -586,7 +595,7 @@ index d53f1c3..01d9b8a 100644
          // The qport and return queue identify P2 even before its first
          // gamestate assigns clientNum. Never retire the host or a remote peer.
          for (int slot = 0; slot < com_maxclients->current.integer; ++slot)
-@@ -422,7 +450,7 @@ void CL_SplitGuestBeginMap()
+@@ -422,7 +455,7 @@ void CL_SplitGuestBeginMap()
              const auto &channel = serverGuest->header.netchan;
              if (serverGuest->header.state >= CS_CONNECTED && channel.qport == connection.qport
                  && channel.remoteAddress.type == NA_LOOPBACK
@@ -595,7 +604,7 @@ index d53f1c3..01d9b8a 100644
              {
                  CL_SplitGuestLog("Retiring old local server guest before map reload");
                  SV_DropClient(serverGuest, "EXE_DISCONNECTED", false, false);
-@@ -430,7 +458,7 @@ void CL_SplitGuestBeginMap()
+@@ -430,7 +463,7 @@ void CL_SplitGuestBeginMap()
              }
          }
      }
@@ -604,7 +613,7 @@ index d53f1c3..01d9b8a 100644
      s_splitGuestAutoAttempted = false;
  }
  
-@@ -456,13 +484,13 @@ static void CL_SplitGuestAdd_f()
+@@ -456,13 +489,13 @@ static void CL_SplitGuestAdd_f()
      const bool supportedMap = !Dvar_GetBool("onlinegame") && Dvar_GetBool("systemlink")
          && !std::strncmp(Dvar_GetString("mapname"), "mp_", 3);
  #endif
@@ -620,7 +629,7 @@ index d53f1c3..01d9b8a 100644
      {
          CL_SplitGuestLog("Add rejected: fewer than two allocated local clients");
          Com_Printf(14, "Two local-client slots were not allocated; restart with the experimental build.\n");
-@@ -471,13 +499,13 @@ static void CL_SplitGuestAdd_f()
+@@ -471,13 +504,13 @@ static void CL_SplitGuestAdd_f()
      CL_SplitGuestDrainPackets();
      CL_SplitGuestResetInput();
      CL_SplitGuestResetPresentation();
@@ -640,7 +649,7 @@ index d53f1c3..01d9b8a 100644
      const unsigned int hostQport = static_cast<unsigned int>(clientConnections[0].qport) & 0xFFFF;
      unsigned int qport = 1 + ((hostQport + ++s_splitGuestSerial) % 65535);
      if (qport == hostQport)
-@@ -489,13 +517,16 @@ static void CL_SplitGuestAdd_f()
+@@ -489,13 +522,16 @@ static void CL_SplitGuestAdd_f()
      guest->connectTime = cls.realtime - 3000;
      guest->lastPacketSentTime = -9999;
      NET_StringToAdr("localhost", &guest->serverAddress);
@@ -661,7 +670,7 @@ index d53f1c3..01d9b8a 100644
      Com_Printf(14, "Local guest connecting (qport %u). Separate gamepad input; the second camera opens when the guest spawns.\n", qport);
  }
  
-@@ -503,6 +534,7 @@ bool CL_SplitGuestPrime(int localClientNum)
+@@ -503,6 +539,7 @@ bool CL_SplitGuestPrime(int localClientNum)
  {
      if (!CL_IsSplitGuest(localClientNum))
          return false;
@@ -669,7 +678,7 @@ index d53f1c3..01d9b8a 100644
      CL_SetLocalClientConnectionState(localClientNum, CA_PRIMED);
      CL_SendPureChecksums(localClientNum);
      CL_WritePacket(localClientNum);
-@@ -510,13 +542,13 @@ bool CL_SplitGuestPrime(int localClientNum)
+@@ -510,13 +547,13 @@ bool CL_SplitGuestPrime(int localClientNum)
      return true;
  }
  
@@ -686,7 +695,7 @@ index d53f1c3..01d9b8a 100644
  {
      CL_SplitGuestLog("Status requested");
      if (!s_splitGuestConnected)
-@@ -524,19 +556,19 @@ static void CL_SplitGuestStatus_f()
+@@ -524,19 +561,19 @@ static void CL_SplitGuestStatus_f()
          Com_Printf(14, "No local guest. Choose Split-Screen from the frontend menu.\n");
          return;
      }
@@ -711,7 +720,7 @@ index d53f1c3..01d9b8a 100644
  {
  #ifdef KISAK_NX
      NX_STALL_SCOPED("P2 network/input frame");
-@@ -544,12 +576,12 @@ void CL_SplitGuestFrame()
+@@ -544,12 +581,12 @@ void CL_SplitGuestFrame()
  
      if (s_splitGuestConnected && !CL_SplitScreenSessionRequested())
      {
@@ -727,7 +736,7 @@ index d53f1c3..01d9b8a 100644
          && CL_GetLocalClientConnectionState(0) >= CA_PRIMED)
      {
          CL_SplitScreenSessionActivated();
-@@ -562,15 +594,18 @@ void CL_SplitGuestFrame()
+@@ -562,15 +599,18 @@ void CL_SplitGuestFrame()
      if (!com_sv_running->current.enabled || CL_GetLocalClientConnectionState(0) < CA_PRIMED)
      {
          CL_SplitGuestLog("Host stopped or left active play");
@@ -753,7 +762,7 @@ index d53f1c3..01d9b8a 100644
      if (state != lastState || (guest->snap.valid && guest->snap.ps.pm_type != lastPlayerMode)
          || static_cast<unsigned int>(cls.realtime - lastReportTime) >= 1000)
      {
-@@ -585,17 +620,17 @@ void CL_SplitGuestFrame()
+@@ -585,17 +625,17 @@ void CL_SplitGuestFrame()
          {
              CL_SplitGuestLog("Join timed out");
              Com_PrintWarning(14, "Local guest connection timed out.\n");
@@ -774,7 +783,7 @@ index d53f1c3..01d9b8a 100644
          return;
      }
      if (connection->lastPacketTime > 0
-@@ -603,7 +638,7 @@ void CL_SplitGuestFrame()
+@@ -603,7 +643,7 @@ void CL_SplitGuestFrame()
      {
          CL_SplitGuestLog("Snapshot timeout");
          Com_PrintWarning(14, "Local guest stopped receiving snapshots; removing it without dropping the host.\n");
@@ -783,7 +792,7 @@ index d53f1c3..01d9b8a 100644
          return;
      }
      // Consume this connection's reliable sequence without running UI/CSC
-@@ -633,17 +668,17 @@ void CL_SplitGuestFrame()
+@@ -633,17 +673,17 @@ void CL_SplitGuestFrame()
          {
              CL_SplitGuestLog("Server sent a reliable disconnect");
              Com_PrintWarning(14, "Server removed the local guest: %s\n", text + 1);
@@ -804,7 +813,7 @@ index d53f1c3..01d9b8a 100644
              CL_SplitGuestLog("First active snapshot received");
              Com_Printf(14, "Local guest received its first active snapshot, entity %d.\n", connection->clientNum);
          }
-@@ -660,19 +695,39 @@ void CL_SplitGuestFrame()
+@@ -660,19 +700,39 @@ void CL_SplitGuestFrame()
          command.forwardmove = command.rightmove = 0;
          CL_SplitGuestBuildInput(&command, &guest->snap.ps, cls.realtime, cls.frametime,
              guest->snap.valid && state >= CA_ACTIVE);
@@ -846,7 +855,7 @@ index d53f1c3..01d9b8a 100644
  }
  
  static cmd_function_s s_splitGuestRemoveCommand;
-@@ -687,4 +742,105 @@ void CL_SplitGuestRegisterCommands()
+@@ -687,4 +747,105 @@ void CL_SplitGuestRegisterCommands()
      Cmd_AddCommandInternal("splitguest_remove", CL_SplitGuestRemove_f, &s_splitGuestRemoveCommand);
      Cmd_AddCommandInternal("splitguest_status", CL_SplitGuestStatus_f, &s_splitGuestStatusCommand);
  }
@@ -953,7 +962,7 @@ index d53f1c3..01d9b8a 100644
 +}
  #endif
 diff --git a/src/client/splitscreen.h b/src/client/splitscreen.h
-index 6ab46e6..776b505 100644
+index 6ab46e6..8dcdd74 100644
 --- a/src/client/splitscreen.h
 +++ b/src/client/splitscreen.h
 @@ -11,8 +11,7 @@ void __cdecl CL_LocalClients_SetAllUsedActive();
@@ -1009,18 +1018,41 @@ index 6ab46e6..776b505 100644
  bool CL_SplitScreenSessionRequested();
  void CL_SplitScreenResetSession();
  void CL_SplitScreenFrontendEntered();
+@@ -55,6 +70,7 @@ bool CL_SplitGuestOwnsMenu();
+ bool CL_SplitGuestMenuAcceptsUiInput();
+ bool CL_SplitGuestMenuBlocksInput();
+ void CL_SplitGuestResetMenu();
++bool CL_SplitGuestPauseResponse(const char *response);
+ bool CL_SplitGuestMenuResponse(const char *menu, const char *response);
+ void CL_SplitGuestHandleMenuCommand(const char *text);
+ void CL_SplitGuestMenuFrame();
 diff --git a/src/client/splitscreen_input.cpp b/src/client/splitscreen_input.cpp
-index b67e98d..c1ce42c 100644
+index b67e98d..5ec16f4 100644
 --- a/src/client/splitscreen_input.cpp
 +++ b/src/client/splitscreen_input.cpp
-@@ -1,3 +1,6 @@
+@@ -1,3 +1,11 @@
 +#ifdef BO1_LOCAL_MODULES
 +#include <ui/bo1_buttons.h>
++#include "bo1_guest_keys.h"
++#include <cgame_mp/cg_local_mp.h>
++#include <cgame_mp/cg_main_mp.h>
++#include <cgame_mp/cg_consolecmds_mp.h>
++#include <cgame_mp/cg_scoreboard_mp.h>
 +#endif
  #include "splitscreen.h"
  #include <aim_assist/aim_assist.h>
  #include <client/client.h>
-@@ -34,9 +37,11 @@ struct SplitGuestInputState
+@@ -22,6 +30,9 @@ struct SplitGuestInputState
+     float serverYaw = 0.0f, deltaYaw = 0.0f;
+     float rawAngles[3]{}, viewAngles[3]{};
+     unsigned int previous = 0, suppressed = 0;
++#ifdef BO1_LOCAL_MODULES
++    bo1guest::Controls controls{};
++#endif
+     int stance = 0, stancePressTime = 0, oldStance = 0;
+     bool stanceHeld = false, adsToggle = false;
+     unsigned int weapon = 0, authoritativeWeapon = 0;
+@@ -34,9 +45,11 @@ struct SplitGuestInputState
      int commandTime = 0, acknowledgedTime = 0, weaponState = -1;
      unsigned int buttons[2]{};
  };
@@ -1034,7 +1066,7 @@ index b67e98d..c1ce42c 100644
  
  void CL_SplitGuestSelectWeapon(unsigned int weapon)
  {
-@@ -66,7 +71,9 @@ void CL_SplitGuestResetInput()
+@@ -66,7 +79,9 @@ void CL_SplitGuestResetInput()
  
  bool CL_SplitGuestOwnsController(int port)
  {
@@ -1045,7 +1077,17 @@ index b67e98d..c1ce42c 100644
  }
  
  static float SplitGuestNormalizeAngle(float angle)
-@@ -115,13 +122,13 @@ static void SplitGuestUpdateAxes(int port, bool connected)
+@@ -91,6 +106,9 @@ static unsigned int SplitGuestBindingActions(const char *binding)
+             return std::strlen(command) == static_cast<size_t>(end - binding)
+                 && !I_strnicmp(binding, command, static_cast<int>(end - binding));
+         };
++#ifdef BO1_LOCAL_MODULES
++        actions |= bo1guest::action(binding,end);
++#endif
+         if (is("+gostand")) actions |= 1u << 0;
+         if (is("+stance")) actions |= 1u << 1;
+         if (is("+usereload") || is("+activate") || is("+reload")) actions |= 1u << 2;
+@@ -115,37 +133,90 @@ static void SplitGuestUpdateAxes(int port, bool connected)
  {
      // Native CL_GamepadAxisValue applies the regular thumbstick layout and
      // linear/squared response curve to a private set of physical axis values.
@@ -1061,16 +1103,79 @@ index b67e98d..c1ce42c 100644
      }
  }
  
-@@ -137,7 +144,7 @@ static unsigned int SplitGuestHeldActions(int port)
+ static unsigned int SplitGuestHeldActions(int port)
+ {
+     const GamePadButton buttons[] = {GPAD_A, GPAD_B, GPAD_X, GPAD_Y, GPAD_L3, GPAD_R3,
+-        GPAD_L_SHLDR, GPAD_R_SHLDR, GPAD_L_TRIG, GPAD_R_TRIG, GPAD_UP, GPAD_DOWN, GPAD_LEFT, GPAD_RIGHT};
++        GPAD_L_SHLDR, GPAD_R_SHLDR, GPAD_L_TRIG, GPAD_R_TRIG, GPAD_UP, GPAD_DOWN, GPAD_LEFT, GPAD_RIGHT, GPAD_BACK};
+     const int keys[] = {K_BUTTON_A, K_BUTTON_B, K_BUTTON_X, K_BUTTON_Y, K_BUTTON_LSTICK,
+         K_BUTTON_RSTICK, K_BUTTON_LSHLDR, K_BUTTON_RSHLDR, K_BUTTON_LTRIG, K_BUTTON_RTRIG,
+-        K_DPAD_UP, K_DPAD_DOWN, K_DPAD_LEFT, K_DPAD_RIGHT};
++        K_DPAD_UP, K_DPAD_DOWN, K_DPAD_LEFT, K_DPAD_RIGHT, K_BUTTON_BACK};
++    static_assert(sizeof(keys)/sizeof(*keys)==sizeof(buttons)/sizeof(*buttons));
+     unsigned int held = 0;
+     for (unsigned int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i)
          if (GPad_GetButton(port, buttons[i]) > 0.15)
++        {
++#ifdef BO1_LOCAL_MODULES
++            if (keys[i]==K_DPAD_UP) held |= bo1guest::up;
++            if (keys[i]==K_DPAD_DOWN) held |= bo1guest::down;
++#endif
              for (int binding = 0; binding < 2; ++binding)
                  held |= SplitGuestBindingActions(Key_GetBinding(0, keys[i], binding));
 -    if (CL_GamepadAxisValue(1, GPAD_VIRTAXIS_ATTACK) > 0.15) held |= 1u << 9;
++        }
 +    if (CL_GamepadAxisValue(N4_Slot(), GPAD_VIRTAXIS_ATTACK) > 0.15) held |= 1u << 9;
      return held;
  }
  
-@@ -145,7 +152,7 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
++#ifdef BO1_LOCAL_MODULES
++static void SplitGuestControls(SplitGuestInputState &input, usercmd_s *command,
++    const playerState_s *player, unsigned held, unsigned pressed, int realtime, bool available, bool live, bool reset)
++{
++    const int k=N4_Slot();
++    auto *cg=CG_GetLocalClientGlobals(k);
++    const auto &cl=clients[k];
++    if(reset) {
++        cg->lastActionSlotTime=0;
++        cg->weaponLatestPrimaryIdx=0;
++    }
++    const bool ready=available && cg->nextSnap && cg->localClientNum==k
++        && cg->nextSnap->ps.clientNum==player->clientNum;
++    const bool fresh=!cl.cmdNumber || command->serverTime>cl.cmds[cl.cmdNumber & 127].serverTime;
++    const unsigned actions=input.controls.update(held,pressed,ready,live,fresh);
++    if(input.controls.visible!=bool(cg->showScores)) {
++        if(input.controls.visible) CG_ScoresDown(k);
++        else CG_ScoresUp(k);
++    }
++    if(input.controls.visible) {
++        if(pressed&bo1guest::up) CG_ScrollScoreboardUp(cg);
++        else if(pressed&bo1guest::down) CG_ScrollScoreboardDown(cg);
++    }
++    if(!actions)return;
++    // Use the same snapshot and current selection as this seat's outgoing
++    // command. The guest does not have a separate CG_DrawActiveFrame pass.
++    cg->predictedPlayerState=*player;
++    cg->weaponSelect=input.weapon;
++    cg->extraButton_bits.array[0]=cg->extraButton_bits.array[1]=0;
++    for(int n=0;n<4;++n)
++        if(actions&(bo1guest::first<<n)) CG_ApplyActionSlot(k,n);
++    for(int i=0;i<2;++i) {
++        command->button_bits.array[i]|=cg->extraButton_bits.array[i];
++        cg->extraButton_bits.array[i]=0;
++    }
++    if(cg->weaponSelect!=input.weapon) {
++        s_guestWeaponRequest.valid=false;
++        input.weapon=cg->weaponSelect;
++        input.weaponRequestTime=realtime;
++        input.serverHolstered=false;
++        input.adsToggle=false;
++        command->weapon=static_cast<unsigned short>(input.weapon);
++    }
++}
++#endif
++
+ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
      int realtime, int frameMsec, bool enabled)
  {
      SplitGuestInputState &input = s_guestInput;
@@ -1079,29 +1184,71 @@ index b67e98d..c1ce42c 100644
      const bool reset = !input.initialized || input.client != player->clientNum
          || input.mode != player->pm_type || input.teleport != (player->eFlags & 2)
          || input.spawnCount != player->stats[4];
-@@ -192,9 +199,18 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
+@@ -167,6 +238,9 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
+         input.weapon = input.authoritativeWeapon = player->weapon;
+         input.stance = (player->pm_flags & 1) ? 2 : (player->pm_flags & 2) ? 1 : 0;
+     }
++#ifdef BO1_LOCAL_MODULES
++    const bool reconnect=input.initialized && input.port>=0 && (!input.connected || input.port!=port);
++#endif
+     if (input.port != port)
+     {
+         input.previous = input.suppressed = 0;
+@@ -192,10 +266,27 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
      const bool respawnInput = player->pm_type == 4 || player->pm_type == 9 || player->pm_type == 10;
  #endif
      const bool aimReset = reset || !input.active;
 -    input.active = enabled && !CL_SplitGuestMenuBlocksInput() && input.connected && Dvar_GetBool("gpad_enabled")
 -        && IN_IsForegroundWindow() && !Key_IsCatcherActive(0, -1)
 -        && !UI_IsFullscreen(0) && !Dvar_GetInt("cl_paused")
-+    input.active = enabled &&
+-        && (following || respawnInput || ((player->pm_type <= 3 || player->pm_type == 6 || player->pm_type == 7)
++    const bool available = enabled &&
 +#ifdef BO1_LOCAL_MODULES
 +        !bo1pad::paused(N4_Slot()) &&
 +#endif
 +         !CL_SplitGuestMenuBlocksInput() && input.connected
 +        && (N4_Port(0) < 0 || Dvar_GetBool("gpad_enabled"))
-+        && IN_IsForegroundWindow()
 +#ifdef BO1_LOCAL_MODULES
-+        && (bo1pad::paused(0) || (!Key_IsCatcherActive(0,-1) && !UI_IsFullscreen(0) && !Dvar_GetInt("cl_paused")))
++        && (IN_IsForegroundWindow() || bo1pad::virtualInput(port))
++        && (bo1pad::paused(0)
++#ifndef KISAK_SP
++            // Team/class menus borrow P1's catcher. Only their owner is
++            // blocked above by CL_SplitGuestMenuBlocksInput().
++            || CL_SplitGuestOwnsMenu() || UI_GetActiveMenu(0)==UIMENU_SCOREBOARD
++#endif
++            || (!Key_IsCatcherActive(0,-1) && !UI_IsFullscreen(0) && !Dvar_GetInt("cl_paused")))
 +#else
++        && IN_IsForegroundWindow()
 +        && !Key_IsCatcherActive(0, -1) && !UI_IsFullscreen(0) && !Dvar_GetInt("cl_paused")
 +#endif
-         && (following || respawnInput || ((player->pm_type <= 3 || player->pm_type == 6 || player->pm_type == 7)
++        ;
++    input.active=available && (following || respawnInput || ((player->pm_type <= 3 || player->pm_type == 6 || player->pm_type == 7)
              && !(player->pm_flags & 0x800) && player->weaponstate != 35));
      command->button_bits.array[0] = command->button_bits.array[1] = 0;
-@@ -239,10 +255,10 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
+     command->forwardmove = command->rightmove = command->upmove = 0;
+@@ -203,12 +294,20 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
+     {
+         // A trigger held while a menu is open cannot fire on closing that menu.
+         input.suppressed = held;
+-        input.previous = 0;
++#ifdef BO1_LOCAL_MODULES
++        // A countdown can freeze movement. Score inspection still belongs
++        // to this player. A pause or loss of focus blocks both paths.
++        if(available)input.suppressed &= ~(bo1guest::scores|bo1guest::toggle|bo1guest::navigation);
++#endif
++        if(!available)input.previous = 0;
+         input.stancePressTime = 0;
+         input.stanceHeld = false;
+         input.weapon = player->weapon;
+         input.pendingGrenade = 0;
+     }
++#ifdef BO1_LOCAL_MODULES
++    if(reconnect) input.suppressed|=held;
++#endif
+     input.suppressed &= held;
+     held &= ~input.suppressed;
+     const unsigned int pressed = held & ~input.previous;
+@@ -239,10 +338,10 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
          float sensitivity = Dvar_GetFloat("input_viewSensitivity");
          if (sensitivity < 0.001f)
              sensitivity = 1.0f;
@@ -1116,7 +1263,7 @@ index b67e98d..c1ce42c 100644
          if (held & (1u << 9)) command->button_bits.setBit(0);  // RT: fire
          if (held & (1u << 8)) command->button_bits.setBit(11); // LT: aim
          if (held & (1u << 2)) command->button_bits.setBit(5);  // X: use/reload/revive
-@@ -314,12 +330,12 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
+@@ -314,12 +413,12 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
          if (!offhandActive && !input.serverHolstered && (player->pm_type == 0 || player->pm_type == 1)
              && (!input.weapon || !BG_PlayerHasWeapon(player, input.weapon)))
          {
@@ -1131,11 +1278,24 @@ index b67e98d..c1ce42c 100644
                  input.weapon, !(pressed & (1u << 10)), false, false);
              if (next)
              {
+@@ -386,7 +485,10 @@ void CL_SplitGuestBuildInput(usercmd_s *command, const playerState_s *player,
+         if (viewPitch > down) viewPitch = down;
+         input.rawAngles[0] = viewPitch - player->delta_angles[0];
+     }
+-    input.previous = input.active ? held : 0;
++#ifdef BO1_LOCAL_MODULES
++    SplitGuestControls(input,command,player,held,pressed,realtime,available,input.active && !following && !respawnInput,reset);
++#endif
++    input.previous = available ? held : 0;
+     for (int axis = 0; axis < 3; ++axis)
+     {
+         input.rawAngles[axis] = SplitGuestNormalizeAngle(input.rawAngles[axis]);
 diff --git a/src/client/splitscreen_menu.cpp b/src/client/splitscreen_menu.cpp
-index ae3ac4b..c6f5eda 100644
+index ae3ac4b..9e9c2f8 100644
 --- a/src/client/splitscreen_menu.cpp
 +++ b/src/client/splitscreen_menu.cpp
-@@ -1,4 +1,7 @@
+@@ -1,4 +1,8 @@
++#include <initializer_list>
  #include "splitscreen.h"
 +#ifdef BO1_LOCAL_MODULES
 +#include <ui/bo1_buttons.h>
@@ -1143,7 +1303,7 @@ index ae3ac4b..c6f5eda 100644
  #include <client/client.h>
  #include <qcommon/cmd.h>
  #include <client_mp/cl_cgame_mp.h>
-@@ -23,7 +26,8 @@ struct SplitGuestMenuState
+@@ -23,7 +27,8 @@ struct SplitGuestMenuState
      int blockedFrame = -1, direction = 0, repeatTime = 0;
      unsigned int previous = 0, suppressed = 0;
  };
@@ -1153,7 +1313,7 @@ index ae3ac4b..c6f5eda 100644
  static bool s_guestMenuDrawing = false;
  bool CL_SplitGuestDrawingMenu() { return s_guestMenuDrawing; }
  const char *CL_SplitGuestScriptMainMenu() { return s_guestMenu.mainMenu; }
-@@ -33,8 +37,8 @@ void CL_SplitGuestDrawMenu()
+@@ -33,8 +38,8 @@ void CL_SplitGuestDrawMenu()
      if (!s_guestMenu.owner) return;
      const ScreenPlacement saved = scrPlaceView[0];
      const ScreenPlacement savedFull = scrPlaceFull;
@@ -1164,7 +1324,7 @@ index ae3ac4b..c6f5eda 100644
      s_guestMenuDrawing = true;
      UI_UpdateTime(0, cls.realtime);
      UI_Refresh(0);
-@@ -44,8 +48,14 @@ void CL_SplitGuestDrawMenu()
+@@ -44,8 +49,14 @@ void CL_SplitGuestDrawMenu()
  }
  
  
@@ -1181,7 +1341,7 @@ index ae3ac4b..c6f5eda 100644
  bool CL_SplitGuestMenuBlocksInput()
  {
      return s_guestMenu.owner || s_guestMenu.blockedFrame == cls.realtime;
-@@ -66,14 +76,14 @@ void CL_SplitGuestResetMenu()
+@@ -66,14 +77,14 @@ void CL_SplitGuestResetMenu()
  bool CL_SplitGuestMenuResponse(const char *menu, const char *response)
  {
      if (!s_guestMenu.owner)
@@ -1199,7 +1359,7 @@ index ae3ac4b..c6f5eda 100644
          return true;
      int index = 0;
      while (index < 32 && I_stricmp(CL_GetConfigString(2548 + index), menu))
-@@ -81,9 +91,9 @@ bool CL_SplitGuestMenuResponse(const char *menu, const char *response)
+@@ -81,13 +92,31 @@ bool CL_SplitGuestMenuResponse(const char *menu, const char *response)
      if (index == 32 || std::strlen(response) > 256 || std::strpbrk(response, "\r\n;\""))
          return true;
      char command[384], event[448];
@@ -1212,7 +1372,29 @@ index ae3ac4b..c6f5eda 100644
      CL_SplitGuestLog(event);
      return true;
  }
-@@ -115,7 +125,7 @@ void CL_SplitGuestHandleMenuCommand(const char *text)
+ 
++bool CL_SplitGuestPauseResponse(const char *response)
++{
++    const int k=N4_Slot();
++    if(k<1 || k>=N4_Count() || !CL_IsSplitGuest(k) || !clients ||
++       !clients[k].serverId || !response || CL_SplitGuestOwnsMenu())return false;
++    bool allowed=false;
++    for(auto name:{"changeclass_custom","changeclass_barebones","changeclass_marines","changeclass_opfor","changeteam"})
++        if(!I_stricmp(response,name))allowed=true;
++    if(!allowed)return false;
++    int index=0;
++    while(index<32 && I_stricmp(CL_GetConfigString(2548+index),"class"))++index;
++    if(index==32)return false;
++    char command[96];
++    std::snprintf(command,sizeof command,"mr %d %d %s",clients[k].serverId,index,response);
++    CL_AddReliableCommand(k,command);
++    return true;
++}
++
+ void CL_SplitGuestHandleMenuCommand(const char *text)
+ {
+     if (text[0] == 'v' && (text[1] == ' ' || text[1] == '\t'))
+@@ -115,7 +144,7 @@ void CL_SplitGuestHandleMenuCommand(const char *text)
      char *end = nullptr;
      const long index = std::strtol(text + 2, &end, 10);
      if (end == text + 2 || index < 0 || index >= 32
@@ -1221,7 +1403,7 @@ index ae3ac4b..c6f5eda 100644
          return;
      const char *menu = CL_GetConfigString(2548 + static_cast<int>(index));
      if (I_stricmp(menu, "team_marinesopfor") && I_stricmp(menu, "class")
-@@ -124,8 +134,8 @@ void CL_SplitGuestHandleMenuCommand(const char *text)
+@@ -124,8 +153,8 @@ void CL_SplitGuestHandleMenuCommand(const char *text)
          && I_stricmp(menu, "changeclass_barebones") && I_stricmp(menu, "changeclass_custom"))
          return;
      s_guestMenu.pending = static_cast<int>(index);
@@ -1232,7 +1414,7 @@ index ae3ac4b..c6f5eda 100644
  }
  
  static void SplitGuestMenuKey(int key)
-@@ -136,23 +146,24 @@ static void SplitGuestMenuKey(int key)
+@@ -136,23 +165,24 @@ static void SplitGuestMenuKey(int key)
      s_guestMenu.dispatching = false;
  }
  
@@ -1263,7 +1445,7 @@ index ae3ac4b..c6f5eda 100644
      {
          if (state.owner) CL_SplitGuestResetMenu();
          state.previous = state.suppressed = ~0u;
-@@ -162,7 +173,7 @@ void CL_SplitGuestMenuFrame()
+@@ -162,7 +192,7 @@ void CL_SplitGuestMenuFrame()
          GPAD_UP, GPAD_DOWN, GPAD_LEFT, GPAD_RIGHT};
      unsigned int held = 0;
      for (unsigned int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i)
@@ -1272,12 +1454,12 @@ index ae3ac4b..c6f5eda 100644
      if (state.port != port)
      {
          state.port = port;
-@@ -186,9 +197,12 @@ void CL_SplitGuestMenuFrame()
+@@ -186,9 +216,12 @@ void CL_SplitGuestMenuFrame()
      {
          // A queued P2 class prompt waits until P1 finishes its own menu.
          if (Key_IsCatcherActive(0, -1) || Menu_GetFocused(&UI_GetInfo(0)->uiDC)) return;
 +#ifdef BO1_LOCAL_MODULES
-+        if (state.pending < 0 && CL_SplitScreenSessionRequested()) return;
++        if (bo1pad::paused(N4_Slot()) || (state.pending < 0 && CL_SplitScreenSessionRequested())) return;
 +#endif
          if (state.pending < 0 && !(pressed & 4u)) return;
          state.owner = true;
@@ -1286,7 +1468,7 @@ index ae3ac4b..c6f5eda 100644
          state.blockedFrame = cls.realtime;
          if (state.pending >= 0)
          {
-@@ -202,7 +216,7 @@ void CL_SplitGuestMenuFrame()
+@@ -202,7 +235,7 @@ void CL_SplitGuestMenuFrame()
          }
          else UI_SetActiveMenu(0, UIMENU_INGAME);
          state.previous = state.suppressed = held;
@@ -1295,7 +1477,7 @@ index ae3ac4b..c6f5eda 100644
          return;
      }
      if (state.pending >= 0)
-@@ -220,6 +234,7 @@ void CL_SplitGuestMenuFrame()
+@@ -220,6 +253,7 @@ void CL_SplitGuestMenuFrame()
      constexpr int dpad[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW};
      constexpr int stick[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW};
  #endif
@@ -1303,7 +1485,7 @@ index ae3ac4b..c6f5eda 100644
      if (pressed & 4u) { SplitGuestMenuKey(back); return; }
      if (pressed & 3u)
      {
-@@ -242,6 +257,44 @@ void CL_SplitGuestMenuFrame()
+@@ -242,6 +276,44 @@ void CL_SplitGuestMenuFrame()
      }
      state.direction = direction;
  }
@@ -1348,6 +1530,14 @@ index ae3ac4b..c6f5eda 100644
  #else
  const char *CL_SplitGuestScriptMainMenu() { return ""; }
  bool CL_SplitGuestDrawingMenu() { return false; }
+@@ -251,6 +323,7 @@ bool CL_SplitGuestMenuAcceptsUiInput() { return true; }
+ bool CL_SplitGuestMenuBlocksInput() { return false; }
+ void CL_SplitGuestResetMenu() {}
+ bool CL_SplitGuestMenuResponse(const char *, const char *) { return false; }
++bool CL_SplitGuestPauseResponse(const char *) {return false;}
+ void CL_SplitGuestHandleMenuCommand(const char *) {}
+ void CL_SplitGuestMenuFrame() {}
+ #endif
 diff --git a/src/client/splitscreen_prediction.cpp b/src/client/splitscreen_prediction.cpp
 index 4b650e5..b2dad8a 100644
 --- a/src/client/splitscreen_prediction.cpp
@@ -1676,3 +1866,85 @@ index 254f04a..e150b73 100644
          "setclientbeingusedandprimaryandactive\n"
          "map %s\n", s_splitScreenMap));
      return true;
+diff --git a/src/client/cl_compositing.cpp b/src/client/cl_compositing.cpp
+index 4a711b4..9a57ff7 100644
+--- a/src/client/cl_compositing.cpp
++++ b/src/client/cl_compositing.cpp
+@@ -207,16 +207,49 @@ void __cdecl CL_CompositeEmblemCallback(GfxImage *result)
+         __debugbreak();
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <gfx_d3d/bo1_d3d9_queries.h>
++#include <qcommon/bo1_frame_clock.h>
++extern GfxBackEndData s_backEndData[2];
++static bo1dx::Poll events[bo1dx::count];
++static std::atomic<unsigned> sceneIssued{0},compositeIssued{0},reads{0},submits{0},lostEvents{0};
++void BO1_QuerySummary(char *line,size_t capacity) {
++    snprintf(line,capacity,"D3D9 events scene=%u composite=%u reads=%u flushes=%u failed=%u",
++        sceneIssued.exchange(0),compositeIssued.exchange(0),reads.exchange(0),
++        submits.exchange(0),lostEvents.exchange(0));
++}
++void BO1_ClearFenceReferences() {
++    for(auto &frame:s_backEndData)frame.endFence=nullptr;
++    s_compositingFence=nullptr;
++}
++static unsigned BO1_EventSlot(IDirect3DQuery9 *const *fence) {
++    if(fence==&s_compositingFence)return bo1dx::composite;
++    return fence==&s_backEndData[1].endFence?1:0;
++}
++#endif
+ void __cdecl R_HW_InsertFence(IDirect3DQuery9 **fence)
+ {
+     const char *v1; // eax
+     int hr; // [esp+4h] [ebp-8h]
+ 
++#ifdef BO1_LOCAL_MODULES
++    const unsigned slot=BO1_EventSlot(fence);
++    auto *query=dx.fencePool[slot];
++    if(!query){ *fence=nullptr; return; }
++    hr=query->Issue(D3DISSUE_END);
++    if(hr==D3DERR_DEVICELOST){ ++lostEvents; *fence=nullptr; return; }
++    if(SUCCEEDED(hr)){
++        (slot==bo1dx::composite?compositeIssued:sceneIssued).fetch_add(1,std::memory_order_relaxed);
++        events[slot].issue();
++        *fence=query;
++    }
++#else
+     *fence = dx.fencePool[dx.nextFence];
+     dx.nextFence = (dx.nextFence + 1) % 8;
+     if ( r_logFile && r_logFile->current.integer )
+         RB_LogPrint("(*fence)->Issue( (1 << 0) )\n");
+     hr = (*fence)->Issue(D3DISSUE_END);
++#endif
+     if ( hr < 0 )
+     {
+         ++g_disableRendering;
+@@ -350,6 +383,19 @@ void __cdecl CL_CompositeRender()
+ // LWSS: changed to blops2011
+ bool __cdecl R_HW_IsFencePending(IDirect3DQuery9 *const *fence)
+ {
++#ifdef BO1_LOCAL_MODULES
++    const unsigned slot=BO1_EventSlot(fence);
++    auto *q=*fence;
++    if(!q || q!=dx.fencePool[slot])return false;
++    const auto &clock=BO1Clock::get();
++    return events[slot].pending([q](bool flush){
++        reads.fetch_add(1,std::memory_order_relaxed);
++        if(flush)submits.fetch_add(1,std::memory_order_relaxed);
++        const HRESULT hr=q->GetData(nullptr,0,flush ? D3DGETDATA_FLUSH : 0);
++        if(FAILED(hr))++lostEvents;
++        return int(hr);
++    },BO1Clock::read,clock.hz/1000);
++#else
+     HRESULT hr; // [esp+4h] [ebp-Ch]
+     unsigned int data; // [esp+8h] [ebp-8h] BYREF
+ 
+@@ -363,6 +409,7 @@ bool __cdecl R_HW_IsFencePending(IDirect3DQuery9 *const *fence)
+     {
+         return 0;
+     }
++#endif
+ }
+ 
+ // local variable allocation has failed, the output may be wrong!
