@@ -1,0 +1,369 @@
+diff --git a/src/cgame/cg_weapons.cpp b/src/cgame/cg_weapons.cpp
+--- a/src/cgame/cg_weapons.cpp
++++ b/src/cgame/cg_weapons.cpp
+@@ -5996,6 +5996,17 @@
+     }
+     if ( CG_ShouldPlaySoundOnLocalClient(shot->localClientNum, shot->shooter.handle & 0xFFF, shot->origin, firesound) )
+     {
++#ifdef BO1_LOCAL_MODULES
++        if(CL_SplitScreenSessionRequested() && !shot->isTurret && shot->shooter.field.entIndex<32){
++            const char *first=shot->isLastShotInClip && weaponDef->fireLastSoundPlayer && *weaponDef->fireLastSoundPlayer
++                ?weaponDef->fireLastSoundPlayer:weaponDef->fireSoundPlayer;
++            const char *world=shot->isLastShotInClip && weaponDef->fireLastSound && *weaponDef->fireLastSound
++                ?weaponDef->fireLastSound:weaponDef->fireSound;
++            SND_PlayInternal(firesound,0,1.f,shot->shooter,shot->origin,shot->direction,false,nullptr,
++                first && *first?SND_FindAliasId(first):0,world && *world?SND_FindAliasId(world):0);
++            return;
++        }
++#endif
+         SND_Play(firesound, 0, 1.0, shot->shooter, shot->origin, shot->direction, 0);
+     }
+ }
+diff --git a/src/client/splitscreen.cpp b/src/client/splitscreen.cpp
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -260,8 +260,9 @@
+         && CL_GetLocalClientConnectionState(N4_Slot()) == CA_ACTIVE
+         && clients[N4_Slot()].snap.valid && !(clients[N4_Slot()].snap.snapFlags & 2)
+ #ifdef KISAK_SP
+-        && clients[N4_Slot()].snap.ps.pm_type != 4 /* spectator */
+-        && clients[N4_Slot()].snap.ps.pm_type != 5 /* SP intermission */
++        && clients[0].snap.ps.pm_type != 5 // common results, even if a guest is one snapshot behind
++        && clients[N4_Slot()].snap.ps.pm_type != 5
++        && clients[N4_Slot()].snap.ps.clientNum >= 0 && clients[N4_Slot()].snap.ps.clientNum < 32
+ #endif
+         && (clients[N4_Slot()].snap.ps.clientNum == clientConnections[N4_Slot()].clientNum
+             || ((clients[N4_Slot()].snap.ps.otherFlags & 2) && clients[N4_Slot()].snap.ps.clientNum < 32)
+diff --git a/src/client/splitscreen_input.cpp b/src/client/splitscreen_input.cpp
+--- a/src/client/splitscreen_input.cpp
++++ b/src/client/splitscreen_input.cpp
+@@ -345,6 +345,11 @@
+         const float pitch = static_cast<float>(CL_GamepadAxisValue(N4_Slot(), GPAD_VIRTAXIS_PITCH));
+         command->forwardmove = static_cast<char>(127.0 * CL_GamepadAxisValue(N4_Slot(), GPAD_VIRTAXIS_FORWARD));
+         command->rightmove = static_cast<char>(127.0 * CL_GamepadAxisValue(N4_Slot(), GPAD_VIRTAXIS_SIDE));
++#ifdef BO1_LOCAL_MODULES
++        extern unsigned splitAudioShotUntil;
++        if(N4_BackgroundTest() && N4_Slot()==1 && splitAudioShotUntil && int(splitAudioShotUntil-GetTickCount())>0)
++            command->button_bits.setBit(0);
++#endif
+         if (held & (1u << 9)) command->button_bits.setBit(0);  // RT: fire
+         if (held & (1u << 8)) command->button_bits.setBit(11); // LT: aim
+         if (held & (1u << 2)) command->button_bits.setBit(5);  // X: use/reload/revive
+diff --git a/src/sound/snd.cpp b/src/sound/snd.cpp
+--- a/src/sound/snd.cpp
++++ b/src/sound/snd.cpp
+@@ -488,6 +488,9 @@
+     p_lengthNotifyInfo->data[3] = 0;
+     p_lengthNotifyInfo->count = 0;
+     voice->sndEnt.handle = SndStartAliasInfo->sndEnt.handle;
++#ifdef BO1_LOCAL_MODULES
++    voice->splitShot=PlayerAudio::shotTarget;
++#endif
+     voice->group = (SndStartAliasInfo->alias->flags & 0x3F0000) >> 16;
+     voice->volModStart = SndStartAliasInfo->volModStart;
+     voice->alias = SndStartAliasInfo->alias;
+@@ -821,7 +824,14 @@
+             voice->entity_update = SND_ENTITY_UPDATE_NEVER;
+             voice->positionUpdated = 1;
+             Vec3Clear(voice->position);
+-            Vec3Clear(voice->offset);
++#ifdef BO1_LOCAL_MODULES
++            // Non-spatial aliases never use an entity offset. Keep the
++            // source point for the other listeners in a split session.
++            if (voice->splitShot || SND_ActiveListenerCount()>1)
++                Vec3Copy(startPosition, voice->offset);
++            else
++#endif
++                Vec3Clear(voice->offset);
+             Vec3Clear(voice->velocity);
+             AxisClear(voice->orientation);
+             return;
+diff --git a/src/sound/snd.h b/src/sound/snd.h
+--- a/src/sound/snd.h
++++ b/src/sound/snd.h
+@@ -361,10 +361,11 @@
+         bool timescale;
+         bool positionUpdated;
+         bool pitchShift;
+-        // padding byte
+-        // padding byte
+-        // padding byte
+-        // padding byte
++#ifdef BO1_LOCAL_MODULES
++        // +seat (1-based) = first person, -seat = the remote report.
++        // Uses the existing alignment gap before the sample cursor.
++        int splitShot;
++#endif
+         __int64 played;
+ };
+ 
+@@ -668,6 +669,10 @@
+         float position[3];
+         float direction[3];
+         snd_playback *playback;
++#ifdef BO1_LOCAL_MODULES
++        // Kept together so the audio thread decides from one routing snapshot.
++        unsigned playerShot,worldShot;
++#endif
+ };
+ 
+ struct snd_stop_alias_context // sizeof=0x8
+diff --git a/src/sound/snd_driver_xaudio2.cpp b/src/sound/snd_driver_xaudio2.cpp
+--- a/src/sound/snd_driver_xaudio2.cpp
++++ b/src/sound/snd_driver_xaudio2.cpp
+@@ -27,6 +27,7 @@
+ 
+ SoundState g_sd;
+ #ifdef BO1_LOCAL_MODULES
++#include "snd_local.h"
+ #include "bo1_audio.inl"
+ #endif
+ char sd_xa2_device_names[16][256];
+diff --git a/src/sound/snd_public_async.cpp b/src/sound/snd_public_async.cpp
+--- a/src/sound/snd_public_async.cpp
++++ b/src/sound/snd_public_async.cpp
+@@ -33,7 +33,11 @@
+                 const float *position,
+                 const float *direction,
+                 bool notify,
+-                snd_playback *playback)
++                snd_playback *playback
++#ifdef BO1_LOCAL_MODULES
++                , unsigned playerShot, unsigned worldShot
++#endif
++                )
+ {
+     snd_command *cmd; // [esp+44h] [ebp-4h]
+ 
+@@ -85,6 +89,10 @@
+         {
+             cmd->type = SND_COMMAND_PLAY;
+             cmd->context.play.alias = id;
++#ifdef BO1_LOCAL_MODULES
++            cmd->context.play.playerShot=playerShot;
++            cmd->context.play.worldShot=worldShot;
++#endif
+             cmd->context.play.fadeTimeMs = fadeTimeMs;
+             cmd->context.play.attenuation = attenuation;
+             cmd->context.play.entHandle = entHandle;
+diff --git a/src/sound/snd_public_async.h b/src/sound/snd_public_async.h
+--- a/src/sound/snd_public_async.h
++++ b/src/sound/snd_public_async.h
+@@ -11,7 +11,11 @@
+                 const float *position,
+                 const float *direction,
+                 bool notify,
+-                snd_playback *playback);
++                snd_playback *playback
++#ifdef BO1_LOCAL_MODULES
++                , unsigned playerShot=0, unsigned worldShot=0
++#endif
++                );
+ void __cdecl SND_Play(
+                 unsigned int id,
+                 int fadeTimeMs,
+diff --git a/src/sound/snd_public_async_q.cpp b/src/sound/snd_public_async_q.cpp
+--- a/src/sound/snd_public_async_q.cpp
++++ b/src/sound/snd_public_async_q.cpp
+@@ -1,4 +1,7 @@
+ #include "snd_public_async_q.h"
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_audio.h"
++#endif
+ 
+ #include <cstring>
+ #include <win32/win_common.h>
+@@ -331,6 +334,10 @@
+                 goto LABEL_65;
+             break;
+         case SND_COMMAND_PLAY:
++#ifdef BO1_LOCAL_MODULES
++            if((cmd->context.play.playerShot || cmd->context.play.worldShot) &&
++               PlayerAudio::playShot(cmd->context.play))goto LABEL_65;
++#endif
+             //PIXBeginNamedEvent(-1, "SNDL_Play");
+             SNDL_Play(
+                 cmd->context.play.alias,
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -43,6 +43,8 @@
+ #ifdef BO1_LOCAL_MODULES
+ namespace bo1pad {void freeze();}
+ extern unsigned splitSoundMarkers;
++static bool routesChecked;
++unsigned splitAudioShotUntil;
+ #endif
+ namespace
+ {
+@@ -1084,7 +1086,7 @@
+             if(now-enter>103000){step=102;Cbuf_AddText(0,"quit\n");}
+             return;
+         }
+-        if (std::getenv("NEXO_QA_ZM_END") && bo1pad::preview() && clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE) {
++        if ((!std::getenv("NEXO_QA_AUDIO") || routesChecked) && std::getenv("NEXO_QA_ZM_END") && bo1pad::preview() && clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE) {
+             static bool gameOver=false, results=false;
+             static unsigned restart=0;
+             static unsigned started=0, checked=0, lastChange=0, counter=0, lastMask=~0u;
+@@ -1097,7 +1099,12 @@
+             static unsigned endAt=0, confirmed=0;
+             if(end && !table && !gameOver) { gameOver=true;endAt=now; }
+             if(table && gameOver && !confirmed) N4_TestFailure("zm-end not observed");
+-            if(table && gameOver)results=true;
++            if(table && gameOver){
++                static unsigned tableStarted=now;
++                results=true;
++                static bool external=false;
++                if(routesChecked && now-tableStarted>1200 && !external){external=true;PlayerDisplay::testPhoto(21);}
++            }
+             if(results && !end && clients[0].snap.ps.pm_type==0){
+                 if(!restart)restart=now;
+                 if(now-restart>2200){BO1_Trace("zm-end reset OK");Cbuf_AddText(0,"quit\n");step=102;return;}
+@@ -1168,9 +1175,11 @@
+             static bool banner=false;
+             if(results && table && !banner && now-results>1150) {
+                 banner=true;
++                PlayerDisplay::testPhoto(20);
+                 BO1_CaptureMenu("mpend");
+             }
+             if(results && table && !captured && now-results>6200) {
++                PlayerDisplay::testPhoto(21);
+                 BO1_CaptureMenu("mpresults");
+                 captured=true;
+                 if(!rotate){step=101;when=now;return;}
+@@ -1316,16 +1325,25 @@
+                 BO1_Trace(note);
+                 if (snapshot.ps.pm_type==0 && !entered) entered=now;
+ #ifdef BO1_LOCAL_MODULES
++                if(routesChecked)return;
+                 if(entered && bo1pad::preview() && std::getenv("NEXO_QA_AUDIO") && bo1pad::playing()){
+-                    static int phase=0, base=0, dest=1, other=1;
++                    static int phase=0, base=0, dest=1, other=1, external=0;
++                    const bool tv=!strcmp(std::getenv("NEXO_QA_DISPLAYS"),"tv");
+                     if(now-entered<3500)return;
+                     auto fail=[&](const char *why){BO1_Trace(why);N4_TestFailure(why);step=101;when=now;};
+                     if(PlayerDisplay::error()){fail("output creation or presentation failed");return;}
+                     if(phase==0){
++                        splitAudioShotUntil=0;
+                         base=PlayerDisplay::current(0);if(PlayerAudio::count()<2){fail("no secondary audio");return;}
+                         for(int i=1;i<PlayerAudio::count();++i)
+                             if(strstr(PlayerAudio::item(i).name,"SAMSUNG"))dest=i;
+                         other=dest==1 && PlayerAudio::count()>2?2:1;
++                        external=base;
++                        if(tv){
++                            for(int i=0;i<PlayerDisplay::count();++i)if(i!=base)external=i;
++                            if(external==base){fail("no external screen");return;}
++                            PlayerDisplay::choose(1,external);
++                        }
+                         bo1pad::vote(1);
+                         if(!bo1pad::paused(1)){fail("guest not paused");return;}
+                     } else if(phase==1){
+@@ -1341,6 +1359,18 @@
+                         }
+                         if(!found || s.context.openMenuCount!=2){fail("guest settings entry failed");return;}
+                     } else if(phase==2){
++                        if(tv){
++                            auto &s=bo1pad::seats[1];auto *m=Menu_GetFocused(&s.context);
++                            for(int n=0;n<32;++n){
++                                int i=m->cursorItem[0];
++                                if(i>=0 && i<m->itemCount && HasAction(m->items[i],"open options_sound ;")){
++                                    bo1pad::guestKey(1,1);break;
++                                }
++                                bo1pad::guestKey(1,8);
++                            }
++                            auto *current=Menu_GetFocused(&s.context);
++                            BO1_Trace(va("Guest sound page %s",current?current->window.name:"missing"));
++                        }
+                         PlayerDisplay::testPhoto(1);
+                     } else if(phase==3){
+                         bo1pad::guestKey(1,128);
+@@ -1352,15 +1382,41 @@
+                         bo1pad::guestKey(1,1);
+                     } else if(phase==5){
+                         if(PlayerAudio::current(1)!=dest || PlayerAudio::current(0)!=0 ||
+-                           PlayerDisplay::current(1)!=base){fail("guest routing changed host or display");return;}
++                           PlayerDisplay::current(1)!=external){fail("guest routing changed host or display");return;}
++                        if(PlayerAudio::pending(1)){fail("guest WASAPI not delivering");return;}
++                        const int old=PlayerAudio::level(1);
++                        bo1pad::guestKey(1,32);
++                        if(PlayerAudio::level(1)!=old+10 || PlayerAudio::level(0)!=100){fail("audio gain isolation");return;}
++                        bo1pad::guestKey(1,16);
+                         PlayerDisplay::testPhoto(2);
+                     } else if(phase==6){
+                         bo1pad::guestKey(1,2);bo1pad::guestKey(1,2);bo1pad::vote(1);
++#ifndef KISAK_SP
++                        // Wait for the server countdown before testing both reports.
++                        if(snapshot.serverTime<17500){++phase;return;}
++#endif
++                        splitAudioShotUntil=GetTickCount()+500;
++                    } else if(phase==7){
++#ifndef KISAK_SP
++                        if(snapshot.serverTime<17500)return;
++                        if(!splitAudioShotUntil){splitAudioShotUntil=GetTickCount()+500;return;}
++#endif
++                        Cbuf_AddText(0,"+attack\n");
++                        PlayerDisplay::testPhoto(4);
+                     } else if(phase==8){
++                        Cbuf_AddText(0,"-attack\n");
++                        if(std::getenv("NEXO_QA_RANGE")){
++                            static int toss=0;
++                            if(toss++==0){Cbuf_AddText(0,"+frag\n");return;}
++                            if(toss==2)Cbuf_AddText(0,"-frag\n");
++                            if(toss<5)return;
++                        }
+                         if(!PlayerAudio::testState(2)){fail("no guest audio signal");return;}
+                         bo1pad::vote(0);
+                     } else if(phase==9){
+                         Menus_OpenByName(0,&UI_GetInfo(0)->uiDC,"options_new_pc");
++                        if(tv)Menus_OpenByName(0,&UI_GetInfo(0)->uiDC,"options_sound");
++                        PlayerDisplay::testPhoto(5);
+                     } else if(phase==10){
+                         bo1pad::key(K_F4,1);bo1pad::key(K_F4,0);
+                         if(!bo1pad::MonitorMenu::state[0].open){fail("host audio selector missing");return;}
+@@ -1395,7 +1451,11 @@
+                         for(int k=0;k<N4_Count();++k)PlayerAudio::choose(k,0);
+                     } else if(phase==19){
+                         if(!PlayerAudio::testState(0)){fail("audio reset failed");return;}
+-                        BO1_Trace("Player Audio live routing OK");step=101;when=now;return;
++                        BO1_Trace("Player Audio live routing OK");
++                        if(std::getenv("NEXO_QA_ZM_END") || std::getenv("NEXO_QA_MP_END")){
++                            PlayerAudio::choose(1,dest);routesChecked=true;
++                        }else step=101;
++                        when=now;return;
+                     }
+                     ++phase;return;
+                 }
+diff --git a/src/ui/ui_utils.cpp b/src/ui/ui_utils.cpp
+--- a/src/ui/ui_utils.cpp
++++ b/src/ui/ui_utils.cpp
+@@ -1,4 +1,7 @@
+ #include "ui_utils.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/splitscreen.h>
++#endif
+ #include "ui_splitscreen.h"
+ #include <universal/assertive.h>
+ #include <client_mp/cl_scrn_mp.h>
+@@ -123,6 +126,22 @@
+ #endif
+ int __cdecl Item_IsVisible(int localClientNum, int contextIndex, itemDef_s *item)
+ {
++#ifdef BO1_LOCAL_MODULES
++    // The PC selector has several conditional label/value/background layers
++    // at the same origin. Remove all layers from hit testing AND rendering.
++    if(CL_SplitScreenSessionRequested() && item && item->parent && item->parent->window.name &&
++       !I_stricmp(item->parent->window.name,"options_sound")){
++        const auto &r=item->window.rectClient;
++        for(int i=item->parent->itemCount-1;i>=0;--i){
++            auto *field=item->parent->items[i];
++            if(field && field->dvar && !I_stricmp(field->dvar,"ui_sd_xa2_device_name")){
++                const auto &device=field->window.rectClient;
++                if(r.x==device.x && r.y==device.y)return 0;
++                break;
++            }
++        }
++    }
++#endif
+ #ifdef KISAK_NX
+     if (UI_NX_IsGamepadOptionsMenu(item->parent))
+     {

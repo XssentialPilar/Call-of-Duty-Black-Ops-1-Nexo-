@@ -12,16 +12,54 @@ Start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam
 
 For solo play, use the regular menu. Split Screen needs at least two seats. Each extra seat needs a separate controller.
 
+Open [AI Survivors](solo-survivors.md) under **Zombies → Solo**. You can turn bots off or choose up to three companions and one of four skill levels.
+
+### Title and results
+
+Use any key on the keyboard, **A** on Xbox, or **Cross** on PlayStation. The title follows the active input. The Zombies television offers **ONLINE**, **SOLO** and **SPLIT SCREEN**. Removing the custom map entry leaves map files on disk.
+
+Local split-screen scoreboards omit ping and the server footer. Zombies still shows points, kills, downs, revives and headshots. Network games keep their ping display.
+
 ## Join and choose profiles
 
 1. Connect the controllers. At the main menu, use the device you want for Player 1. You can switch between keyboard, mouse and controller before confirming the lobby.
-2. Enter **Split Screen**. Check the **Local** panel. Each guest presses **A** or **Cross** on their own pad to join. A guest can use **B** or **Circle** to leave.
+2. Enter **Split Screen**. Check the numbered player list in Multiplayer or the **Local** panel in Zombies. Each guest presses **A** or **Cross** on their own pad to join. A guest can use **B** or **Circle** to leave.
 3. Choose a profile using **Tab**, **X** on Xbox or **Square** on PlayStation. Profiles in use are skipped. Nexo has eight local profile slots. At most four are active at once.
 4. The host chooses **Change Map** or other available match options, then **Start Match**. If a device drops out, reconnect it before starting. To change the host device, back out of the lobby first.
 
 [![Two real lobbies with the local player list](media/join.webp)](gallery.md#lobbies)
 
 Two players share the screen horizontally, with Player 1 on top. Three players get one wide view above two smaller views. Four players get a 2 × 2 grid. Each view has its own HUD and input prompts.
+
+### Play against bots in Multiplayer
+
+1. Open **Multiplayer → Split Screen** and join with at least two players. The counter shows local players only.
+2. Pick a map and mode. Open **Edit Game Options → Bot Settings**. The host can also adjust the match rules and playercard on the options page.
+3. For two players against four bots, choose **Team Deathmatch**, set **Friendly Bots** to **0**, **Enemy Bots** to **4** and **Local Guests** to **Join P1**. Choose the difficulty.
+4. Back out to the lobby and select **Start Match**. Player 1 chooses a team first. Guests join that team when opponents are enabled. Each player still selects their own class.
+
+**Choose Team** lets guests play on either side. Friendly and enemy counts are relative to Player 1. Slots are reserved for the local players before adding bots. For **Free-for-All**, set a single bot count. Set the count to zero (both counts in team modes) for a match without bots. Private Match and Combat Training keep separate settings.
+
+On a controller, **B / Circle** goes back. In the local lobby, a guest can press **Y / Triangle** to open **Create a Class** for the active profile. Only one player edits at a time. Back saves the loadouts. Choose the same profile to use them from a different seat. Automatic map rotation keeps the local players, classes and bot setup. Keyboard and mouse use the original text labels.
+
+### Player Display and Audio
+
+Set Windows to **Extend** before starting a match. Duplicate mode gives both screens the same desktop. Pause from the seat you want to move, then open **Settings**.
+
+| Setting | Keyboard | Xbox | PlayStation |
+| --- | --- | --- | --- |
+| Player Display | F3 | RB | R1 |
+| Player Audio | F4 | LB | L1 |
+| Select and confirm | ↑ ↓ then Enter | D-pad then A | D-pad then Cross |
+| Back | Esc | B | Circle |
+
+**To send P2 to a TV**, select the TV in Player Display, then select its HDMI audio device in Player Audio. Check the player number and **CURRENT** on the chosen row. P1 now uses the whole original display if nobody else shares it. Players sharing a screen keep their local order. The game scales each output from the configured render resolution. A disconnected screen returns its players to the game window.
+
+**To change the sound**, use Player Audio or the Sound Device row in Sound. Both open the same selector during local play. All players start on the Windows default. Use left and right to adjust the current output from 0% to 250% in ten-point steps. The default device starts at 100% and additional devices at 150%. The ordinary game volume sliders affect every output.
+
+A device shared by several players has one volume and one mix. For each world sound the game uses the nearest listener on that device. For independent perspectives, use separate playback devices. Moving video and changing audio are independent choices for the session. If a playback device disconnects, its listeners return to the Windows default. Reconnect and select it again to switch back.
+
+[See both selectors](gallery-1.1.0.md#player-outputs) · [Compare the monitor and TV](gallery-1.1.0.md#two-displays)
 
 ### Guest controls
 

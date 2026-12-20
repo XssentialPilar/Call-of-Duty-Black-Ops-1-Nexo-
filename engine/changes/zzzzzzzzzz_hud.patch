@@ -1,0 +1,347 @@
+--- a/src/cgame/cg_splitscreen_hud.cpp
++++ b/src/cgame/cg_splitscreen_hud.cpp
+@@ -70,7 +70,7 @@
+     Material *material, Font_s *font, float scale, float textX, float textY,
+     int align, int textStyle, int textAlignMode)
+ {
+-    if (localClientNum != 0 || !CL_IsSplitGuest(N4_Slot()))
++    if (localClientNum != 0 || !CL_SplitScreenSessionRequested() || !color || color[3] <= 0.0f)
+         return;
+     // Only native gameplay HUD widgets whose draw functions read player state.
+     // Do not replay scoreboard, menus, credits or clientscript lifecycle widgets.
+@@ -86,7 +86,9 @@
+         || (ownerDraw >= 160 && ownerDraw <= 163)
+         : ownerDraw == 150 || ownerDraw == 151 || ownerDraw == 152 || ownerDraw == 158
+         || ownerDraw == 159 || ownerDraw == 170 || ownerDraw == 317 || ownerDraw == 331
+-        || ownerDraw == 312 || ownerDraw == 332;
++        || (ownerDraw >= 146 && ownerDraw <= 149) || (ownerDraw >= 154 && ownerDraw <= 156)
++        || ownerDraw == 312 || ownerDraw == 324 || ownerDraw == 325 || ownerDraw == 328
++        || ownerDraw == 332 || ownerDraw == 376;
+ #endif
+     if (!include)
+         return;
+@@ -121,9 +123,13 @@
+     // host values after the guest pass so its later UI layout is unaffected.
+     const int hostClipWidth = ui_right_ammo_width->current.integer;
+     const int hostStockWidth = ui_ammo_stock_width->current.integer;
++    bool radarLayer = false;
++    const SplitGuestHudWidget *map = nullptr;
+     for (int i = 0; i < s_guestWidgetCount; ++i)
+     {
+         const SplitGuestHudWidget &item = s_guestWidgets[i];
++        if (!item.text && item.ownerDraw == 170) map = &item;
++        if (!item.text && item.ownerDraw == 332) radarLayer = true;
+         const rectDef_s &r = item.rect;
+         float color[4]; std::memcpy(color, item.color, sizeof(color));
+         if (item.text)
+@@ -135,6 +141,17 @@
+             CG_OwnerDraw(N4_Slot(), item.parent, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign,
+                 item.ownerDraw, item.flags, color, item.material);
+     }
++#ifndef KISAK_SP
++    // Some HUD menus never submit the sweep layer while P1 has no spy plane.
++    // Its native renderer tests the receiving seat's state and radar progress.
++    if (!radarLayer && map && CG_GetLocalClientGlobals(N4_Slot())->predictedPlayerState.spyplaneTypeEnabled) {
++        const auto &r = map->rect;
++        float color[4];
++        std::memcpy(color, map->color, sizeof color);
++        CG_OwnerDraw(N4_Slot(), map->parent, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign,
++                     332, map->flags, color, nullptr);
++    }
++#endif
+ #ifdef BO1_LOCAL_MODULES
+     // A keyboard host omits the controller arrows entirely. The native slot
+     // rectangles still exist. Restore only the arrows using their own fade.
+@@ -159,10 +176,13 @@
+     s_guestHud = SplitGuestHudState{};
+     s_guestHudFrames[N4_Slot()] = s_guestHudPaints[N4_Slot()] = s_guestMenuPaints[N4_Slot()] = 0;
+     s_guestDamageCount[N4_Slot()] = s_guestFeedbackUntil[N4_Slot()] = s_guestHudTime[N4_Slot()] = 0;
+-    s_guestWidgetCount = 0;
++    // Shared layout belongs to the loaded map. A late guest reconnect must
++    // not invalidate the widgets already used by the other seats.
++    if (!CL_SplitScreenSessionRequested() || N4_Slot() == 1)
++        s_guestWidgetCount = 0;
+ #ifdef BO1_LOCAL_MODULES
+     bo1pad::resetFrame();
+-    arrowUp=arrowSide=nullptr;
++    if (!s_guestWidgetCount) arrowUp=arrowSide=nullptr;
+ #endif
+     CG_SplitGuestResetMpHud();
+ #ifdef KISAK_SP
+--- a/src/cgame/cg_splitscreen_hud_mp.cpp
++++ b/src/cgame/cg_splitscreen_hud_mp.cpp
+@@ -9,6 +9,12 @@
+ #include <ui/ui_utils.h>
+ #include <universal/com_expressions_eval.h>
+ #include <cstring>
++#include <cgame/cg_compass.h>
++#include <cgame_mp/cg_scoreboard_mp.h>
++#include <win32/native4_qa.h>
++#include <win32/bo1_local.h>
++#include <cstdlib>
++#include <cstdio>
+ 
+ // Replay only the native HUD's text draw, using private item/text copies.
+ // This covers score/round/time expressions without running a second menu,
+@@ -18,16 +24,27 @@
+ // Only replay text selected by this frame's native visibility expressions.
+ // In particular the transient mode name and the winning/tied label occupy
+ // the same rectangle. Preserve the last complete pass while P1 is paused.
+-void CG_SplitGuestBeginText() { s_guestTextCount=0; }
++static bool newTextPass, acceptText;
++void CG_SplitGuestBeginText()
++{
++    const auto *host = CG_GetLocalClientGlobals(0);
++    acceptText = host->nextSnap && host->nextSnap->ps.pm_type < 5 &&
++        !(host->nextSnap->ps.otherFlags & 2) && !CG_IsScoreboardDisplayed(0);
++    newTextPass = true;
++}
+ struct GuestHudSnapshot { const snapshot_s *snapshot; int time,base,count,server; };
+ static GuestHudSnapshot hudSnapshots[MAX_LOCAL_CLIENTS]{};
+ extern UiContext cgDC[];
+ void CG_SplitGuestCaptureHudText(int localClientNum, UiContext *dc, itemDef_s *item)
+ {
+-    if (localClientNum || dc != &cgDC[0] || !CL_IsSplitGuest(N4_Slot()) || !item || item->type != 1)
++    if (localClientNum || dc != &cgDC[0] || !acceptText || !item || item->type != 1)
+         return;
+     const textDef_s *text = Item_GetTextDef(item);
+     if (!text || (text->itemFlags & 2)) return;
++    if (newTextPass) {
++        s_guestTextCount = 0;
++        newTextPass = false;
++    }
+     for (int i = 0; i < s_guestTextCount; ++i)
+         if (s_guestText[i] == item) return;
+     if (s_guestTextCount < 128) s_guestText[s_guestTextCount++] = item;
+@@ -35,9 +52,15 @@
+ 
+ void CG_SplitGuestResetMpHud()
+ {
+-    s_guestTextCount = 0;
++    if (N4_Slot() == 1 || !CL_SplitScreenSessionRequested()) s_guestTextCount = 0;
+     hudSnapshots[N4_Slot()]={};
+     CG_ResetCompassData(N4_Slot(), 0);
++    auto *game = CG_GetLocalClientGlobals(N4_Slot());
++    if (game) {
++        game->radarProgress = game->localRadarProgress = 0.f;
++        game->radarType = game->hasLocalRadar = game->globalScramblerActive = 0;
++        game->closestEnemyScrambler = nullptr;
++    }
+ }
+ 
+ void CG_SplitGuestUpdateMpHud(snapshot_s *snapshot)
+@@ -85,6 +108,8 @@
+     // Its player state already contains P2's own radar/ping information.
+     const auto &cl=clients[N4_Slot()];
+     auto &last=hudSnapshots[N4_Slot()];
++    const int seat = N4_Slot();
++    const int dt = last.server == cl.serverId && last.snapshot ? cl.snap.serverTime - last.time : 0;
+     if(last.snapshot==snapshot && last.time==cl.snap.serverTime &&
+         last.base==cl.snap.parseEntitiesNum && last.count==cl.snap.numEntities &&
+         last.server==cl.serverId)return;
+@@ -95,8 +120,41 @@
+         snapshot->numEntities = sizeof(snapshot->entities) / sizeof(snapshot->entities[0]);
+     for (int i = 0; i < snapshot->numEntities; ++i)
+         snapshot->entities[i] = clients[N4_Slot()].parseEntities[(clients[N4_Slot()].snap.parseEntitiesNum + i) & 2047];
+-    if (game->compassMapWorldSize[0] > 0 && game->compassMapWorldSize[1] > 0)
+-        CG_CompassUpdateActors(N4_Slot());
++    if (game->compassMapWorldSize[0] <= 0 || game->compassMapWorldSize[1] <= 0 ||
++        unsigned(snapshot->ps.clientNum) >= 32) return;
++
++    // The other seats skip CG_DrawActiveFrame. Step exactly once per fresh
++    // snapshot, even when a menu temporarily suppresses a seat's HUD.
++    const int savedFrame = game->frametime;
++    game->frametime = dt > 0 && dt <= 500 ? dt : 0;
++    const auto ownTeam = game->bgs.clientinfo[game->clientNum].team;
++    const bool allied = ownTeam != TEAM_FREE && ownTeam != TEAM_SPECTATOR &&
++        unsigned(world->clientNum) < 32 && ownTeam == world->bgs.clientinfo[world->clientNum].team;
++    // Counter-spy plane is a team effect. Never borrow a hostile sensor.
++    game->globalScramblerActive = allied && world->globalScramblerActive;
++    if (allied) {
++        std::memcpy(game->compassScrambler, world->compassScrambler, sizeof game->compassScrambler);
++        game->closestEnemyScrambler = world->closestEnemyScrambler;
++    } else {
++        std::memset(game->compassScrambler, 0, sizeof game->compassScrambler);
++        game->closestEnemyScrambler = nullptr;
++    }
++    CG_UpdateEnemyScramblerAlpha(seat);
++    const bool exercise = N4_BackgroundTest() && std::getenv("NEXO_QA_RADAR");
++    CG_CompassUpdateActors(seat);
++    CG_CompassIncreaseRadarTime(seat);
++    if (exercise && snapshot->ps.pm_type == 0) {
++        static int logged[MAX_LOCAL_CLIENTS]{};
++        if (snapshot->serverTime - logged[seat] >= 500) {
++            logged[seat] = snapshot->serverTime;
++            char report[160];
++            std::snprintf(report,sizeof report,"HUD radar seat=%d spy=%u sat=%u progress=%.4f texts=%d entities=%d",
++                seat,game->predictedPlayerState.spyplaneTypeEnabled,game->predictedPlayerState.satelliteTypeEnabled,
++                game->radarProgress,s_guestTextCount,snapshot->numEntities);
++            BO1_Trace(report);
++        }
++    }
++    game->frametime = savedFrame;
+ }
+ 
+ void CG_SplitGuestDrawMpHudText()
+--- a/src/cgame_mp/cg_compassfriendlies_mp.cpp
++++ b/src/cgame_mp/cg_compassfriendlies_mp.cpp
+@@ -1862,6 +1862,19 @@
+     float angles[3]; // [esp+1Ch] [ebp-10h] BYREF
+     CompassFakeFire *actor; // [esp+28h] [ebp-4h]
+ 
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    // The world dispatches a decoy sound once. Apply the original enemy,
++    // team and hardcore filters separately in every active local view.
++    if (!localClientNum && ownerNum < 32) {
++        for (int k=1;k<N4_Count();++k) {
++            if (!CL_IsSplitGuest(k)) continue;
++            const auto *guest=CG_GetLocalClientGlobals(k);
++            if (!guest || !guest->nextSnap || unsigned(guest->nextSnap->ps.clientNum)>=32 ||
++                !guest->bgs.clientinfo[ownerNum].infoValid) continue;
++            CG_CompassAddFakeFirePingInfo(k,ownerNum,entNum,origin,dir,msec);
++        }
++    }
++#endif
+     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+     if ( ownerNum >= 0x20
+         && !Assert_MyHandler(
+@@ -2108,6 +2121,38 @@
+             for ( num = 0; num < cgameGlob->nextSnap->numEntities; ++num )
+             {
+                 index = cgameGlob->nextSnap->entities[num].number;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++                if (CL_IsSplitGuest(localClientNum)) {
++                    const auto &state = cgameGlob->nextSnap->entities[num];
++                    if (unsigned(index) >= 1024) continue;
++                    // Only forward equipment seen by this connection. Shared
++                    // poses must still describe the exact live entity.
++                    if (state.eType != ET_PLAYER) {
++                        auto *pose = CG_CompassSharedEntity(localClientNum,index);
++                        if (!pose || !(pose->clientFlags & 2) || pose->nextState.eType != state.eType ||
++                            pose->nextState.number != index) continue;
++                        switch (state.eType) {
++                        case ET_MG42:
++                            CG_CompassUpdateTurretInfo(localClientNum,index);
++                            if (state.lerp.u.turret.flags & 4)
++                                CG_AddTurretWeaponPingInfo(localClientNum,pose,pose->pose.origin,200);
++                            break;
++                        case ET_HELICOPTER: CG_CompassUpdateHelicopterInfo(localClientNum,index); break;
++                        case ET_PLANE: case ET_VEHICLE: CG_CompassUpdateVehicleInfo(localClientNum,index); break;
++                        case ET_ACTOR: CG_CompassUpdateDogInfo(localClientNum,index); break;
++                        case ET_MISSILE:
++                            if (state.weapon && unsigned(state.weapon) < BG_GetNumWeapons()) {
++                                const auto *weapon = BG_GetWeaponDef(state.weapon);
++                                if (weapon && weapon->guidedMissileType == MISSILE_GUIDANCE_TVGUIDED)
++                                    CG_CompassUpdateGuidedMissileInfo(localClientNum,index);
++                            }
++                            break;
++                        }
++                        continue;
++                    }
++                    if (unsigned(index) >= 32 || state.clientNum != index) continue;
++                }
++#endif
+                 if ( index < 0
+                     && !Assert_MyHandler(
+                                 "C:\\projects_pc\\cod\\codsrc\\src\\cgame_mp\\cg_compassfriendlies_mp.cpp",
+@@ -2178,8 +2223,19 @@
+                         v2->perks[1] = v3->bgs.clientinfo[v1].perks[1];
+                         actor->needsRevive = cgameGlob->bgs.clientinfo[index].needsRevive;
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
+-                        if(CL_IsSplitGuest(localClientNum))
+-                            GuestFireEvents(localClientNum,cgameGlob,cgameGlob->nextSnap->entities[num]);
++                        if (CL_IsSplitGuest(localClientNum)) {
++                            const auto &state = cgameGlob->nextSnap->entities[num];
++                            GuestFireEvents(localClientNum,cgameGlob,state);
++                            if (!(state.lerp.eFlags & 0x40000)) {
++                                ActorUpdatePos(localClientNum,actor,state.lerp.pos.trBase,index);
++                                actor->lastUpdate = cgameGlob->time;
++                                actor->lastYaw = state.lerp.apos.trBase[1];
++                                actor->inVehicle = (state.lerp.eFlags & 0x4000) && !(state.lerp.eFlags2 & 0x10000000);
++                                if ((state.lerp.eFlags & 0x400000) && actor->pingTime <= cgameGlob->time)
++                                    actor->pingTime = cgameGlob->time + 3000;
++                            }
++                            continue;
++                        }
+ #endif
+                         cent = CG_CompassSharedEntity(localClientNum, index);
+                         if ( cent->nextState.eType == 1 && (cent->nextState.lerp.eFlags & 0x40000) == 0 )
+@@ -4993,6 +5049,10 @@
+ 
+ void __cdecl CG_ResetCompassData(int localClientNum, int time)
+ {
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if (!time && unsigned(localClientNum) < MAX_LOCAL_CLIENTS)
++        std::memset(shots[localClientNum],0,sizeof shots[localClientNum]);
++#endif
+     int kk; // [esp+0h] [ebp-44h]
+     int jj; // [esp+4h] [ebp-40h]
+     int ii; // [esp+8h] [ebp-3Ch]
+--- a/src/gfx_d3d/rb_backend.cpp
++++ b/src/gfx_d3d/rb_backend.cpp
+@@ -2988,6 +2988,11 @@
+     monospaceWidth = GetMonospaceWidth(font, renderFlags);
+     glowMaterial = 0;
+     material = Material_FromHandle(font->material);
++#ifdef BO1_LOCAL_MODULES
++    if (sinAngle==0.f && cosAngle==1.f) {
++        material=bo1pad::nativeArt(material,true);
++    }
++#endif
+     if ( !material
+         && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\rb_backend.cpp", 4007, 0, "%s", "material") )
+     {
+@@ -3588,6 +3593,12 @@
+                                 xRot = xa + xAdj;
+                                 yRot = ya + yAdj;
+                                 RotateXY(cosAngle, sinAngle, startX, startY, xa + xAdj, ya + yAdj, &xRot, &yRot);
++#ifdef BO1_LOCAL_MODULES
++                                // Keep advances fractional. Only snap the final unrotated quad.
++                                if (sinAngle==0.f && cosAngle==1.f && !drawExtraFxChar) {
++                                    xRot=floorf(xRot+.5f); yRot=floorf(yRot+.5f);
++                                }
++#endif
+                                 if ( !bFlash || bFlashToggle )
+                                 {
+                                     if ( drawExtraFxChar )
+@@ -3899,6 +3910,9 @@
+     if ( !IsValidMaterialHandle(iconMaterial) )
+         return 0.0;
+     material = Material_FromHandle(iconMaterial);
++#ifdef BO1_LOCAL_MODULES
++    if (sinAngle==0.f && cosAngle==1.f) material=bo1pad::hudHD(material,x,ya,w,h);
++#endif
+     RB_DrawStretchPicRotate(material, x, ya, 1.0, w, h, s0, 0.0, s1, 1.0, sinAngle, cosAngle, color, GFX_PRIM_STATS_HUD);
+     return w;
+ }
+--- a/src/game_mp/g_active_mp.cpp
++++ b/src/game_mp/g_active_mp.cpp
+@@ -23,6 +23,7 @@
+ #include "g_cmds_mp.h"
+ #include <bgame/bg_pmove.h>
+ #include <server_mp/sv_main_mp.h>
++#include <win32/native4_qa.h>
+ #include <game/g_weapon.h>
+ #include "g_utils_mp.h"
+ #include <game/g_missile.h>
+@@ -3099,6 +3100,20 @@
+             client->ps.spyplaneTypeEnabled = level.teamHasSpyplane[client->sess.cs.team];
+             if ( client->hasSpyplane )
+                 client->ps.spyplaneTypeEnabled = client->hasSpyplane;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++            // Offline QA fixture only. Exercise the actual snapshot transport,
++            // one normal sweep, a fast sweep, Blackbird and a clean stop.
++            if (N4_BackgroundTest() && std::getenv("NEXO_QA_RADAR") &&
++                std::getenv("BO1_QA_VIRTUAL") && client->ps.clientNum > 0 &&
++                client->ps.clientNum <= 3 && client->ps.pm_type == 0) {
++                static int start[4]{};
++                auto &first = start[client->ps.clientNum];
++                if (!first || first > level.time) first = level.time;
++                const int t = level.time-first;
++                client->ps.spyplaneTypeEnabled = t < 11000 ? 0 : t < 16000 ? 1 : t < 19500 ? 2 : 0;
++                client->ps.satelliteTypeEnabled = t >= 19500 && t < 22500;
++            }
++#endif
+             ent->client->ps.loopSoundId = ent->s.loopSoundId;
+             ent->client->ps.loopSoundFade = ent->s.loopSoundFade;
+             if ( g_smoothClients->current.enabled )

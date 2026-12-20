@@ -48,7 +48,7 @@ def build(out, deps):
         if f.suffix in (".png", ".txt", ".bgra") and f.is_file():
             copy(f, module / f.relative_to(PROJECT / "assets"))
     subprocess.run([sys.executable, package / "installer/Compilar.py"], check=True)
-    exe = package / "Entrega/Nexo-BO1-1.0.4.exe"
+    exe = package / "Entrega/Nexo-BO1-1.1.0.exe"
     (exe.parent / "SHA256SUMS.txt").write_bytes(
         (hashlib.sha256(exe.read_bytes()).hexdigest() + "  " + exe.name + "\n").encode("ascii"))
 

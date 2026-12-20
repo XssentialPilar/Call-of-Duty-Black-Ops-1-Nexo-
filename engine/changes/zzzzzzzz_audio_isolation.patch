@@ -1,0 +1,229 @@
+diff --git a/src/cgame/cg_sound.cpp b/src/cgame/cg_sound.cpp
+--- a/src/cgame/cg_sound.cpp
++++ b/src/cgame/cg_sound.cpp
+@@ -1,6 +1,9 @@
+ #include <universal/local_client_limits.h>
+ #include "cg_sound.h"
+ #include <client/splitscreen.h>
++#ifdef BO1_LOCAL_MODULES
++#include <client/client.h>
++#endif
+ #include <cgame_mp/cg_local_mp.h>
+ #include <cgame_mp/cg_main_mp.h>
+ #include <gfx_d3d/r_scene.h>
+@@ -38,24 +41,28 @@
+ {
+     cg_s *cgameGlob; // [esp+10h] [ebp-10h]
+     int trackingIndex; // [esp+14h] [ebp-Ch]
+-    int clientIndex; // [esp+18h] [ebp-8h]
+     CgSoundPlaybackTrackingInfo *trackingInfo; // [esp+1Ch] [ebp-4h]
+     CgSoundPlaybackTrackingInfo *trackingInfoa; // [esp+1Ch] [ebp-4h]
+ 
+     if ( CL_LocalClient_GetActiveCount() > 1 )
+     {
+-        if ( CL_LocalClient_GetActiveCount() == 1 )
+-            return 1;
++        // Suppress the same world event seen by several cameras in one
++        // frame. Keeping this table across frames silences later events.
++        extern int com_frameNumber;
++        static int lastFrame=-1;
++        if(lastFrame!=com_frameNumber){
++            memset(cg_SoundPlaybackTracking,0,sizeof cg_SoundPlaybackTracking);
++            lastFrame=com_frameNumber;
++        }
+         if ( !aliasname )
+             return 0;
+         cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+         if ( !cgameGlob->inKillCam )
+         {
+-            for ( clientIndex = 0; clientIndex < 1; ++clientIndex )
+-            {
+-                if ( CL_LocalClient_IsActive(clientIndex) && CG_GetClientNumForLocalClient(clientIndex) == entitynum )
+-                    return clientIndex == localClientNum;
+-            }
++            // The local guest renderer reuses P1's world event pass. Accept
++            // its guest entities here and route by the actual entity ID.
++            if(localClientNum!=0 && CL_LocalClient_IsActive(0) &&
++               CG_GetClientNumForLocalClient(0)==entitynum)return false;
+         }
+         for ( trackingIndex = 0; trackingIndex < 256; ++trackingIndex )
+         {
+@@ -72,8 +79,7 @@
+         }
+         if ( trackingIndex >= 256 )
+         {
+-            Com_Printf(9, "ERROR: not enough sound tracking entries for splitscreen\n");
+-            return 0;
++            return 1; // Overflow must never suppress dialogue.
+         }
+         trackingInfoa = &cg_SoundPlaybackTracking[trackingIndex];
+         trackingInfoa->entitynum = entitynum;
+@@ -265,7 +271,19 @@
+     unsigned int v3; // [esp+4h] [ebp-8h]
+     int localClientNum; // [esp+8h] [ebp-4h]
+ 
+-    for ( localClientNum = 0; localClientNum < 1; ++localClientNum )
++#ifdef BO1_LOCAL_MODULES
++    if(CL_SplitScreenSessionRequested()){
++        for(int k=1;k<N4_Count() && k<MAX_LOCAL_CLIENTS;++k){
++            const auto &snap=clients[k].snap;
++            if(!snap.valid || snap.ps.clientNum!=clientIndex)continue;
++            SndEntHandle h{};
++            h.field.entIndex=clientIndex;h.field.localClientNum=k;h.field.isStationary=1;
++            SND_Play(SND_HashAlias(aliasList),0,1.f,h,snap.ps.origin,nullptr,false);
++            return;
++        }
++    }
++#endif
++    for ( localClientNum = 0; localClientNum < MAX_LOCAL_CLIENTS; ++localClientNum )
+     {
+         if ( CL_LocalClient_IsActive(localClientNum) )
+         {
+diff --git a/src/cgame_mp/cg_main_mp.cpp b/src/cgame_mp/cg_main_mp.cpp
+--- a/src/cgame_mp/cg_main_mp.cpp
++++ b/src/cgame_mp/cg_main_mp.cpp
+@@ -452,17 +452,7 @@
+ 
+ int __cdecl CG_GetClientNumForLocalClient(int localClientNum)
+ {
+-    if ( localClientNum
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\cgame_mp\\cg_main_mp.cpp",
+-                    625,
+-                    0,
+-                    "localClientNum doesn't index MAX_LOCAL_CLIENTS\n\t%i not in [0, %i)",
+-                    localClientNum,
+-                    1) )
+-    {
+-        __debugbreak();
+-    }
++    bcassert(static_cast<unsigned>(localClientNum), MAX_LOCAL_CLIENTS);
+     return cgArray[localClientNum].clientNum;
+ }
+ 
+diff --git a/src/client/splitscreen.cpp b/src/client/splitscreen.cpp
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -120,6 +120,9 @@
+ #include <aim_assist/aim_assist.h>
+ #include <cstdlib>
+ #include <sound/snd_public_async.h>
++#ifdef BO1_LOCAL_MODULES
++#include <sound/snd_bank.h>
++#endif
+ #include <universal/com_workercmds.h>
+ #include <gfx_d3d/r_rendercmds.h>
+ #include <universal/com_math_anglevectors.h>
+@@ -722,6 +725,23 @@
+ #ifndef KISAK_SP
+         CL_SplitGuestHandleMenuCommand(text);
+ #endif
++#ifdef BO1_LOCAL_MODULES
++        // The guest consumes reliable commands without executing P1's
++        // client-game callbacks. Mirror LocalSound/LocalSoundStop here.
++        if((text[0]=='s' || text[0]=='k') && (text[1]==' ' || text[1]=='\t') && guest->snap.valid){
++            char *end=nullptr;
++            const unsigned id=std::strtoul(text+2,&end,10);
++            const int entity=guest->snap.ps.clientNum;
++            if(id && end!=text+2 && !*end && entity>=0 && entity<64){
++                SndEntHandle h{};
++                h.field.entIndex=entity;h.field.localClientNum=N4_Slot();
++                h.field.isStationary=1;
++                if(text[0]=='s'){
++                    if(SND_FindAliasFromId(id))SND_Play(id,0,1.f,h,guest->snap.ps.origin,nullptr,false);
++                }else SND_StopSoundAliasOnEnt(h,id);
++            }
++        }
++#endif
+         // Native G_SelectWeaponIndex sends opcode 'a'. Handle this private
+         // gameplay state without dispatching a second UI/clientscript lifecycle.
+         if (text[0] == 'a' && (text[1] == ' ' || text[1] == '\t'))
+diff --git a/src/game_mp/g_scr_main_mp.cpp b/src/game_mp/g_scr_main_mp.cpp
+--- a/src/game_mp/g_scr_main_mp.cpp
++++ b/src/game_mp/g_scr_main_mp.cpp
+@@ -4536,6 +4536,18 @@
+     String = Scr_GetString(0, SCRIPTINSTANCE_SERVER);
+     AliasId = SND_FindAliasId(String);
+     Entity = GetEntity(entref);
++#ifdef BO1_LOCAL_MODULES
++    // The host snapshot does not contain events masked to another
++    // participant. Deliver private speech through that client's own
++    // LocalSound command, without broadcasting a duplicate world event.
++    if(CL_SplitScreenSessionRequested() && AliasId){
++        const auto *list=SND_FindAliasFromId(AliasId);
++        if(list && list->count && list->head && SND_IsAliasVoice(list->head)){
++            SV_GameSendServerCommand(clientEnt->s.number, SV_CMD_CAN_IGNORE, va("s %i",int(AliasId)));
++            return;
++        }
++    }
++#endif
+     tempEnt = G_PlaySoundAlias(Entity, AliasId, 0, 0);
+     if ( tempEnt )
+     {
+diff --git a/src/sound/snd.cpp b/src/sound/snd.cpp
+--- a/src/sound/snd.cpp
++++ b/src/sound/snd.cpp
+@@ -1529,6 +1529,10 @@
+     {
+         if (g_snd.voiceAliasHash[i] == aliasHash && (!useEnt || g_snd.voice[i].sndEnt.handle == ent.handle))
+         {
++#ifdef BO1_LOCAL_MODULES
++            if(!useEnt && SND_GroupCategory(g_snd.voice[i].group)==SND_CATEGORY_VOICE &&
++                PlayerAudio::separate(ent.field.entIndex,g_snd.voice[i].sndEnt.field.entIndex))continue;
++#endif
+             ++count;
+             if (g_snd.voice[i].startTime < oldTime)
+             {
+@@ -1569,7 +1573,12 @@
+         for (j = 0; j < SND_MAX_VOICES; ++j)
+         {
+             if (g_snd.voiceAliasHash[j] && (g_snd.voice[j].alias->flags & 0x3F0000) >> 16 == g_snd.announcerGroup)
++            {
++#ifdef BO1_LOCAL_MODULES
++                if(PlayerAudio::separate(ent.field.entIndex,g_snd.voice[j].sndEnt.field.entIndex))continue;
++#endif
+                 return 0;
++            }
+         }
+     }
+     return 1;
+diff --git a/src/sound/snd_driver_xaudio2.cpp b/src/sound/snd_driver_xaudio2.cpp
+--- a/src/sound/snd_driver_xaudio2.cpp
++++ b/src/sound/snd_driver_xaudio2.cpp
+@@ -691,7 +691,7 @@
+         deviceCount = v1;
+         for ( deviceIndex = 0; deviceIndex < deviceCount; ++deviceIndex )
+         {
+-            xa2->GetDeviceDetails(deviceIndex, &deviceDetails);
++            if(FAILED(xa2->GetDeviceDetails(deviceIndex, &deviceDetails)))continue;
+             if ( SD_XAudio2CheckDevice(xa2, &deviceDetails, deviceIndex) )
+             {
+                 n = sd_xa2_num_devices->current.integer;
+@@ -785,14 +785,25 @@
+     if ( sd_xa2_num_devices->current.integer )
+     {
+         iassert(g_sd.xa2);
+-        int deviceIndex = sd_xa2_device_indices[sd_xa2_device_guid->current.integer];
++        int row=sd_xa2_device_guid->current.integer;
++#if defined(BO1_LOCAL_MODULES) && !defined(XAUDIO2_DLL)
++        if(BO1_Local() && g_sd.deviceIndex<0){
++            row=PlayerAudio::startupDevice(row,sd_xa2_device_indices,sd_xa2_num_devices->current.integer);
++            Dvar_SetInt((dvar_s*)sd_xa2_device_name,row);
++            Dvar_SetInt((dvar_s*)sd_xa2_device_guid,row);
++        }
++#endif
++        int deviceIndex=sd_xa2_device_indices[row];
+         iassert(g_sd.deviceIndex != deviceIndex);
+         g_sd.deviceIndex = deviceIndex;
+ #ifdef XAUDIO2_DLL
+         g_sd.deviceGUIDValid = 0;
+ #else
+         g_sd.xa2->GetDeviceDetails(deviceIndex, &g_sd.details);
+-        g_sd.deviceGUID = sd_deviceGUIDs[deviceIndex];
++        g_sd.deviceGUID = sd_deviceGUIDs[row];
++#ifdef BO1_LOCAL_MODULES
++        PlayerAudio::nativeId=g_sd.details.DeviceID;
++#endif
+         g_sd.deviceGUIDValid = 1;
+ #endif
+         R_CinematicInitSound(&g_sd.deviceGUID);

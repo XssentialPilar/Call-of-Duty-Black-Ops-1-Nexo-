@@ -2,6 +2,8 @@
 
 # Nexo in play
 
+**[Explore the 1.1.0 gallery](gallery-1.1.0.md)** · See separate displays, audio routing, AI Survivors, radar and local bots in 28 frames.
+
 **[Explore the 1.0.4 gallery](gallery-1.0.4.md)** · See native pause menus, guest scoreboards and shared Zombies results in 16 full frames.
 
 **[Explore the 1.0.3 gallery](gallery-1.0.3.md)** · Compare 27 controller layouts, all six local match configurations, the updated XP bar and the new installer icon.
@@ -10,7 +12,7 @@ Select any thumbnail to open the full frame. This reference gallery includes ear
 
 [Opening and campaign](#opening-and-campaign) · [Lobbies](#lobbies) · [Local matches](#local-matches) · [Input switching](#input-switching) · [Gamepad settings](#gamepad-settings) · [Controller layouts](#controller-layouts) · [Preferences](#preferences)
 
-[![Nexo BO1 1.0.4 installer with language selection](media/installer.webp)](install.md)
+[![Nexo BO1 1.1.0 installer with language selection](media/installer.webp)](install.md)
 
 [View all 14 installer screenshots](languages.md) at their original size.
 

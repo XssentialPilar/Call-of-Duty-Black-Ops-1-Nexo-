@@ -1,0 +1,945 @@
+diff --git a/src/cgame/cg_splitscreen_hud.cpp b/src/cgame/cg_splitscreen_hud.cpp
+--- a/src/cgame/cg_splitscreen_hud.cpp
++++ b/src/cgame/cg_splitscreen_hud.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++namespace bo1pad { thread_local int drawingSeat=0; }
+ #include <cgame_mp/cg_scoreboard_mp.h>
+ #include <ui/ui_atoms.h>
+ #include <gfx_d3d/r_material.h>
+@@ -236,6 +237,13 @@
+ 
+ bool CG_SplitGuestDrawHud(const refdef_s *view)
+ {
++#ifdef BO1_LOCAL_MODULES
++    struct SeatScope {
++        int previous=bo1pad::drawingSeat;
++        SeatScope(){bo1pad::drawingSeat=N4_Slot();}
++        ~SeatScope(){bo1pad::drawingSeat=previous;}
++    } seat;
++#endif
+     ++s_guestHudFrames[N4_Slot()];
+     cg_s *game = CG_GetLocalClientGlobals(N4_Slot());
+     // A viewmodel can be absent (last stand, no weapon, hidden gun). HUD state
+@@ -307,6 +315,29 @@
+ #ifdef BO1_LOCAL_MODULES
+     // Avoid floating round text or interaction prompts crossing the native
+     // score columns. Scissor and placement still belong to this viewport.
++#ifdef KISAK_MP
++    const auto *host=CG_GetLocalClientGlobals(0);
++    const bool results=snapshot.ps.pm_type==5 || (host->nextSnap && host->nextSnap->ps.pm_type==5);
++    if(results && CG_IsScoreboardDisplayed(0)) {
++        // End-of-game is a server phase, independent of this player's score key.
++        const auto saved=game->showScores;
++        game->showScores=1;
++        game->scoreFadeTime=game->time;
++        SplitGuestScoreboard(game);
++        game->showScores=saved;
++        // UI's scoreboard menu paints the timer only on the primary viewport.
++        // Use the same replicated match clock and per-seat screen placement.
++        const int ms=CG_GetLocalClientStaticGlobals(0)->gameEndTime-snapshot.serverTime;
++        if(ms>0 && ms<=60000) {
++            auto *place=&scrPlaceView[N4_Slot()];
++            const float orange[]={1.f,.55f,0.f,1.f};
++            const int left=ms/1000;
++            char text[16];
++            std::snprintf(text,sizeof text,"%d:%02d",left/60,left%60);
++            UI_DrawText(place,text,15,UI_GetFontHandle(place,6,.4f),208.f,26.f,2,1,.4f,orange,3);
++        }
++    } else
++#endif
+     if(drawHud && game->showScores)
+         SplitGuestScoreboard(game);
+     else
+@@ -317,6 +348,14 @@
+         CG_Draw2dHudElems(N4_Slot(), 0);
+ #ifdef BO1_LOCAL_MODULES
+         bo1pad::drawFrame(N4_Slot());
++#endif
++#ifdef KISAK_MP
++        // Preserve the replicated per-team victory/defeat banner on the frozen frame.
++        // Scripts can hide the playing HUD before PM_INTERMISSION begins.
++        // Continue painting each seat's end banner and replicated script layers.
++        extern bool CL_SplitGuestScriptHud();
++        if (!results && snapshot.ps.pm_type<9 && CL_SplitGuestScriptHud() && !(snapshot.ps.otherFlags & 2))
++        {
+ #endif
+         CG_SplitGuestNativeWidgets();
+ #if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
+@@ -326,9 +365,17 @@
+         if (snapshot.ps.pm_type != 4 && snapshot.ps.pm_type != 5
+             && !(snapshot.ps.otherFlags & 2))
+             CG_DrawCrosshair(N4_Slot());
++#ifdef KISAK_MP
++        }
++#endif
+         CG_Draw2dHudElems(N4_Slot(), 1);
+-        CG_DrawFlashDamage(game);
+-        CG_DrawDamageDirectionIndicators(N4_Slot());
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        if(!results)
++#endif
++        {
++            CG_DrawFlashDamage(game);
++            CG_DrawDamageDirectionIndicators(N4_Slot());
++        }
+ #ifdef KISAK_SP
+         CG_DrawReviveIndicators_SP(N4_Slot());
+ #endif
+diff --git a/src/cgame/cg_splitscreen_hud_mp.cpp b/src/cgame/cg_splitscreen_hud_mp.cpp
+--- a/src/cgame/cg_splitscreen_hud_mp.cpp
++++ b/src/cgame/cg_splitscreen_hud_mp.cpp
+@@ -66,6 +66,10 @@
+         auto &to = game->bgs.clientinfo[i];
+         const auto &from = world->bgs.clientinfo[i];
+         to.infoValid = from.infoValid;
++        to.clientNum = from.clientNum;
++        // A zero-filled seat looks like a vehicle occupant to the native compass.
++        to.attachedVehEntNum = from.attachedVehEntNum;
++        to.attachedVehSeat = from.attachedVehSeat;
+         to.team = from.team;
+         to.oldteam = from.oldteam;
+         to.score = from.score;
+diff --git a/src/cgame_mp/cg_compassfriendlies_mp.cpp b/src/cgame_mp/cg_compassfriendlies_mp.cpp
+--- a/src/cgame_mp/cg_compassfriendlies_mp.cpp
++++ b/src/cgame_mp/cg_compassfriendlies_mp.cpp
+@@ -3,6 +3,12 @@
+ #include "cg_compassfriendlies_mp.h"
+ 
+ #include <cstring>
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++#include <bgame/bg_weapons_def.h>
++#include <win32/native4_qa.h>
++#include <win32/bo1_local.h>
++unsigned splitSoundMarkers;
++#endif
+ #include <universal/assertive.h>
+ #include <cgame/cg_compass.h>
+ #include "cg_vehicles_mp.h"
+@@ -1585,11 +1591,10 @@
+     }
+ }
+ 
+-void __cdecl CG_CompassAddWeaponPingInfo(int localClientNum, const centity_s *cent, const float *origin, int msec)
+-{
+-#ifdef KISAK_SP
+-    CG_CompassAddWeaponPingInfo_SP(localClientNum, cent, origin, msec);
+-#else
++
++#ifndef KISAK_SP
++static void CompassWeaponPing(int localClientNum,const entityState_s &state,const float *origin,int msec)
++{
+     bool v4; // [esp+4h] [ebp-28h]
+     bool v5; // [esp+8h] [ebp-24h]
+     int playerIndex; // [esp+10h] [ebp-1Ch]
+@@ -1599,35 +1604,25 @@
+     CompassActor *actor; // [esp+28h] [ebp-4h]
+ 
+     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+-    if ( !cent
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\cgame_mp\\cg_compassfriendlies_mp.cpp",
+-                    1043,
+-                    0,
+-                    "%s",
+-                    "cent") )
+-    {
+-        __debugbreak();
+-    }
+-    if ( cent->nextState.eType != 2 )
+-    {
+-        if ( cent->nextState.eType != 1
++    if ( state.eType != 2 )
++    {
++        if ( state.eType != 1
+             && !Assert_MyHandler(
+                         "C:\\projects_pc\\cod\\codsrc\\src\\cgame_mp\\cg_compassfriendlies_mp.cpp",
+                         1046,
+                         0,
+                         "%s",
+-                        "cent->nextState.eType == ET_PLAYER") )
++                        "state.eType == ET_PLAYER") )
+         {
+             __debugbreak();
+         }
+-        if ( cent->nextState.number >= 0x20u
++        if ( state.number >= 0x20u
+             && !Assert_MyHandler(
+                         "C:\\projects_pc\\cod\\codsrc\\src\\cgame_mp\\cg_compassfriendlies_mp.cpp",
+                         1047,
+                         0,
+-                        "cent->nextState.number doesn't index MAX_CLIENTS\n\t%i not in [0, %i)",
+-                        cent->nextState.number,
++                        "state.number doesn't index MAX_CLIENTS\n\t%i not in [0, %i)",
++                        state.number,
+                         32) )
+         {
+             __debugbreak();
+@@ -1644,10 +1639,10 @@
+             __debugbreak();
+         }
+         localClientInfo = &cgameGlob->bgs.clientinfo[cgameGlob->nextSnap->ps.clientNum];
+-        if ( cgameGlob->nextSnap->ps.clientNum != cent->nextState.clientNum )
+-        {
+-            playerIndex = cent->nextState.number;
+-            playerTeam = cgameGlob->bgs.clientinfo[cent->nextState.clientNum].team;
++        if ( cgameGlob->nextSnap->ps.clientNum != state.clientNum )
++        {
++            playerIndex = state.number;
++            playerTeam = cgameGlob->bgs.clientinfo[state.clientNum].team;
+             if ( playerTeam != 3 )
+             {
+                 if ( playerTeam > 2
+@@ -1674,7 +1669,7 @@
+                     actor->perks[1] = cgameGlob->bgs.clientinfo[playerIndex].perks[1];
+                     if ( actor->enemy )
+                     {
+-                        ActorUpdatePos(localClientNum, actor, origin, cent->nextState.clientNum);
++                        ActorUpdatePos(localClientNum, actor, origin, state.clientNum);
+                         actor->lastEnemyPos[0] = *origin;
+                         actor->lastEnemyPos[1] = origin[1];
+                     }
+@@ -1682,6 +1677,80 @@
+             }
+         }
+     }
++}
++#ifdef BO1_LOCAL_MODULES
++// Host dispatch happens before the other cameras have installed their HUD
++// snapshots. Save the audible event until each connection has its own team,
++// compass, weapon state and current entity list. Never replay world FX.
++struct SeatShot {
++    int time, duration;
++    float position[3];
++    int lastSnapshot;
++    unsigned char sequence;
++};
++static SeatShot shots[MAX_LOCAL_CLIENTS][32];
++static void GuestFireEvents(int k, const cg_s *game,const entityState_s &ent) {
++    const int n=ent.number;
++    if(ent.eType!=1 || unsigned(n)>=32 || ent.clientNum!=n || n==game->nextSnap->ps.clientNum)return;
++    auto &shot=shots[k][n];
++    const int t=game->nextSnap->serverTime;
++    const unsigned delta=static_cast<unsigned char>(ent.eventSequence-shot.sequence);
++    bool fired=false;
++    if(shot.lastSnapshot>0 && t>shot.lastSnapshot && t-shot.lastSnapshot<=250 && delta<=4) {
++        for(unsigned i=0;i<delta;++i) {
++            int ev=ent.events[(shot.sequence+i)&3];
++            fired|=ev==EV_FIRE_WEAPON || ev==EV_FIRE_WEAPON_LASTSHOT ||
++                   ev==EV_FIRE_WEAPON_LEFT || ev==EV_FIRE_WEAPON_LASTSHOT_LEFT;
++        }
++    }
++    shot.sequence=static_cast<unsigned char>(ent.eventSequence);
++    shot.lastSnapshot=t;
++    const int duration=shot.duration;
++    shot.duration=0;
++    if(game->nextSnap->ps.pm_type==5 || game->inKillCam)return;
++    if(duration && game->time>=shot.time && game->time-shot.time<200) {
++        CompassWeaponPing(k,ent,shot.position,duration);
++    } else {
++        // A player outside the host camera's snapshot can still fire in ours.
++        // Match CG_FireWeapon's suppressor and equipment exclusions.
++        if(!fired || !ent.weapon || unsigned(ent.weapon)>=BG_GetNumWeapons())return;
++        auto *variant=BG_GetWeaponVariantDef(ent.weapon);
++        auto *def=BG_GetWeaponDef(ent.weapon);
++        if(!variant || variant->bSilenced || !def || def->weapType==WEAPTYPE_GRENADE ||
++            def->weapType==WEAPTYPE_MINE)return;
++        CompassWeaponPing(k,ent,ent.lerp.pos.trBase,200);
++    }
++    if(N4_BackgroundTest() && s_compassActors[k][n].enemy) {
++        static unsigned reported;
++        if(!(reported&(1u<<k))) {
++            reported|=1u<<k;
++            BO1_Trace(va("MP sound event seat=%i shooter=%i",k,n));
++        }
++    }
++}
++#endif
++#endif
++
++void __cdecl CG_CompassAddWeaponPingInfo(int localClientNum, const centity_s *cent, const float *origin, int msec)
++{
++#ifdef KISAK_SP
++    CG_CompassAddWeaponPingInfo_SP(localClientNum, cent, origin, msec);
++#else
++    if(!cent)return;
++#ifdef BO1_LOCAL_MODULES
++    const auto &state=cent->nextState;
++    if(!localClientNum && state.eType==1 && unsigned(state.number)<32 &&
++        state.clientNum==state.number && CL_SplitScreenSessionRequested()) {
++        for(int k=1;k<N4_Count();++k) {
++            if(!CL_IsSplitGuest(k))continue;
++            auto &shot=shots[k][state.number];
++            shot.time=CG_GetLocalClientGlobals(0)->time;
++            shot.duration=msec;
++            std::memcpy(shot.position,origin,sizeof shot.position);
++        }
++    }
++#endif
++    CompassWeaponPing(localClientNum,cent->nextState,origin,msec);
+ #endif
+ }
+ 
+@@ -2108,6 +2177,10 @@
+                         actor->perks[0] = cgameGlob->bgs.clientinfo[index].perks[0];
+                         v2->perks[1] = v3->bgs.clientinfo[v1].perks[1];
+                         actor->needsRevive = cgameGlob->bgs.clientinfo[index].needsRevive;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++                        if(CL_IsSplitGuest(localClientNum))
++                            GuestFireEvents(localClientNum,cgameGlob,cgameGlob->nextSnap->entities[num]);
++#endif
+                         cent = CG_CompassSharedEntity(localClientNum, index);
+                         if ( cent->nextState.eType == 1 && (cent->nextState.lerp.eFlags & 0x40000) == 0 )
+                         {
+@@ -2890,6 +2963,15 @@
+                 if ( (cgameGlob->predictedPlayerState.otherFlags & 2) != 0 && compassSpectatorsSeeEnemies->current.enabled )
+                     alwaysShowEnemies = 1;
+                 actor = s_compassActors[clientIndex];
++#ifdef BO1_LOCAL_MODULES
++                if(localClientNum && N4_BackgroundTest()) {
++                    static int mask;
++                    if(!(mask&(1<<localClientNum))) {
++                        mask|=1<<localClientNum;
++                        BO1_Trace(va("MP compass enemy pass seat=%i",localClientNum));
++                    }
++                }
++#endif
+                 num = 0;
+                 while ( num < 32 )
+                 {
+@@ -3056,6 +3138,10 @@
+                                                 {
+                                                     fadedColor[3] = fadeTimeAmount * compassFadeOutAlpha;
+                                                     compassFiringMaterial = GetCompassFiringMaterialForClient(localClientNum, thisClientInfo);
++#ifdef BO1_LOCAL_MODULES
++                                                    if(localClientNum>0 && compassFiringMaterial && fadedColor[3]>.2f)
++                                                        splitSoundMarkers|=1u<<localClientNum;
++#endif
+                                                     UI_DrawHandlePic(
+                                                         scrPlace,
+                                                         xy[0],
+diff --git a/src/cgame_mp/cg_scoreboard_mp.cpp b/src/cgame_mp/cg_scoreboard_mp.cpp
+--- a/src/cgame_mp/cg_scoreboard_mp.cpp
++++ b/src/cgame_mp/cg_scoreboard_mp.cpp
+@@ -580,7 +580,14 @@
+                 ColumnNameByType);
+             return -1;
+         }
+-        if (matchScoreBoardData[localClientNum].scoreboardColumnTypes[i] == columnType)
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        // The script publishes one column schema per match. Read this seat's score
++        // using the same schema the header renderer uses for local guests.
++        const int source=CL_IsSplitGuest(localClientNum)?0:localClientNum;
++#else
++        const int source=localClientNum;
++#endif
++        if (matchScoreBoardData[source].scoreboardColumnTypes[i] == columnType)
+             break;
+     }
+     if (columnType == SB_TYPE_X2SCORE)
+diff --git a/src/cgame_mp/cg_snapshot_mp.cpp b/src/cgame_mp/cg_snapshot_mp.cpp
+--- a/src/cgame_mp/cg_snapshot_mp.cpp
++++ b/src/cgame_mp/cg_snapshot_mp.cpp
+@@ -1,3 +1,6 @@
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++#include <client/bo1_survivors.h>
++#endif
+ #ifdef KISAK_NX
+ #include <nx/nx_stall_scope.h>
+ #endif
+@@ -804,7 +807,12 @@
+ #endif
+             if ( strcmp(ci->name, clientState->name) )
+             {
+-                if ( ci->name[0] )
++                if ( ci->name[0]
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++                    && !(Survivors::count>0 && clientState->clientIndex>0
++                         && clientState->clientIndex<=Survivors::count)
++#endif
++                   )
+                 {
+                     tweenTime = clientState->name;
+                     v2 = UI_SafeTranslateString("CGAME_PLAYERRENAMES");
+diff --git a/src/client/splitscreen.cpp b/src/client/splitscreen.cpp
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -258,8 +258,8 @@
+         && clients[N4_Slot()].snap.valid && !(clients[N4_Slot()].snap.snapFlags & 2)
+ #ifdef KISAK_SP
+         && clients[N4_Slot()].snap.ps.pm_type != 4 /* spectator */
+-#endif
+-        && clients[N4_Slot()].snap.ps.pm_type != 5 /* intermission */
++        && clients[N4_Slot()].snap.ps.pm_type != 5 /* SP intermission */
++#endif
+         && (clients[N4_Slot()].snap.ps.clientNum == clientConnections[N4_Slot()].clientNum
+             || ((clients[N4_Slot()].snap.ps.otherFlags & 2) && clients[N4_Slot()].snap.ps.clientNum < 32)
+ #ifndef KISAK_SP
+@@ -330,6 +330,60 @@
+     view->useScissorViewport = false;
+     view->splitscreen = true;
+ }
++
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++#include <cgame/cg_camerashake.h>
++#include <bgame/bg_misc.h>
++static void GuestCameraEvents(const playerState_s &ps, const refdef_s &view, float *angles)
++{
++    // The shared simulation never invokes CG_CalcViewValues for the other seats.
++    // Consume snapshot events once, without modifying usercmd or aim angles.
++    struct Cursor { int server, subject, teleport, time; unsigned short seq[2]; bool live; };
++    static Cursor state[MAX_LOCAL_CLIENTS]{};
++    const int k=N4_Slot();
++    auto &last=state[k];
++    auto *game=CG_GetLocalClientGlobals(k);
++    const unsigned short seq[]={static_cast<unsigned short>(ps.predictableEventSequence),
++                                static_cast<unsigned short>(ps.unpredictableEventSequence)};
++    const bool live=ps.pm_type==0 && !(ps.otherFlags&2);
++    const bool reset=!live || !last.live || view.playerTeleported || last.server!=clients[k].serverId
++        || last.subject!=ps.clientNum || last.teleport!=(ps.eFlags&2) || view.time<last.time;
++    game->time=view.time;
++    std::memcpy(game->refdef.vieworg,view.vieworg,sizeof(view.vieworg));
++    if(reset) CG_ClearCameraShakes(k);
++    else {
++        for(int q=0;q<2;++q) {
++            int n=static_cast<unsigned short>(seq[q]-last.seq[q]);
++            if(n>4)continue;
++            for(;n;--n) {
++                int i=(seq[q]-n)&3;
++                int ev=q?ps.unpredictableEvents[i]:ps.predictableEvents[i];
++                float strength=0.f;int duration=100;
++                if(ev==EV_MELEE_SWIPE || ev==EV_FIRE_MELEE) {strength=.23f;duration=145;}
++                else if(ev==EV_MELEE_HIT || ev==EV_MELEE_BLOOD)strength=.26f;
++                else if(ev>=EV_LANDING_FIRST && ev<=EV_LANDING_PAIN_LAST) {
++                    strength=ev>=EV_LANDING_PAIN_FIRST?.20f:.11f; duration=120;
++                }
++                if(strength>0) {
++                    CG_StartShakeCamera(k,strength,duration,game->refdef.vieworg,100.f);
++                    if(N4_BackgroundTest())CL_SplitGuestLog(duration==120?"Guest landing impulse":"Guest melee impulse");
++                }
++            }
++        }
++        std::memcpy(game->refdefViewAngles,angles,sizeof(float)*3);
++        CG_ShakeCamera(k);
++        if(N4_BackgroundTest() && std::getenv("NEXO_QA_ROTATE")) {
++            static bool observed[MAX_LOCAL_CLIENTS]{};
++            if(!observed[k] && std::memcmp(angles,game->refdefViewAngles,sizeof(float)*3)) {
++                observed[k]=true;
++                CL_SplitGuestLog("Guest camera angle changed by shake");
++            }
++        }
++        std::memcpy(angles,game->refdefViewAngles,sizeof(float)*3);
++    }
++    last={clients[k].serverId,ps.clientNum,int(ps.eFlags&2),view.time,{seq[0],seq[1]},live};
++}
++#endif
+ 
+ static void Native4RenderOne()
+ {
+@@ -363,6 +417,9 @@
+     if (!CL_SplitGuestPredictedCamera(view.vieworg, angles)
+         && !CL_SplitGuestGetViewAngles(angles))
+         std::memcpy(angles, player.viewangles, sizeof(angles));
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    GuestCameraEvents(player,view,angles);
++#endif
+     AnglesToAxis(angles, view.viewaxis);
+     view.yaw = angles[1];
+     SND_SetListener(N4_Slot(), player.clientNum, host->bgs.clientinfo[player.clientNum].team,
+@@ -377,6 +434,10 @@
+     view.localClientNum = 0;
+ #ifdef BO1_LOCAL_MODULES
+     view.blurRadius = bo1pad::pauseBlur(N4_Slot());
++#ifdef KISAK_MP
++    if (player.pm_type==5 || (host->nextSnap && host->nextSnap->ps.pm_type==5))
++        view.blurRadius = host->refdef.blurRadius;
++#endif
+ #else
+     view.blurRadius = 0.0f;
+ #endif
+diff --git a/src/client/splitscreen_input.cpp b/src/client/splitscreen_input.cpp
+--- a/src/client/splitscreen_input.cpp
++++ b/src/client/splitscreen_input.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/native4_qa.h>
++#endif
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
+ #include "bo1_guest_keys.h"
+@@ -345,6 +348,10 @@
+         if (held & (1u << 9)) command->button_bits.setBit(0);  // RT: fire
+         if (held & (1u << 8)) command->button_bits.setBit(11); // LT: aim
+         if (held & (1u << 2)) command->button_bits.setBit(5);  // X: use/reload/revive
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++        if (N4_BackgroundTest() && bo1pad::virtualInput(port) && std::getenv("NEXO_QA_ROTATE")
++            && player->commandTime%5000<120) held|=1u<<5;
++#endif
+         if (held & (1u << 5)) command->button_bits.setBit(2);  // R3: melee
+         if (held & (1u << 4))
+         {
+diff --git a/src/client/splitscreen_menu.cpp b/src/client/splitscreen_menu.cpp
+--- a/src/client/splitscreen_menu.cpp
++++ b/src/client/splitscreen_menu.cpp
+@@ -26,6 +26,7 @@
+ struct SplitGuestMenuState
+ {
+     bool owner = false, dispatching = false;
++    bool scriptHud = true;
+     bool triedHostTeam = false;
+     int waitForTeam = 0;
+     char mainMenu[256] = "class";
+@@ -38,6 +39,7 @@
+ static bool s_guestMenuDrawing = false;
+ bool CL_SplitGuestDrawingMenu() { return s_guestMenuDrawing; }
+ const char *CL_SplitGuestScriptMainMenu() { return s_guestMenu.mainMenu; }
++bool CL_SplitGuestScriptHud() { return s_guestMenu.scriptHud; }
+ 
+ void CL_SplitGuestDrawMenu()
+ {
+@@ -131,6 +133,13 @@
+         for (int i = 1; i + 1 < Cmd_Argc(); i += 2)
+             if (!I_stricmp(Cmd_Argv(i), "g_scriptMainMenu"))
+                 I_strncpyz(s_guestMenu.mainMenu, Cmd_Argv(i + 1), sizeof(s_guestMenu.mainMenu));
++#ifdef BO1_LOCAL_MODULES
++            else if (!I_stricmp(Cmd_Argv(i), "hud_drawHud")) {
++                s_guestMenu.scriptHud = std::atoi(Cmd_Argv(i+1))!=0;
++                if(std::getenv("NEXO_QA_ROTATE"))
++                    CL_SplitGuestLog(s_guestMenu.scriptHud?"Script HUD on":"Script HUD off");
++            }
++#endif
+         Cmd_EndTokenizedString();
+         return;
+     }
+diff --git a/src/client/splitscreen_session.cpp b/src/client/splitscreen_session.cpp
+--- a/src/client/splitscreen_session.cpp
++++ b/src/client/splitscreen_session.cpp
+@@ -237,8 +237,17 @@
+ 
+ void CL_SplitScreenMapLoading(const char *map)
+ {
+-    // Same-map restarts preserve the selected session; frontend, campaign,
+-    // normal map commands and other servers never inherit it.
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    // Keep the local roster, profiles and bot plan over a listen-server rotation.
++    // BeginMap still retires the old loopback connections before guest re-admission.
++    if (s_splitScreenRequested && roomCount > 1 && s_splitScreenPhase == SplitScreenPhase::Active
++        && CL_SplitScreenCanStartMap(map) && std::strcmp(map, s_splitScreenMap)
++        && Dvar_GetBool("systemlink") && !Dvar_GetBool("onlinegame"))
++    {
++        std::strcpy(s_splitScreenMap, map);
++        CL_SplitGuestLog("Split-Screen local rotation");
++    }
++#endif
+     if (!map || std::strcmp(map, s_splitScreenMap))
+         CL_SplitScreenResetSession();
+     else if (s_splitScreenRequested)
+diff --git a/src/client_mp/sv_client_mp.cpp b/src/client_mp/sv_client_mp.cpp
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -1,3 +1,4 @@
++#include <live/bo1_local_classes.h>
+ #include <server_mp/sv_offline_stats.h>
+ #include <clientscript/cscr_vm.h>
+ #include "sv_client_mp.h"
+@@ -1540,10 +1541,13 @@
+     if (client->header.netchan.remoteAddress.type == NA_LOOPBACK
+         && !client->bIsTestClient && !client->bIsDemoClient)
+     {
+-        if (const persistentStats *profile = LiveStorage_GetStatsBuffer(0, STATS_LOCATION_NORMAL, 1))
++        if (const persistentStats *profile = LiveStorage_GetPersStatsBuffer(0, STATS_LOCATION_NORMAL, 1))
+             memcpy(client->stats, profile->statsBuffer, sizeof(client->stats));
+-        if (const persistentStats *global = LiveStorage_GetStatsBuffer(0, STATS_LOCATION_GLOBAL, 1))
++        if (const persistentStats *global = LiveStorage_GetPersStatsBuffer(0, STATS_LOCATION_GLOBAL, 1))
+             memcpy(client->globalStats, global->statsBuffer, sizeof(client->globalStats));
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        LocalClasses::apply(client->header.netchan.remoteAddress.port,client->stats,client->globalStats);
++#endif
+     }
+ #endif
+     client->statsValidated = 0;
+diff --git a/src/gfx_d3d/r_scene.cpp b/src/gfx_d3d/r_scene.cpp
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -3493,10 +3493,28 @@
+     unsigned int savedFlags[1024];
+     unsigned short changedIndices[1024];
+     unsigned int changed = 0;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    const auto &seat=CG_GetLocalClientGlobals(N4_Slot())->predictedPlayerState;
++    const bool dead=seat.pm_type>=9 && seat.clientNum==guestEntity;
++#endif
+     for (unsigned int i = 0; i < scene.sceneDObjCount; ++i)
+     {
+         const GfxSceneEntity &entity = scene.sceneDObj[i];
+-        if ((entity.entnum == guestEntity || (i < firstModel && entity.entnum == 1023)) && entity.gfxEntIndex && changed < 1024)
++        bool hide=entity.entnum == guestEntity || (i < firstModel && entity.entnum == 1023);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        // On death MP transfers the body to a separate corpse entity. Mask only
++        // that player's nearby body in their own first-person pass. The shared
++        // flags below are restored before another player draws the world.
++        if(dead && !hide && unsigned(entity.entnum)<1023) {
++            const auto *body=CG_GetEntity(0,entity.entnum);
++            if(body->nextState.eType==ET_PLAYER_CORPSE && body->nextState.clientNum==guestEntity) {
++                const auto *p=body->pose.origin;
++                float x=p[0]-refdef->vieworg[0], y=p[1]-refdef->vieworg[1], z=p[2]-refdef->vieworg[2];
++                hide=x*x+y*y+z*z<96.f*96.f;
++            }
++        }
++#endif
++        if (hide && entity.gfxEntIndex && changed < 1024)
+         {
+             changedIndices[changed] = entity.gfxEntIndex;
+             savedFlags[changed++] = frontEndDataOut->gfxEnts[entity.gfxEntIndex].renderFxFlags;
+diff --git a/src/gfx_d3d/rb_corona.cpp b/src/gfx_d3d/rb_corona.cpp
+--- a/src/gfx_d3d/rb_corona.cpp
++++ b/src/gfx_d3d/rb_corona.cpp
+@@ -1,4 +1,5 @@
+ #include "rb_corona.h"
++#include "r_state.h"
+ #include "rb_pixelcost.h"
+ #include "rb_shade.h"
+ #include "rb_stats.h"
+@@ -738,8 +739,12 @@
+         if (screenSize)
+             radius = radius * transformedPosition_12;
+         sizeY = (float)(2.0 * radius) / transformedPosition_12;
+-        sizeX = (float)((float)gfxCmdBufSourceState.renderTargetHeight * sizeY)
+-            / (float)gfxCmdBufSourceState.renderTargetWidth;
++        // Clip-space quads are rasterized in the current viewport.
++        GfxViewport viewport{};
++        R_GetViewport(&gfxCmdBufSourceState,&viewport);
++        const bool valid=viewport.width>0 && viewport.height>0;
++        sizeX = sizeY * (valid?float(viewport.height)/viewport.width:
++                         float(gfxCmdBufSourceState.renderTargetHeight)/gfxCmdBufSourceState.renderTargetWidth);
+         if (material && material->textureCount)
+             sizeY = (float)((float)material->textureTable->u.image->height / (float)material->textureTable->u.image->width)
+             * sizeY;
+diff --git a/src/live/live_storage.cpp b/src/live/live_storage.cpp
+--- a/src/live/live_storage.cpp
++++ b/src/live/live_storage.cpp
+@@ -119,6 +119,9 @@
+         && !LiveStats_GetOnlineRankedState(snapshot.Stats(2));
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_local_classes.inl"
++#endif
+ static void LiveStorage_LoadOfflineProfile(int controllerIndex)
+ {
+     char first[256], second[256];
+@@ -157,6 +160,9 @@
+ bool LiveStorage_SaveOfflineStats(int controllerIndex)
+ {
+ #if defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++#ifdef BO1_LOCAL_MODULES
++    if(LocalClasses::editing>0)return true;
++#endif
+     if (!LiveStorage_OfflineStatsReady(controllerIndex) || !s_offlineProfileLoaded)
+         return false;
+     openblops::OfflineProfileSnapshot snapshot;
+@@ -301,6 +307,9 @@
+         LiveStorage_SetStatsChecksumValid(controllerIndex, location, true);
+     }
+ #if defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++#ifdef BO1_LOCAL_MODULES
++    LocalClasses::factory(normal,LiveStorage_GetPersStatsBuffer(0,STATS_LOCATION_GLOBAL,false));
++#endif
+     LiveStorage_LoadOfflineProfile(controllerIndex);
+ #endif
+     LiveStats_MakeStableStatsBuffer(controllerIndex);
+@@ -669,6 +678,9 @@
+                 statsLocation playerStatsLocation,
+                 bool verifyLocation)
+ {
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if(auto *local=LocalClasses::view(controllerIndex,playerStatsLocation))return local;
++#endif
+     return LiveStorage_GetPersStatsBuffer(controllerIndex, playerStatsLocation, verifyLocation);
+ }
+ 
+diff --git a/src/ui/ui_main.cpp b/src/ui/ui_main.cpp
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -3940,6 +3940,10 @@
+     uiInfo = UI_GetInfo(localClientNum);
+     const int inputKey = key;
+     const bool controller = IsGamepadKey(key);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    extern bool BO1_GuestClassEditor();
++    if(!controller && BO1_GuestClassEditor())return;
++#endif
+ #ifdef KISAK_NX
+ #ifdef KISAK_NX2
+     // The Joy-Con mouse's clicks and wheel (win_input.cpp) work the menus as on
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -11012,6 +11012,17 @@
+         I_strncpyz(text, VariantString, 1024);
+         textPtr = text;
+     }
++#ifdef BO1_LOCAL_MODULES
++    const int moviePad=bo1pad::host();
++    if(moviePad>=0 && ((item->window.name && !I_stricmp(item->window.name,"press_to_skip"))
++        || !I_stricmp(textPtr,"@PLATFORM_SKIP") || !I_stricmp(textPtr,"@PLATFORM_PRESS_TO_SKIP")
++        || !I_stricmp(textPtr,"@MENU_PRESS_START_TO_SKIP"))) {
++        char token[12]{};
++        bo1pad::encode(bo1pad::keyTile(bo1pad::promptFamily(moviePad),0),token);
++        Com_sprintf(text,sizeof(text),"%s %s",token,UI_SafeTranslateString("OPENBLOPS_SKIP"));
++        textPtr=text;
++    }
++#endif
+     if ( *textPtr == 64 )
+ #ifdef KISAK_NX
+     {
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -42,6 +42,7 @@
+ 
+ #ifdef BO1_LOCAL_MODULES
+ namespace bo1pad {void freeze();}
++extern unsigned splitSoundMarkers;
+ #endif
+ namespace
+ {
+@@ -370,10 +371,12 @@
+ #ifdef BO1_LOCAL_MODULES
+ #ifndef KISAK_SP
+ #include <client/bo1_split_bots.h>
++#include <bgame/bg_unlockable_items.h>
+ #endif
+ #include <client/bo1_survivors.h>
+ #include "bo1_room.inl"
+ #ifndef KISAK_SP
++bool BO1_GuestClassEditor() { return bo1pad::room.active && bo1pad::classSeat>0; }
+ int SplitBots::lobbySeats()
+ {
+     return splitLobby && bo1pad::room.active ? bo1pad::room.count : 0;
+@@ -516,6 +519,9 @@
+ {
+     UI_SplitScreenAddMenus(localClientNum, dc, menu);
+     if (localClientNum || !menu) return;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if(splitLobby && menu==&splitLobby->menu)bo1pad::closeClasses();
++#endif
+     if (BO1_Local() && menu->window.name) BO1_Trace(menu->window.name);
+     if (BO1_Local() && std::getenv("BO1_MENU_TRACE"))
+     {
+@@ -569,6 +575,8 @@
+     if (localClientNum || !item || !Named(event, "action")) return false;
+ #if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
+     if (splitLobby && item->parent==&splitLobby->menu) {
++        if (!splitLobby->editing && HasAction(item,"open cac_main") && bo1pad::classSeat<0)
++            return !bo1pad::openClasses(0);
+         if (!splitLobby->editing && HasAction(item,"open custom_game_create")) return splitPage(dc,true);
+         if (splitLobby->editing && item->type==3 && item->typeData.textDef && Named(item->typeData.textDef->text,"@PLATFORM_BACK"))
+             return splitPage(dc,false);
+@@ -777,6 +785,20 @@
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+     if(N4_BackgroundTest() && std::getenv("BO1_QA_INTRO")) {
+         static DWORD start=GetTickCount(), last=0,lock=0;
++        if(Named(name,"pregame") && std::getenv("NEXO_QA_SKIP_PADS") && std::getenv("BO1_QA_VIRTUAL")) {
++            static DWORD first=GetTickCount();
++            static int phase=0;
++            auto elapsed=GetTickCount()-first;
++            if(!phase && elapsed>1300) {
++                bo1pad::testDevices(0,false);bo1pad::poll();bo1pad::selectHost(0);++phase;
++            }
++            if(phase==1 && elapsed>2350){BO1_CaptureMenu("skip0");++phase;}
++            if(phase==2 && elapsed>2550){bo1pad::selectHost(1);++phase;}
++            if(phase==3 && elapsed>3650){BO1_CaptureMenu("skip1");++phase;}
++            if(phase==4 && elapsed>4100){bo1pad::selectHost(-1);++phase;}
++            if(phase==5 && elapsed>4950){BO1_CaptureMenu("skipkeys");++phase;}
++            if(phase==6 && elapsed>5400){Cbuf_AddText(0,"quit\n");++phase;}
++        }
+         auto now=GetTickCount();
+         if(!last || now-last>=900) {
+             last=now;
+@@ -1052,6 +1074,8 @@
+                 if(now-enter>41100 && !board){Cbuf_AddText(0,"+scores\n");board=1;}
+                 if(now-enter>42000 && board==1){BO1_CaptureMenu("names");board=2;}
+                 if(now-enter>43000 && board==2){Cbuf_AddText(0,"-scores\n");board=3;}
++                static bool early=false;
++                if(!early && now-enter>28500){BO1_CaptureMenu("spawn");early=true;}
+                 static const char *stills[]={"squad","combat1","combat2","combat3","combat4","combat5","combat6"};
+                 if(shots<7 && now-enter>unsigned(38000+shots*9500)) {
+                     BO1_CaptureMenu(stills[shots++]);
+@@ -1114,19 +1138,58 @@
+         // score screen independently so a respawn cannot move the capture
+         // to the next map in the rotation.
+         if(bo1pad::preview() && std::getenv("NEXO_QA_MP_END")) {
+-            static DWORD firstSpawn=0, results=0;
++            static DWORD firstSpawn=0, results=0, secondSpawn=0;
++            static bool captured=false;
++            static char initial[64]{};
++            const bool rotate=std::getenv("NEXO_QA_ROTATE")!=nullptr;
+             if(entered && !firstSpawn)firstSpawn=entered;
++            static bool teamFrame=false, deathFrame=false;
++            if(!firstSpawn && !teamFrame && Named(name,"team_marinesopfor")) {
++                static DWORD teamStart=now;
++                if(now-teamStart>160){teamFrame=true;BO1_CaptureMenu("team");}
++            }
++            if(firstSpawn && !results && !deathFrame && clients && clients[0].snap.valid &&
++                clients[0].snap.ps.pm_type==9) {
++                static DWORD killed=now;
++                if(now-killed>530){deathFrame=true;BO1_CaptureMenu("marker");}
++            }
+             const bool table=clients && clients[0].snap.valid && clients[0].snap.ps.pm_type==5;
++            static unsigned seen=0;
++            if(firstSpawn && !results && !table && (splitSoundMarkers&~seen)) {
++                seen|=splitSoundMarkers;
++                BO1_Trace(va("MP native sound marker mask=%u",seen));
++                BO1_CaptureMenu(seen==2?"sound2":seen==14?"soundAll":"sound");
++            }
+             if(firstSpawn && table && !results) {
+                 results=now;
++                snprintf(initial,sizeof(initial),"%s",Dvar_GetString("mapname"));
+                 BO1_Trace("MP intermission");
++            }
++            static bool banner=false;
++            if(results && table && !banner && now-results>1150) {
++                banner=true;
+                 BO1_CaptureMenu("mpend");
+             }
+-            if(results && table && now-results>8500) {
++            if(results && table && !captured && now-results>6200) {
+                 BO1_CaptureMenu("mpresults");
+-                step=101;when=now;return;
+-            }
+-            if(firstSpawn && now-firstSpawn>115000) {
++                captured=true;
++                if(!rotate){step=101;when=now;return;}
++            }
++            if(rotate && results && !table && clients && clients[0].snap.valid &&
++               clients[0].snap.ps.pm_type==0 && !Named(initial,Dvar_GetString("mapname"))) {
++                if(!secondSpawn)secondSpawn=now;
++                static bool countdown=false;
++                if(!countdown && now-secondSpawn>4500) {
++                    countdown=true;
++                    BO1_CaptureMenu("countdown");
++                }
++                if(now-secondSpawn>20200) {
++                    BO1_CaptureMenu("rotation");
++                    if(!CL_SplitScreenSessionRequested())N4_TestFailure("lost split session");
++                    step=101;when=now;return;
++                }
++            }
++            if(firstSpawn && now-firstSpawn>(rotate?185000u:115000u)) {
+                 BO1_CaptureMenu("mptimeout");
+                 N4_TestFailure("MP intermission timeout");
+                 step=101;when=now;return;
+@@ -1874,6 +1937,26 @@
+                     Item_SetFocus(0,dc,menu->items[i],dc->cursor.x,dc->cursor.y);
+             }
+             if (step==2) BO1_CaptureMenu("splitmp");
++            if (step==3 && std::getenv("NEXO_QA_CAC")) {
++                static int check=0;
++                if(!check) {
++                    bo1pad::guestClasses(1,true);
++                    if(bo1pad::classSeat!=1)N4_TestFailure("CAC no guest");
++                    BG_UnlockablesEquipDefaultClass(0,"customclass1",CLASS_CUSTOM_ASSAULT);
++                    Dvar_SetStringByName("customclass1",const_cast<char *>("ALPHA"));
++                    ++check;return;
++                }
++                if(check==1) {
++                    BO1_Trace(name);
++                    if(bo1pad::classSeat!=1 || !Named(name,"cac_main"))N4_TestFailure("guest CAC not active");
++                    BO1_CaptureMenu("cac2");
++                    ++check;return;
++                }
++                if(check==2) {press(K_BUTTON_B);++check;return;}
++                if(!bo1pad::visible() || bo1pad::classSeat>=0 || Named(Dvar_GetString("customclass1"),"ALPHA"))
++                    N4_TestFailure("guest CAC release");
++                BO1_Trace("CAC guest closed");
++            }
+             if (step==3 && std::getenv("NEXO_QA_FRIENDS")) {
+                 static int stage=0;
+                 if (stage==0) {
+@@ -1933,7 +2016,7 @@
+                     Dvar_SetFromStringByName("scr_dom_scorelimit","5");
+                 } else if(Named(botCase,"coop")) {
+                     Dvar_SetFromStringByName("scr_tdm_timelimit","1");
+-                    Dvar_SetFromStringByName("scr_tdm_scorelimit","100");
++                    Dvar_SetFromStringByName("scr_tdm_scorelimit","300");
+                 }
+             }
+             if(!botCase) Dvar_SetStringByName("ui_mapname",const_cast<char *>("mp_array"));
+diff --git a/src/ui_mp/ui_feeders_mp.cpp b/src/ui_mp/ui_feeders_mp.cpp
+--- a/src/ui_mp/ui_feeders_mp.cpp
++++ b/src/ui_mp/ui_feeders_mp.cpp
+@@ -1,4 +1,7 @@
+ #include "ui_feeders_mp.h"
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++#include <live/bo1_local_classes.h>
++#endif
+ #include <qcommon/com_clients.h>
+ #include "ui_gametype_variants_mp.h"
+ #include <qcommon/com_gamemodes.h>
+@@ -1285,6 +1288,9 @@
+ {
+     if ( index >= Dvar_GetInt("ui_custom_class_highlighted") )
+         ++index;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if(const char *local=LocalClasses::name(index))return local;
++#endif
+     return Dvar_GetString(customClassDvars[index]);
+ }
+ 
+diff --git a/src/universal/com_expressions_eval.cpp b/src/universal/com_expressions_eval.cpp
+--- a/src/universal/com_expressions_eval.cpp
++++ b/src/universal/com_expressions_eval.cpp
+@@ -1,4 +1,7 @@
+ #include "com_expressions_eval.h"
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++#include <live/bo1_local_classes.h>
++#endif
+ #include "assertive.h"
+ #include <ui/ui_localvars.h>
+ #include <qcommon/com_clients.h>
+@@ -1930,6 +1933,20 @@
+                 }
+             }
+         }
++#ifdef BO1_LOCAL_MODULES
++        if (!I_strnicmp(name,"customclass",11) || !I_strnicmp(name,"prestigeclass",13)) {
++            for(int index=0; index<10; ++index) {
++                if(I_stricmp(name,customClassDvars[index]))continue;
++                if(const char *local=LocalClasses::name(index)) {
++                    result.dataType=VAL_STRING;
++                    result.internals.string=CopyTempString(local);
++                    AddOperandToStack(dataStack,&result);
++                    return;
++                }
++                break;
++            }
++        }
++#endif
+ #endif
+         dvar = Dvar_FindVar(name);
+     }
+diff --git a/src/win32/win_gamerprofile.cpp b/src/win32/win_gamerprofile.cpp
+--- a/src/win32/win_gamerprofile.cpp
++++ b/src/win32/win_gamerprofile.cpp
+@@ -1,4 +1,7 @@
+ #include <Windows.h>
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++#include <live/bo1_local_classes.h>
++#endif
+ 
+ #include "win_gamerprofile.h"
+ #include <universal/dvar.h>
+@@ -590,7 +593,10 @@
+         sizeof(gamerSettings[controllerIndex].exeSettingsBuffer));
+     GamerProfile_AppendDvarListToConfig(gamerSettings[controllerIndex].exeSettingsBuffer, 0x3E8u, mpDvarList);
+     GamerProfile_AppendDvarListToConfig(gamerSettings[controllerIndex].exeSettingsBuffer, 0x3E8u, nonResetMPDvarList);
+-    GamerProfile_AppendDvarListToConfig(gamerSettings[controllerIndex].exeSettingsBuffer, 0x3E8u, customClassDvars);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if(!LocalClasses::privateEditor())
++#endif
++        GamerProfile_AppendDvarListToConfig(gamerSettings[controllerIndex].exeSettingsBuffer, 0x3E8u, customClassDvars);
+     GamerProfile_AppendByteListToConfig(
+         gamerSettings[controllerIndex].exeSettingsBuffer,
+         0x3E8u,

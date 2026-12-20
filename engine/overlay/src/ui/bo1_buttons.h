@@ -37,6 +37,9 @@ inline unsigned keyTile(Family type,unsigned key) {
 bool binding(int client,const char *cmd,char *out,int bank);
 bool paint();
 void afterPaint();
+#ifdef KISAK_SP
+bool drawTitle(const char *caption,const float *color);
+#endif
 bool mouse(int x,int y);
 bool key(int k,int down);
 bool reserved(int port);
@@ -52,6 +55,7 @@ Family detected(int port);
 Family promptFamily(int port);
 void light(int p,int seat,int health,bool damage,bool paused,bool foreground,unsigned long now);
 void pulse(int port,unsigned short low,unsigned short high,unsigned long ms);
+void triggerKick(int port,bool left,unsigned char force,unsigned long ms);
 void closeDevices(bool owner=true);
 void poll();
 bool paused(int slot);

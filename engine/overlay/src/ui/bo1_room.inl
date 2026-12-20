@@ -1,4 +1,7 @@
 #include "bo1_buttons.h"
+#include <client/bo1_screens.h>
+#include <sound/bo1_audio.h>
+#include "bo1_lobby_metrics.h"
 #include "ui_localvars.h"
 #include <universal/com_files.h>
 #include "ui_atoms.h"
@@ -13,6 +16,9 @@
 extern bool BO1_PointerAtClick(int &,int &);
 void N4_SetRoom(int count,const int *ports);
 #include "bo1_progress.inl"
+#ifdef KISAK_MP
+#include <live/bo1_local_classes.h>
+#endif
 namespace bo1pad {
 static bool preview() {
     static const bool active=N4_BackgroundTest() && Named(std::getenv("BO1_MENU_TRACE"),"splitpads");
@@ -98,8 +104,10 @@ static bool showingDiagram=false;
 // Pre-encoded material commands must never be interpreted as key codes.
 char *translate(char *text,char *buf,int cap) {
     if(showingDiagram || !text || !*text) return text;
-    const int p=(CL_SplitGuestDrawingMenu() || (CL_SplitScreenSessionRequested() && N4_Slot()>0))
-        ? N4_Port(N4_Slot()) : host();
+    // N4_Slot defaults to one outside guest work. Resolve only explicit draw scopes.
+    extern thread_local int drawingSeat;
+    const int p=CL_SplitGuestDrawingMenu()?N4_Port(N4_Slot()):
+        drawingSeat>0?N4_Port(drawingSeat):host();
     if(p<0)return text;
     const Family current=family(p);
     int n=0;
@@ -184,6 +192,54 @@ struct Room {
     }
 };
 static Room room;
+#ifdef KISAK_MP
+static int classSeat=-1;
+static unsigned classKeys[4]{};
+static bool visible();
+static void closeClasses() {
+    if(classSeat<0)return;
+    LocalClasses::finish();
+    classSeat=-1;
+}
+static bool openClasses(int k) {
+    if(classSeat>=0 || !visible() || k<0 || k>=room.count || !LocalClasses::begin(records::chosen[k]))return false;
+    classSeat=k;
+    return true;
+}
+static void guestClasses(int k,bool shortcut) {
+    if(!visible() || splitLobby->editing || classSeat>=0 || k<=0)return;
+    auto *dc=&UI_GetInfo(0)->uiDC;
+    auto &menu=splitLobby->menu;
+    for(int i=0;i<menu.itemCount;++i) {
+        auto *it=menu.items[i];
+        if(!HasAction(it,"open cac_main") || (!shortcut && !Window_HasFocus(0,&it->window)))continue;
+        if(!openClasses(k))return;
+        Item_SetFocus(0,dc,it,dc->cursor.x,dc->cursor.y);
+        Item_Action(0,dc,it);
+        return;
+    }
+}
+static void classInput() {
+    if(classSeat>=0) {
+        if(!room.active || visible())closeClasses();
+        else if(classSeat>0 && !GPad_IsActive(room.ports[classSeat])) {
+            // Keep the disconnected player's editor private until it closes.
+            UI_KeyEvent(0,K_BUTTON_B,1);
+            UI_KeyEvent(0,K_BUTTON_B,0);
+        }
+        return;
+    }
+    if(!room.active || preview() || !IN_IsForegroundWindow())return;
+    for(int p=0;p<4;++p) {
+        int k=room.seat(p);
+        unsigned held=k>0 && GPad_IsActive(p) ?
+            ((GPad_GetButton(p,GPAD_Y)>.15?2u:0u)|(GPad_GetButton(p,GPAD_A)>.15?1u:0u)):1u;
+        unsigned edge=held&~classKeys[p];
+        classKeys[p]=held;
+        if(k>0 && edge && visible())guestClasses(k,(edge&2)!=0);
+    }
+}
+#endif
 static int primary=-1, lastPhysicalPad=-1;
 // Only the main thread changes seat menus. The server reads atomic bits.
 static LONG votes=0;
@@ -198,6 +254,9 @@ bool locked(int port) {
     return false;
 }
 int host() {
+#ifdef KISAK_MP
+    if(room.active && classSeat>=0)return room.ports[classSeat];
+#endif
     if(room.active) return room.ports[0];
     if(CL_SplitScreenSessionRequested()) return N4_Port(0);
     return primary;
@@ -243,7 +302,19 @@ bool unanimous() {
     const LONG needed=InterlockedCompareExchange(&required,0,0);
     return needed && InterlockedCompareExchange(&votes,0,0)==needed;
 }
+static void box(float x,float y,float w,float h,float a,float l=0) {
+    float c[]={l,l,l,a};
+    UI_FillRect(&scrPlaceFull,x,y,w,h,2,2,c);
+}
+static void write(float x,float y,const char *text,float scale=.30f,bool black=false,bool gold=false) {
+    float v=black ? 0.f : 1.f;
+    float c[]={v,gold?.72f:v,gold?.28f:v,1.f};
+    if(auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale))
+        UI_DrawText(&scrPlaceFull,const_cast<char *>(text),256,font,x,y,2,2,scale,c,0);
+}
+#include "bo1_screen_menu.inl"
 void clearVotes() {
+    for(auto &s:MonitorMenu::state)s={};
     InterlockedExchange(&required,0);InterlockedExchange(&votes,0);
     escapeHeld=false;
     for(auto &seat:seats)releaseSeat(seat);
@@ -262,7 +333,7 @@ static void menuState(int slot,bool open) {
     InterlockedExchange(&required,(1L<<N4_Count())-1);
     if(open) InterlockedOr(&votes,bit);
     else InterlockedAnd(&votes,~bit);
-    if(!open)releaseSeat(seats[slot]);
+    if(!open){MonitorMenu::state[slot]={};releaseSeat(seats[slot]);}
     if(open && N4_Port(slot)>=0 && !preview())pulse(N4_Port(slot),0,0,0);
 }
 static void syncPause(){
@@ -309,7 +380,7 @@ static void guestKey(int k,unsigned edge){
         SeatScope scope(k);
         auto &dc=scope.dc;
         auto *m=Menu_GetFocused(&dc);
-        if(!m)return;
+        if(!m || MonitorMenu::input(k,edge))return;
         if(edge&2){
             if(dc.openMenuCount==1)close=true;
             else {
@@ -345,7 +416,9 @@ static void guestKey(int k,unsigned edge){
                 Item_HandleKey(0,&dc,it,(edge&16)?K_LEFTARROW:K_RIGHTARROW,1);
             }else if(edge&1){
                 for(auto name:{"options_controls_new_pc","options_graphics","options_gamepad","options_sound","options_voice","options_game","options_multiplayer","options_view","options_move","options_combat","options_interact","options_coop"})
-                    if(HasAction(it,name)){target=name;break;}
+                    // A settings script closes several pages before it opens
+                    // its target. Only follow the actual open command.
+                    if(HasAction(it,va("open %s ;",name))){target=name;break;}
             }
         }
     }
@@ -373,7 +446,9 @@ static void guestMenuInput(int k,int p){
         (GPad_GetButton(p,GPAD_UP)>.2 || GPad_GetStick(p,GPAD_LY)>.6?4:0)|
         (GPad_GetButton(p,GPAD_DOWN)>.2 || GPad_GetStick(p,GPAD_LY)<-.6?8:0)|
         (GPad_GetButton(p,GPAD_LEFT)>.2 || GPad_GetStick(p,GPAD_LX)<-.6?16:0)|
-        (GPad_GetButton(p,GPAD_RIGHT)>.2 || GPad_GetStick(p,GPAD_LX)>.6?32:0);
+        (GPad_GetButton(p,GPAD_RIGHT)>.2 || GPad_GetStick(p,GPAD_LX)>.6?32:0)|
+        (GPad_GetButton(p,GPAD_R_SHLDR)>.2?64:0)|
+        (GPad_GetButton(p,GPAD_L_SHLDR)>.2?128:0);
     unsigned edge=held&~seat.held;
     seat.held=held;
     if(edge&60)seat.repeat=cls.realtime+350;
@@ -381,6 +456,9 @@ static void guestMenuInput(int k,int p){
     if(edge)guestKey(k,edge);
 }
 void poll() {
+#ifdef KISAK_MP
+    classInput();
+#endif
     if(preview() && !std::getenv("BO1_QA_VIRTUAL")) return;
     if(!room.active && !CL_SplitScreenSessionRequested()) {
         if(pendingPad>=0) {
@@ -445,7 +523,13 @@ static bool commit() {
     room.active=false;
     return true;
 }
-void freeze() { clearVotes(); records::begin(); N4_SetRoom(room.count,room.ports); }
+void freeze() {
+#ifdef KISAK_MP
+    closeClasses();
+    LocalClasses::select(records::chosen,room.count);
+#endif
+    clearVotes(); records::begin(); N4_SetRoom(room.count,room.ports);
+}
 static bool visible() {
     if(!room.active) return false;
     auto *m=Menu_GetFocused(&UI_GetInfo(0)->uiDC);
@@ -454,16 +538,6 @@ static bool visible() {
 #else
     return splitLobby && m==&splitLobby->menu;
 #endif
-}
-static void box(float x,float y,float w,float h,float a,float l=0) {
-    float c[]={l,l,l,a};
-    UI_FillRect(&scrPlaceFull,x,y,w,h,2,2,c);
-}
-static void write(float x,float y,const char *text,float scale=.30f,bool black=false,bool gold=false) {
-    float v=black ? 0.f : 1.f;
-    float c[]={v,gold?.72f:v,gold?.28f:v,1.f};
-    if(auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale))
-        UI_DrawText(&scrPlaceFull,const_cast<char *>(text),256,font,x,y,2,2,scale,c,0);
 }
 static const char *actionTitle(const char *cmd);
 float pauseBlur(int slot) {
@@ -493,6 +567,7 @@ void drawPause(int slot) {
             Menu_Paint(0,&dc,&stack,dc.menuStack[1].menu,(const ScreenPlacement*)-1);
         }
         painted=Menu_Paint(0,&dc,&stack,Menu_GetFocused(&dc),(const ScreenPlacement*)-1)!=0;
+        MonitorMenu::draw(slot);
     }
     if(!painted){menuState(slot,false);return;}
     if(slot==1 && confirmed()) {
@@ -508,55 +583,44 @@ void drawPause(int slot) {
         }
     }
 }
-static void roster() {
-    char line[128],icon[12]{};
-    const float x=72, y=-182;
-    box(x,y-24,216,22,.74f);
-    write(x+7,y-8,"LOCAL",.28f);
-    snprintf(line,sizeof line,"%d / 4",room.count);
-    write(x+181,y-8,line,.28f);
-    int open=0;
-    for(int i=0;i<4;++i) {
-        float top=y+i*24.f;
-        box(x,top,216,22,i<room.count?.57f:.30f);
-        bool warn=false;
-        if(i<room.count) {
-            int p=room.ports[i];
-            warn=!connected(p);
-            const char *user=records::names[records::chosen[i]];
-            if (p<0) snprintf(line,sizeof line,"P1  %s    Tab  Profile",user);
-            else {
-                char profile[12];
-                label(p,2,profile);
-                label(p,i ? 1 : 0,icon);
-                snprintf(line,sizeof line,"P%d  %s    %s %s   %s %s",i+1,user,
-                    warn ? "" : profile,warn ? "Reconnect" : "Profile",warn ? "" : icon,warn ? "" : i ? "Leave" : "Select");
-#ifndef KISAK_SP
-                if (!i && !warn) {
-                    char b[12];
-                    label(p,1,b);
-                    snprintf(line,sizeof line,"P1  %s   %s Profile  %s Select  %s Back",user,profile,icon,b);
-                }
-#endif
-            }
-        } else {
-            while(open<4 && (room.seat(open)>=0 || !connected(open))) ++open;
-            if(open<4) {
-                label(open,0,icon);
-                snprintf(line,sizeof line,"Press %s to Play   /   %s  #%d",icon,modelName(open),open+1);
-                ++open;
-            } else strcpy_s(line,"Add Controller For Split Screen");
-        }
-        float scale=.285f;
-        if(auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale)) {
-            int w=UI_TextWidth(line,128,font,scale);
-            if(w>202) scale*=202.f/w;
-        }
-        write(x+7,top+16,line,scale,false,warn);
+// Both lobbies use join order, independently of the pad port and profile.
+#ifdef KISAK_SP
+Material *titleTicket(Material *base,int id);
+bool drawTitle(const char *caption,const float *color) {
+    auto *base=sharedUiInfo.assets.whiteMaterial;
+    int port=host();
+    if(port<0) {
+        // Leave translations we cannot typeset to the game's localized font.
+        if(!Named(caption,"Press Any Key"))return false;
+        auto *text=titleTicket(base,0);
+        if(!text)return false;
+        UI_DrawHandlePic(&scrPlaceFull,-61,101.5f,122,21,2,2,color,text);
+    } else {
+        auto *press=titleTicket(base,1);
+        auto *button=titleTicket(base,2);
+        auto *key=titleTicket(base,family(port)==Xbox?3:4);
+        if(!press || !button || !key)return false;
+        UI_DrawHandlePic(&scrPlaceFull,-68,101.5f,47,17,2,2,color,press);
+        UI_DrawHandlePic(&scrPlaceFull,-16,97,26,26,2,2,color,key);
+        UI_DrawHandlePic(&scrPlaceFull,15,101.5f,53,17,2,2,color,button);
     }
-    if(room.needPad) write(x+4,y+113,"Connect players before starting",.28f,false,true);
+    return true;
+}
+#endif
+Material *seatTicket(Material *white,int index);
+static void drawSeatBadge(int slot,float listX,float centerY) {
+    constexpr float side=LobbyMetrics::badgeSize;
+    if(slot<0 || slot>=room.count) return;
+    const float white[]={1,1,1,1};
+    if(auto *badge=seatTicket(sharedUiInfo.assets.whiteMaterial,slot))
+        UI_DrawHandlePic(&scrPlaceFull,listX-LobbyMetrics::badgeOffset-side*.5f,centerY-side*.5f,
+                         side,side,2,2,white,badge);
 }
 #ifdef KISAK_SP
+static bool solo,options,aiEnabled;
+static int allies=1,training=1;
+static bool mouseMinus;
+#include "bo1_zombie_lobby.inl"
 static bool choose(itemDef_s *it) {
     if(!room.active || !zombieSelection || !it->parent || !Named(it->parent->window.name,"levels_zombie")) return false;
     if(HasAction(it,"close blackout_3d_tv") && !HasAction(it,"ui_load_level")) {
@@ -597,43 +661,7 @@ static void zombies() {
                     break;
                 }
     }
-    write(-282,-190,"SPLIT SCREEN",.49f);
-    char icon[12]{},line[96];
-    int port=room.ports[0];
-    if(port>=0) label(port,0,icon);
-    for(int k=0;k<2;++k) {
-        float y=-169.f+29*k;
-        bool sel=k==room.focus;
-        box(-284,y,202,26,sel?.96f:.45f,sel?1.f:0.f);
-        snprintf(line,sizeof line,"%s  %s",sel?icon:"",k ? "CHANGE MAP" : "START MATCH");
-        write(-278,y+19,line,.35f,sel);
-    }
-    if (room.previewImage) {
-        const float white[]={1,1,1,1};
-        UI_DrawHandlePic(&scrPlaceFull,-284,21,202,135,2,2,white,room.previewImage);
-    }
-    box(-284,106,202,50,.69f);
-    write(-275,147,"ZOMBIES",.245f,false,true);
-    auto *title=UI_GetMapDisplayName(room.map);
-    const char *name=title && *title ? title : room.map;
-    float scale=.34f;
-    if(auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale)) {
-        int width=UI_TextWidth(name,128,font,scale);
-        if(width>182) scale*=182.f/width;
-    }
-    write(-275,128,name,scale);
-    if(port>=0) label(port,1,icon);
-    snprintf(line,sizeof line,"%s  Back",port<0 ? "Esc" : icon);
-    write(-280,198,line);
-}
-static int hit(float x,float y) {
-    if(x>=-284 && x<=-82) {
-        if(y>=-169 && y<=-143) return 0;
-        if(y>=-140 && y<=-114) return 1;
-        if(y>=21 && y<=156) return 1;
-        if(y>=177 && y<=206 && x<-195) return 2;
-    }
-    return -1;
+    zmControls();
 }
 static int pointer(int x,int y) {
     float s=float(ScrPlace_HiResGetScale());
@@ -642,19 +670,99 @@ static int pointer(int x,int y) {
 }
 #endif
 #include "bo1_guide.inl"
+#ifndef KISAK_SP
+// All coordinates are in the game's centred 480-line UI space.
+static void lobbyPlayers() {
+    using namespace LobbyMetrics;
+    const float right=splitRightEdge();
+    const float x=listX(right,mpListWidth), top=-184;
+    const float white[]={1,1,1,1};
+    auto *font=UI_GetFontHandle(&scrPlaceFull,0,nameScale);
+    auto *countFont=UI_GetFontHandle(&scrPlaceFull,6,.62f);
+    if(!font || !countFont) return;
+    auto row=[&](int slot,const char *msg,bool warn) {
+        const float y=rowY(top,slot);
+        const float centerY=y+rowHeight*.5f;
+        box(x,y,mpListWidth,rowHeight,(slot<room.count && slot%2) ? .24f : .39f);
+        drawSeatBadge(slot,x,centerY);
+        float scale=nameScale;
+        int width=UI_TextWidth(msg,256,font,scale);
+        if(width>nameWidth)scale*=nameWidth/width;
+        const float alert[]={1.f,.72f,.28f,1.f};
+        UI_DrawText(&scrPlaceFull,const_cast<char *>(msg),256,font,x+nameInset,nameY(centerY,scale,true),
+                    2,2,scale,warn?alert:white,0);
+    };
+    for(int i=0;i<room.count;++i) {
+        const bool warn=!connected(room.ports[i]);
+        row(i,warn?UI_SafeTranslateString("OPENBLOPS_LOCAL_RECONNECT"):records::names[records::chosen[i]],warn);
+        if(i>0 && !warn && !splitLobby->editing) {
+            char icon[12],hint[64];
+            label(room.ports[i],3,icon);
+            snprintf(hint,sizeof hint,"%s  Create a Class",icon);
+            const float scale=.212f;
+            const float w=UI_TextWidth(hint,64,font,scale);
+            const float start=x+mpListWidth-w-6;
+            if(start>x+nameInset+UI_TextWidth(records::names[records::chosen[i]],64,font,nameScale)+4)
+                UI_DrawText(&scrPlaceFull,hint,64,font,start,nameY(rowY(top,i)+rowHeight*.5f,scale,true),
+                            2,2,scale,white,0);
+        }
+    }
+    int next=room.count;
+    for(int port=0;port<4 && next<4;++port) {
+        if(room.seat(port)>=0 || !connected(port)) continue;
+        char icon[12]{},join[64]{};
+        label(port,0,icon);
+        snprintf(join,sizeof join,"Press %s To Play",icon);
+        row(next++,join,false);
+    }
+    if(next==room.count && next<4)
+        row(next,UI_SafeTranslateString("OPENBLOPS_LOCAL_CONNECT"),room.needPad);
+    char text[128];
+    snprintf(text,sizeof text,"%d/4 %s",room.count,UI_SafeTranslateString("OPENBLOPS_LOCAL_PLAYERS"));
+    const float tint[]={.92f,.96f,1,.36f};
+    const float width=float(UI_TextWidth(text,128,countFont,.62f));
+    UI_DrawText(&scrPlaceFull,text,128,countFont,x+mpListWidth-width,163.5f,2,2,.62f,tint,0);
+    auto *bar=splitLobby->bar;
+    if(bar)UI_DrawHandlePic(&scrPlaceFull,-80,167,right+80,15,2,2,white,bar);
+    if(room.ports[0]>=0){
+        char a[12];
+        label(room.ports[0],0,a);
+        for(int i=0;i<splitLobby->menu.itemCount;++i){
+            auto *it=splitLobby->menu.items[i];
+            const auto &bounds=it->window.rectClient;
+            if(it->type==3 && bounds.x==mpActionX && Window_HasFocus(0,&it->window)){
+                write(bounds.x+promptInset,bounds.y+promptBaseline,a,promptScale);
+                break;
+            }
+        }
+    }
+}
+#endif
 bool mouse(int x,int y) {
-    if(guideOpen)return true;
+    if(guideOpen || MonitorMenu::state[0].open)return true;
+#ifdef KISAK_MP
+    if(classSeat>0)return true;
+#endif
 #ifdef KISAK_SP
     if(visible() && !room.picker) {
         int i=pointer(x,y);
-        if(i==0 || i==1) room.focus=i;
+        if(i>=0 && i<(solo?3:2)) room.focus=i;
         return true;
     }
 #endif
     return false;
 }
 bool key(int k,int down) {
-    if(guideKey(k,down))return true;
+    if(!guideOpen && MonitorMenu::hostKey(k,down))return true;
+    const ScreenPlacement before=scrPlaceFull;
+    if(paused(0))scrPlaceFull=scrPlaceView[0];
+    const bool handled=guideKey(k,down);
+    scrPlaceFull=before;
+    if(handled)return true;
+#ifndef KISAK_SP
+    if(down==1 && visible() && splitLobby->editing &&
+       (k==K_BUTTON_B || k==K_ESCAPE || k==K_MOUSE2))return splitPage(&UI_GetInfo(0)->uiDC,false);
+#endif
     if(visible() && !room.picker && (k==K_BUTTON_X || k==K_TAB)) {
         if(down==1) records::rotate(0,room.count);
         return true;
@@ -675,17 +783,69 @@ bool key(int k,int down) {
             pointer(int(dc.cursor.x*scrPlaceFull.scaleVirtualToFull[0]*ScrPlace_HiResGetScale()),
                     int(dc.cursor.y*scrPlaceFull.scaleVirtualToFull[1]*ScrPlace_HiResGetScale()));
         if(i<0) return true;
-        if(i==2) back=true;
+        if(i==4) back=true;
         else room.focus=i;
     }
+    if(back && options){options=false;room.focus=2;return true;}
     if(back) { room.active=false; zombieSelection=false; return false; }
     if(k==K_UPARROW || k==K_DOWNARROW || k==K_DPAD_UP || k==K_DPAD_DOWN ||
        k==K_APAD_UP || k==K_APAD_DOWN ||
-       k==K_MWHEELUP || k==K_MWHEELDOWN) room.focus^=1;
+       k==K_MWHEELUP || k==K_MWHEELDOWN) {
+        const int n=solo?3:2;
+        const bool up=k==K_UPARROW || k==K_DPAD_UP || k==K_APAD_UP || k==K_MWHEELUP;
+        room.focus=(room.focus+(up?n-1:1))%n;
+    }
+    if(solo && options) {
+        const bool left=k==K_LEFTARROW || k==K_DPAD_LEFT || k==K_APAD_LEFT || (k==K_MOUSE1 && mouseMinus);
+        if(left || k==K_RIGHTARROW || k==K_DPAD_RIGHT || k==K_APAD_RIGHT ||
+            k==K_ENTER || k==K_BUTTON_A || k==K_MOUSE1){
+            if(room.focus==0)aiEnabled=!aiEnabled;
+            else if(!aiEnabled)return true;
+            else if(room.focus==1)allies=1+(allies+(left?1:0))%3;
+            else training=(training+(left?3:1))%4;
+        }
+        return true;
+    }
     if(k==K_ENTER || k==K_BUTTON_A || k==K_MOUSE1) {
+        if(solo && room.focus==2){
+            if(soloSupported()){options=true;room.focus=0;}
+            return true;
+        }
         if(room.focus) {
             room.picker=true;
             for(auto &last:room.last) last=7;
+        }
+        else if(solo && CL_SplitScreenCanStartMap(room.map)){
+            auto &dc=UI_GetInfo(0)->uiDC;
+            auto *picker=Menu_GetFocused(&dc);
+            if(!picker || !picker->itemCount)return true;
+            const int number=soloSupported() && aiEnabled?allies:0;
+            room.active=false;zombieSelection=false;
+            Survivors::reset();
+            if(!number){
+                Dvar_SetStringByName("ui_load_level",room.map);
+                Dvar_SetBoolByName("systemlink",false);
+                Dvar_SetBoolByName("onlinegame",false);
+                Item_RunScript(0,&dc,picker->items[0],"exec \"set arcademode_lives 2; set arcademode_combined_score 0\" ; close self ; open dummy_menu ; uiscript sendMenuNotify \"startlevel 0\" ;");
+                return true;
+            }
+            char map[64];strcpy_s(map,room.map);
+            Menus_CloseAll(0,&dc);
+            CL_SplitScreenResetSession();
+            Dvar_SetBoolByName("bo1_directory_publish",false);
+            Dvar_SetBoolByName("onlinegame",false);
+            Dvar_SetBoolByName("systemlink",true);
+            Dvar_SetBoolByName("xblive_privatematch",false);
+            Dvar_SetBoolByName("xblive_rankedmatch",false);
+            Dvar_SetBoolByName("zombiemode",true);
+            Dvar_SetBoolByName("ui_zombiemode",true);
+            Dvar_SetIntByName("party_maxlocalplayers",1);
+            Dvar_SetIntByName("sv_maxclients",number+1);
+            Dvar_SetStringByName("scr_bot_difficulty",const_cast<char *>(Survivors::difficulty(training)));
+            Survivors::skill=training;
+            strcpy_s(Survivors::levelName,map);
+            Survivors::count=number;
+            Cbuf_AddText(0,va("remapcontrollertoprimaryandactivate\nsetclientbeingusedandprimaryandactive\nmap %s\n",map));
         }
         else if(CL_SplitScreenCanStartMap(room.map) && commit()) {
             zombieSelection=false;
@@ -707,28 +867,34 @@ bool paint() {
             unsigned held=ok ? (GPad_GetButton(p,GPAD_A)>.15 ? 1u:0u) |
                                (GPad_GetButton(p,GPAD_B)>.15 ? 2u:0u) |
                                (GPad_GetButton(p,GPAD_X)>.15 ? 4u:0u) : 0;
+#ifdef KISAK_SP
+            if(solo)continue;
+#endif
             room.sample(p,ok,held);
         }
 #ifdef KISAK_SP
     zombies();
-    roster();
+    if(solo)soloInfo();else roster();
     return true;
 #else
     return false;
 #endif
 }
 void afterPaint() {
-    showingDiagram=guideOpen;
-    drawGuide();
-    showingDiagram=false;
+    if(!CL_SplitGuestDrawingMenu()){
+        const ScreenPlacement before=scrPlaceFull;
+        if(paused(0))scrPlaceFull=scrPlaceView[0];
+        if(!MonitorMenu::state[0].open){
+            showingDiagram=guideOpen;
+            drawGuide();
+            showingDiagram=false;
+        }
+        if(!guideOpen)MonitorMenu::draw(0);
+        scrPlaceFull=before;
+    }
     if(host()>=0 && !room.active && !CL_SplitGuestDrawingMenu()) {
         auto *m=Menu_GetFocused(&UI_GetInfo(0)->uiDC);
-        if(m && Named(m->window.name,"main_lockout")){
-            char icon[12],msg[80];
-            label(host(),5,icon);
-            snprintf(msg,sizeof msg,"%s   Start",icon);
-            write(-26,202,msg,.38f);
-        } else if(m && (Named(m->window.name,"main_text") || Named(m->window.name,"main_online"))){
+        if(m && (Named(m->window.name,"main_text") || Named(m->window.name,"main_online"))){
             char a[12],b[12],msg[80];label(host(),0,a);label(host(),1,b);
             snprintf(msg,sizeof msg,"%s  Select       %s  Back",a,b);
             write(-279,210,msg,.34f);
@@ -742,7 +908,12 @@ void afterPaint() {
         write(-278,208,s);
     }
 #else
-    if(visible()) { paint(); roster(); }
+    if(visible()) { closeClasses(); paint(); lobbyPlayers(); }
+    else if(room.active && classSeat>=0) {
+        char name[64];
+        snprintf(name,sizeof name,"P%d   %s",classSeat+1,records::names[records::chosen[classSeat]]);
+        write(-279,-211,name,.26f);
+    }
     if(CL_SplitGuestDrawingMenu()) {
         int p=N4_Port(N4_Slot());
         char a[12],b[12],s[96];

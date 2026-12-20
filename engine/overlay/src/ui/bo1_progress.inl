@@ -1,6 +1,7 @@
 #include "bo1_feedback.h"
 #include "bo1_profile_store.h"
 #include <bgame/bg_misc.h>
+#include <bgame/bg_weapons_def.h>
 #include <cgame_mp/cg_main_mp.h>
 namespace bo1pad {
 namespace records {
@@ -140,13 +141,22 @@ static void effect(int k,int p,const playerState_s &ps,int time,bool enabled,DWO
                 const int j=(seq[q]-n)&3;
                 const int ev=q ? ps.unpredictableEvents[j] : ps.predictableEvents[j];
                 if(ev>=EV_FIRE_WEAPON && ev<=EV_FIRE_WEAPON_LASTSHOT_LEFT)
-                    motors.add(Mix::Action,now,19500,33000,76);
+                {
+                    const bool left=ev==EV_FIRE_WEAPON_LEFT || ev==EV_FIRE_WEAPON_LASTSHOT_LEFT;
+                    const bool empty=ev==EV_FIRE_WEAPON_LASTSHOT || ev==EV_FIRE_WEAPON_LASTSHOT_LEFT;
+                    const unsigned index=ps.weapon;
+                    const auto *gun=index && index<BG_GetNumWeapons()?BG_GetWeaponDef(index):nullptr;
+                    const auto shot=signal::recoil(gun?int(gun->weapClass):0,gun?int(gun->fireType):0,
+                        gun?gun->iFireTime:110,left,empty,ps.fWeaponPosFrac>.7f);
+                    motors.add(left?Mix::LeftShot:Mix::RightShot,now,shot.low,shot.high,shot.duration);
+                    triggerKick(p,left,shot.force,shot.duration);
+                }
                 else if(ev==EV_RELOAD_END || ev==EV_RELOAD_ADDAMMO)
-                    motors.add(Mix::Action,now,7500,14200,46);
+                    motors.add(Mix::Action,now,ev==EV_RELOAD_ADDAMMO?14700:6200,ev==EV_RELOAD_ADDAMMO?5200:14500,46);
                 else if(ev==EV_MELEE_HIT || ev==EV_MELEE_BLOOD)
                     motors.add(Mix::Action,now,31500,18500,95);
                 else if(ev==EV_USE_OFFHAND)
-                    motors.add(Mix::Action,now,10500,18500,55);
+                    motors.add(Mix::Action,now,18500,7800,55);
                 else if(ev>=EV_LANDING_FIRST && ev<=EV_LANDING_PAIN_LAST)
                     motors.add(Mix::Motion,now,26000,4900,90);
                 else if(ev==EV_MANTLE || ev==EV_JUMP)

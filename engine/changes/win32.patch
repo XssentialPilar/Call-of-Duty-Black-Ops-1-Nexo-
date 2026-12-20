@@ -541,9 +541,9 @@ index 534bde6..1740355 100644
 +extern "C" __declspec(dllexport) unsigned __cdecl BO1_RuntimeVersion()
 +{
 +#ifdef KISAK_MP
-+    return 0x01000402u;
++    return 0x01010002u;
 +#else
-+    return 0x01000401u;
++    return 0x01010001u;
 +#endif
 +}
 +extern "C" __declspec(dllexport) int __cdecl BO1_RunLocal(HINSTANCE instance, char *command, int show)

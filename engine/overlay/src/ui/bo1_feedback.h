@@ -10,7 +10,7 @@ struct Motors {
     Tick end=0;
 };
 struct Mixer {
-    enum Track { Damage, Action, Motion, Shake, Tracks };
+    enum Track { Damage, Action, Motion, Shake, LeftShot, RightShot, Tracks };
     Motors voice[Tracks]{}, sent{};
     bool running=false;
     void add(Track track,Tick now,unsigned short lo,unsigned short hi,Tick ms){
@@ -36,6 +36,24 @@ struct Mixer {
         sent=out;running=true;
     }
 };
+// Render one envelope per actual fire event. Never synthesize repeat shots.
+struct Shot { unsigned short low,high; Tick duration; unsigned char force; };
+inline Shot recoil(int cls,int mode,int interval,bool left,bool last,bool braced) {
+    const bool burst=mode>=2 && mode<=4;
+    const int cycle=interval<30?30:interval>1000?1000:interval;
+    int energy=cls==3?43500:cls==6?48000:cls==1?36800:cls==2?24200:cls==4?27500:32200;
+    if(mode==1)energy+=2200;
+    if(last)energy+=1500;
+    if(braced)energy=energy*9/10;
+    int length=cycle*(burst?46:mode==1?68:57)/100;
+    int limit=(cls==3 || cls==6)?118:mode==1?92:74;
+    length=length<18?18:length>limit?limit:length;
+    const int cross=energy*(cls==3 || cls==6?62:42)/100;
+    const int force=energy/520+(burst?5:mode==1?12:0);
+    return {static_cast<unsigned short>(left?energy:cross),
+            static_cast<unsigned short>(left?cross:energy),Tick(length),
+            static_cast<unsigned char>(force>108?108:force)};
+}
 struct Lamp {
     Tick hitEnd=0;
     bool hit=false;

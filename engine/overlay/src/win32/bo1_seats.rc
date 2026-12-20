@@ -1,0 +1,13 @@
+// The numeric resource IDs correspond to seatTicket indices 0 through 7.
+701 RCDATA "win32/bo1_seats/player-1.png"
+702 RCDATA "win32/bo1_seats/player-2.png"
+703 RCDATA "win32/bo1_seats/player-3.png"
+704 RCDATA "win32/bo1_seats/player-4.png"
+705 RCDATA "win32/bo1_seats/player-5.png"
+706 RCDATA "win32/bo1_seats/player-6.png"
+707 RCDATA "win32/bo1_seats/player-7.png"
+708 RCDATA "win32/bo1_seats/player-8.png"
+709 RCDATA "win32/bo1_hud/specialty_2x_zombies.png"
+710 RCDATA "win32/bo1_hud/specialty_instakill_zombies.png"
+711 RCDATA "win32/bo1_hud/waypoint_revive.png"
+712 RCDATA "win32/bo1_hud/death_headshot.png"

@@ -10,6 +10,11 @@
 #include <ui/bo1_buttons.h>
 #include <ui/bo1_feedback.h>
 namespace bo1pad {
+static SDL_JoystickID qaDevices[4]{};
+static bool isolatedPads(){
+    static bool yes=std::getenv("BO1_N4_QA") && std::getenv("BO1_QA_VIRTUAL") && std::getenv("NEXO_QA_DISPLAYS");
+    return yes;
+}
 namespace bank {
 #define PAD_API(X) X(GetJoysticks) X(IsGamepad) X(GetJoystickTypeForID) X(OpenJoystick) X(CloseJoystick) \
  X(GetNumJoystickAxes) X(GetNumJoystickButtons) X(GetNumJoystickHats) X(SetGamepadMapping) \
@@ -34,6 +39,9 @@ struct Device {
     DWORD nextColour;
     bool colourFailed;
     DWORD nextRumble;
+    decltype(&SDL_SendGamepadEffect) sendEffect;
+    unsigned char trigger[2],applied[2];
+    DWORD release[2],retry;
     signal::Lamp lamp;
     DWORD refreshed;
 };
@@ -95,6 +103,7 @@ static bool init() {
     return ready=true;
 }
 static void attach(SDL_JoystickID id) {
+    if(isolatedPads() && id!=qaDevices[0] && id!=qaDevices[1] && id!=qaDevices[2] && id!=qaDevices[3])return;
     for(auto &d:pad) if(d.handle && d.id==id) return;
     auto *h=api.OpenGamepad(id);
     if(!h) return;
@@ -116,6 +125,8 @@ static void attach(SDL_JoystickID id) {
     dev={h,id,identity,model(v,p,api.GetGamepadType(h)),0,false,true};
     dev.rgb=(dev.family==DS4 || dev.family==DualSense) && api.GetBooleanProperty(
         api.GetGamepadProperties(h),SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN,false);
+    if(dev.family==DualSense && v==0x054c && (p==0x0ce6 || p==0x0df2))
+        dev.sendEffect=reinterpret_cast<decltype(&SDL_SendGamepadEffect)>(GetProcAddress(lib,"SDL_SendGamepadEffect"));
     dev.colour=~0u;
 }
 // Only infer a conventional layout after SDL and the mapping databases
@@ -141,6 +152,25 @@ static bool generic(SDL_JoystickID id) {
     strcat_s(line,dir);
     return api.SetGamepadMapping(id,line) && api.IsGamepad(id);
 }
+// SDL testcontroller PS5 effects layout. Only enable the two trigger fields.
+// Do not set audio, LED or rumble flags. No additional HID handle is opened.
+static void serviceTriggers(Device &d,DWORD now,bool clear=false) {
+    if(!d.handle || !d.sendEffect)return;
+    unsigned char packet[47]={0x0c};
+    bool dirty=false;
+    for(int i=0;i<2;++i) {
+        if(clear || LONG(now-d.release[i])>=0)d.trigger[i]=0;
+        dirty|=d.applied[i]!=d.trigger[i];
+        unsigned char *field=packet+10+i*11;
+        field[0]=d.trigger[i]?0x01:0x05;
+        field[1]=d.trigger[i]?38:0;
+        field[2]=d.trigger[i];
+    }
+    if(!dirty || (!clear && d.retry && LONG(now-d.retry)<0))return;
+    if(d.sendEffect(d.handle,packet,sizeof packet)){
+        d.applied[0]=d.trigger[0];d.applied[1]=d.trigger[1];d.retry=0;
+    }else d.retry=now+((d.applied[0] || d.applied[1])?50:1500);
+}
 static void update(DWORD now) {
     if(!init()) {
         for(int i=0;i<4;++i) if(pad[i].stop && LONG(now-pad[i].stop)>=0) {
@@ -157,6 +187,7 @@ static void update(DWORD now) {
             nextScan=0;
         }
         if(!d.handle) full=false;
+        else if(d.applied[0] || d.applied[1])serviceTriggers(d,now);
     }
     if(full || (nextScan && LONG(now-nextScan)<0)) return;
     nextScan=now+300;
@@ -262,10 +293,19 @@ void light(int p,int seat,int health,bool damage,bool paused,bool foreground,DWO
     d.colourFailed=!ok;
     d.nextColour=now+(ok?80:3000);
 }
+void triggerKick(int p,bool left,unsigned char force,DWORD ms){
+    if(unsigned(p)>=4)return;
+    auto &d=bank::pad[p];
+    if(!bank::ready || !d.sendEffect)return;
+    const DWORD now=GetTickCount();
+    d.release[left]=now+ms;d.trigger[left]=force;
+    bank::serviceTriggers(d,now);
+}
 void pulse(int p,WORD low,WORD high,DWORD ms) {
     if(unsigned(p)>=4) return;
     auto &d=bank::pad[p];
     if(bank::ready) {
+        if(!ms)bank::serviceTriggers(d,GetTickCount(),true);
         if(d.handle && (!ms || !d.nextRumble || LONG(GetTickCount()-d.nextRumble)>=0)){
             if(!bank::api.RumbleGamepad(d.handle,low,high,ms))d.nextRumble=GetTickCount()+2000;
             else d.nextRumble=0;
@@ -277,7 +317,7 @@ void pulse(int p,WORD low,WORD high,DWORD ms) {
 }
 // Process-local SDL test devices. Never create virtual pads in the user's input stack.
 #ifndef BO1_STANDALONE_TEST
-static SDL_JoystickID qaDevices[4]{};
+
 bool virtualInput(int port) {
     return unsigned(port)<4 && qaDevices[port] && bank::pad[port].handle
         && bank::pad[port].id==qaDevices[port];
@@ -287,12 +327,12 @@ bool testDevices(int port,bool down,bool start,int testButton) {
     if(!std::getenv("BO1_N4_QA") || !std::getenv("BO1_QA_VIRTUAL") || !init()) return false;
     static SDL_Joystick *joy[4]{};
     static int ledWrites=0,rumbleWrites=0;
-    static unsigned colourReadback;
+    static unsigned colourReadback,adaptive[4][2]{},writes;
     static int indices[]={0,1,2,3};
     static unsigned samples[4][3]{};
     if(!joy[0]) {
         int n=0;auto *list=api.GetGamepads(&n);api.free(list);
-        if(n) return false;
+        if(n && !isolatedPads()) return false;
         auto add=reinterpret_cast<decltype(&SDL_AttachVirtualJoystick)>(GetProcAddress(lib,"SDL_AttachVirtualJoystick"));
         auto open=reinterpret_cast<decltype(&SDL_OpenJoystick)>(GetProcAddress(lib,"SDL_OpenJoystick"));
         if(!add || !open) return false;
@@ -301,6 +341,12 @@ bool testDevices(int port,bool down,bool start,int testButton) {
             d.userdata=&indices[i];
             d.SetLED=[](void *data,Uint8 r,Uint8 g,Uint8 b)->bool{
                 samples[*static_cast<int *>(data)][2]=colourReadback=(r<<16)|(g<<8)|b;++ledWrites;return true;};
+            d.SendEffect=[](void *data,const void *raw,int size)->bool{
+                const auto *bytes=static_cast<const unsigned char *>(raw);
+                if(size!=47 || bytes[0]!=0x0c || bytes[1])return false;
+                auto *v=adaptive[*static_cast<int *>(data)];
+                v[0]=bytes[10]==1?bytes[12]:0;v[1]=bytes[21]==1?bytes[23]:0;
+                ++writes;return true;};
             d.Rumble=[](void *data,Uint16 lo,Uint16 hi)->bool{
                 auto *v=samples[*static_cast<int *>(data)];v[0]=lo;v[1]=hi;++rumbleWrites;return true;};
             d.naxes=6;d.nbuttons=SDL_GAMEPAD_BUTTON_COUNT;d.name="Local QA";
@@ -327,6 +373,26 @@ bool testDevices(int port,bool down,bool start,int testButton) {
                 if(samples[i][0]!=44000 || samples[i][1]!=25000)return false;
                 mix.tick(145,send);
                 if(samples[i][0] || samples[i][1])return false;
+                // Check the same weapon envelopes that the event reader sends
+                // to SDL. Independently stop each hand, then overlap both.
+                const auto left=signal::recoil(4,1,150,true,false,false);
+                const auto right=signal::recoil(2,0,62,false,false,false);
+                mix.add(signal::Mixer::LeftShot,160,left.low,left.high,left.duration);
+                mix.tick(160,send);
+                if(samples[i][0]!=left.low || samples[i][1]!=left.high)return false;
+                mix.add(signal::Mixer::RightShot,165,right.low,right.high,right.duration);
+                mix.tick(165,send);
+                if(samples[i][0]!=left.low || samples[i][1]!=right.high)return false;
+                mix.tick(165+right.duration,send);
+                if(samples[i][0]!=left.low || samples[i][1]!=left.high)return false;
+                mix.tick(160+left.duration,send);
+                if(samples[i][0] || samples[i][1])return false;
+                mix.add(signal::Mixer::RightShot,300,right.low,right.high,right.duration);
+                mix.tick(300,send);
+                if(samples[i][0]!=right.low || samples[i][1]!=right.high)return false;
+                for(int j=0;j<4;++j)if(i!=j && (samples[j][0] || samples[j][1]))return false;
+                mix.tick(300+right.duration,send);
+                if(samples[i][0] || samples[i][1])return false;
                 if(pad[i].family==DS4 || pad[i].family==DualSense){
                     const DWORD t=GetTickCount();
                     auto verify=[&](int ms,int hp,bool hit,bool paused,bool visible,unsigned rgb){
@@ -350,9 +416,21 @@ bool testDevices(int port,bool down,bool start,int testButton) {
                     pad[i].nextColour=0;
                 }
             }
-            if(ledWrites<8 || rumbleWrites<8)return false;
+            for(int i=0;i<4;++i){
+                triggerKick(i,false,61,100);
+                triggerKick(i,true,77,300);
+                if(i==2 && (adaptive[i][0]!=61 || adaptive[i][1]!=77))return false;
+                if(i!=2 && (adaptive[i][0] || adaptive[i][1]))return false;
+                if(i==2){
+                    bank::serviceTriggers(pad[i],pad[i].release[0]);
+                    if(adaptive[i][0] || adaptive[i][1]!=77)return false;
+                }
+                pulse(i,0,0,0);
+                if(adaptive[i][0] || adaptive[i][1])return false;
+            }
+            if(ledWrites<8 || rumbleWrites<40 || writes!=4)return false;
             if(FILE *report=fopen("Nexo-feedback-qa.txt","w")){
-                fprintf(report,"LED %d, rumble %d\n",ledWrites,rumbleWrites);fclose(report);
+                fprintf(report,"LED %d, rumble %d, DualSense %u. L/R solo, overlap, expiry, port isolation and reset OK\n",ledWrites,rumbleWrites,writes);fclose(report);
             }
         }
     }
@@ -374,6 +452,7 @@ void closeDevices(bool owner) {
         if(owner && (pad[i].handle || pad[i].stop))pulse(i,0,0,0);
         if(pad[i].handle){
             if(owner)light(i,i,0,false,false,false,GetTickCount());
+            serviceTriggers(pad[i],GetTickCount(),true);
             api.CloseGamepad(pad[i].handle);
         }
         pad[i]={};

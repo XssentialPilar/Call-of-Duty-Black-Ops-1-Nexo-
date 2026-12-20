@@ -5,11 +5,13 @@
 #include <d3dx9.h>
 #pragma pop_macro("f32")
 #include <vector>
+#include "bo1_badge_aa.h"
 namespace bo1pad {
 struct Filtered {
     Icon icon;
     IDirect3DTexture9 *source{};
     RECT section{};
+    char asset[96]{};
     void clear() {
         if(icon.texture) icon.texture->Release();
         *this=Filtered{};
@@ -40,7 +42,116 @@ Material *chartTicket(Material *white,int model) {
     }
     return &chartTickets[model];
 }
+// Each game module owns its badges. Only the render thread creates textures.
+static constexpr int seatCount=8;
+static Material seatTickets[seatCount];
+// IDs 709..712 are monochrome/tinted HUD masters. Several viewports can
+// request different pixel sizes in a single batch. Never free a queued icon.
+static constexpr const char *hudNames[] = {
+    "specialty_2x_zombies", "specialty_instakill_zombies", "waypoint_revive", "death_headshot"
+};
+static constexpr int hudCount = sizeof(hudNames)/sizeof(*hudNames);
+static Filtered seatArt[seatCount + hudCount * 4];
+static int hudSides[hudCount][4]{};
+static Filtered nativeHud[80], nativeFonts[6];
+static bool seatQueued[seatCount]{};
+Material *seatTicket(Material *white,int index) {
+    if (!white || unsigned(index)>=seatCount) return nullptr;
+    if (!seatQueued[index]) {
+        seatTickets[index]=*white;
+        seatTickets[index].info.name="bo1_seat";
+        seatQueued[index]=true;
+    }
+    return &seatTickets[index];
+}
+static constexpr int badgeSource=256;
+// Keep the source mip chain as a fallback for devices that cannot create
+// or lock a non-power-of-two texture. No device readback or frame passes.
+static IDirect3DTexture9 *bakeBadge(IDirect3DTexture9 *base,int side,int &changed) {
+    if(side<2 || side>badgeSource) return nullptr;
+    IDirect3DTexture9 *target=nullptr;
+    if(FAILED(dx.device->CreateTexture(side,side,1,0,D3DFMT_A8R8G8B8,
+            D3DPOOL_MANAGED,&target,nullptr)) || !target) return nullptr;
+    D3DLOCKED_RECT src{},dst{};
+    bool ok=false;
+    if(SUCCEEDED(base->LockRect(0,&src,nullptr,D3DLOCK_READONLY))) {
+        if(SUCCEEDED(target->LockRect(0,&dst,nullptr,0))) {
+            changed=BadgeAA::render(static_cast<const BadgeAA::Pixel*>(src.pBits),src.Pitch,
+                          badgeSource,static_cast<BadgeAA::Pixel*>(dst.pBits),dst.Pitch,side);
+            ok=SUCCEEDED(target->UnlockRect(0)) && changed>=0;
+        }
+        if(FAILED(base->UnlockRect(0))) ok=false;
+    }
+    if(!ok) {target->Release();return nullptr;}
+    return target;
+}
+static const Material *readSeat(int index,int pixels) {
+    static int seatPixels[seatCount + hudCount * 4]{};
+    const int resource = index < seatCount ? index : seatCount + (index-seatCount)/4;
+    if(seatPixels[index]!=pixels) {
+        seatArt[index].clear();
+        seatPixels[index]=pixels;
+    }
+    auto &i=seatArt[index].icon;
+    if (i.texture) return &i.material;
+    auto *white=rgp.whiteMaterial;
+    if (!dx.device || i.failed || !white || white->textureCount!=1 ||
+        !white->textureTable || !white->textureTable[0].u.image) return nullptr;
+    i.failed=true;
+    HMODULE module=nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&seatArt[0]),&module)) return nullptr;
+    int side=badgeSource, levels=6;
+    if (FAILED(D3DXCreateTextureFromResourceExW(dx.device,module,MAKEINTRESOURCEW(701+resource),
+              side,side,levels,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,D3DX_FILTER_NONE,D3DX_FILTER_BOX,
+              0,nullptr,nullptr,&i.texture)) || !i.texture) {
+        if (getenv("BO1_N4_QA")) BO1_Trace("FAIL player badge");
+        return nullptr;
+    }
+    int changed=0;
+    if(auto *tex=bakeBadge(i.texture,pixels,changed)) {
+        i.texture->Release();
+        i.texture=tex;
+        side=pixels;
+        levels=1;
+    }
+    if(getenv("BO1_N4_QA")) {
+        char report[128];
+        snprintf(report,sizeof report,"badge seat=%d target=%d texture=%d levels=%d blended=%d",
+                 index+1,pixels,side,levels,changed);
+        BO1_Trace(report);
+    }
+    i.material=*white;
+    i.table=white->textureTable[0];
+    i.image=*i.table.u.image;
+    i.material.info.name=resource<seatCount ? "bo1_seat" : hudNames[resource-seatCount];
+    i.image.name=bo1PromptImage;
+    i.image.width=i.image.height=static_cast<unsigned short>(side);
+    i.image.levelCount=static_cast<unsigned char>(levels);
+    i.image.streaming=0;
+    i.image.pixels=nullptr;
+    i.image.texture.map=i.texture;
+    i.table.samplerState=0x72;
+    i.table.u.image=&i.image;
+    i.material.textureTable=&i.table;
+    i.failed=false;
+    return &i.material;
+}
+#ifdef KISAK_SP
+#include "bo1_title.inl"
+#endif
 static void clearHD() {
+#ifdef KISAK_SP
+    clearTitle();
+#endif
+    for(int n=0;n<seatCount;n++){
+        seatArt[n].clear();
+        seatQueued[n]=false;
+    }
+    for (int n=seatCount;n<seatCount+hudCount*4;++n) seatArt[n].clear();
+    std::memset(hudSides,0,sizeof hudSides);
+    for (auto &entry:nativeHud) entry.clear();
+    for (auto &entry:nativeFonts) entry.clear();
     dpadQueued[0]=dpadQueued[1]=false;
     for(auto &item:buttonsHD)item.clear();
     for(auto &item:diagrams)item.clear();
@@ -65,7 +176,7 @@ static void kernel(Coeff &k, int x,int src,int dst) {
 // Catmull-Rom in premultiplied alpha. A separable pass keeps the cost of
 // the larger controller chart low. Edge pixels retain the source hue.
 struct Linear { float b,g,r,a; };
-static void resample(const Pixel *src,int w,int h,Pixel *out,int dim,int face) {
+static void resample(const Pixel *src,int w,int h,Pixel *out,int dim,int height,int face) {
     std::vector<Linear> row(dim*h);
     for(int x=0;x<dim;++x) {
         Coeff c;kernel(c,x,w,dim);
@@ -80,8 +191,8 @@ static void resample(const Pixel *src,int w,int h,Pixel *out,int dim,int face) {
         }
     }
     const float radius=dim*(20.f/42.f);
-    for(int y=0;y<dim;++y) {
-        Coeff c;kernel(c,y,h,dim);
+    for(int y=0;y<height;++y) {
+        Coeff c;kernel(c,y,h,height);
         for(int x=0;x<dim;++x) {
             Linear p{};
             for(int i=0;i<4;++i) {
@@ -124,8 +235,8 @@ static void resample(const Pixel *src,int w,int h,Pixel *out,int dim,int face) {
         }
     }
 }
-static void halfSize(Pixel *src,int side) {
-    for(int y=0;y<side;y+=2) for(int x=0;x<side;x+=2) {
+static void halfSize(Pixel *src,int side,int height) {
+    for(int y=0;y<height;y+=2) for(int x=0;x<side;x+=2) {
         auto p=src+y*side+x;
         const int a=p[0].a+p[1].a+p[side].a+p[side+1].a;
         auto channel=[&](unsigned char Pixel::*v)->unsigned char {
@@ -146,7 +257,8 @@ static Material *filtered(Filtered &entry,IDirect3DTexture9 *source,RECT sub,int
     // atlas. Alternate fonts use their native fallback until the next reset.
     if(i.texture) return nullptr;
     const int w=sub.right-sub.left,h=sub.bottom-sub.top;
-    if(w<2 || h<2 || w>512 || h>512 || sub.left<0 || sub.top<0) return nullptr;
+    if(w<2 || h<2 || w>1024 || h>1024 || sub.left<0 || sub.top<0) return nullptr;
+    const int height=face<=-100 ? h*2 : side;
     entry.source=source;entry.section=sub;
     D3DSURFACE_DESC desc{};
     if(FAILED(source->GetLevelDesc(0,&desc)) || unsigned(sub.right)>desc.Width || unsigned(sub.bottom)>desc.Height) return nullptr;
@@ -172,24 +284,33 @@ static Material *filtered(Filtered &entry,IDirect3DTexture9 *source,RECT sub,int
     }
     tmp->Release();
     if(FAILED(hr)) return nullptr;
-    std::vector<Pixel> out(side*side);
-    resample(pixels.data(),w,h,out.data(),side,face);
-    unsigned levels=1;for(int n=side;n>8;n/=2)++levels;
+    std::vector<Pixel> out(side*height);
+    resample(pixels.data(),w,h,out.data(),side,height,face);
+    if (face == -100 && side == height && side <= 256) {
+        // Reconstruct the original edge before integrating the destination
+        // footprint. Mips are reduced in premultiplied alpha below.
+        std::vector<BadgeAA::Pixel> corrected(side*side);
+        if (BadgeAA::render(reinterpret_cast<const BadgeAA::Pixel*>(out.data()),side*4,side,
+                            corrected.data(),side*4,side)>=0)
+            std::memcpy(out.data(),corrected.data(),side*side*sizeof(Pixel));
+    }
+    unsigned levels=1;
+    for(int x=side,y=height;x>8 && y>8 && !(x&1) && !(y&1);x/=2,y/=2)++levels;
     IDirect3DTexture9 *tex=nullptr;
-    if(FAILED(dx.device->CreateTexture(side,side,levels,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,nullptr))) return nullptr;
-    for(unsigned l=0,n=side;l<levels;++l,n/=2) {
+    if(FAILED(dx.device->CreateTexture(side,height,levels,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,nullptr))) return nullptr;
+    for(unsigned l=0,n=side,rows=height;l<levels;++l,n/=2,rows/=2) {
         if(FAILED(tex->LockRect(l,&box,nullptr,0))) {tex->Release();return nullptr;}
-        for(unsigned y=0;y<n;++y)
+        for(unsigned y=0;y<rows;++y)
             memcpy(static_cast<unsigned char*>(box.pBits)+box.Pitch*y,out.data()+y*n,n*sizeof(Pixel));
         if(face>=0)smoothCoverage(static_cast<unsigned char*>(box.pBits),box.Pitch,n);
         if(FAILED(tex->UnlockRect(l))) {tex->Release();return nullptr;}
-        if(l+1<levels) halfSize(out.data(),n);
+        if(l+1<levels) halfSize(out.data(),n,rows);
     }
     i.texture=tex;
     i.material=*rgp.whiteMaterial;i.table=i.material.textureTable[0];i.image=*i.table.u.image;
     i.material.info.name="bo1_ui_filtered";i.image.name=face>=0?bo1PromptImage:"bo1_ui_filtered";
     i.image.streaming=0;i.image.pixels=nullptr;i.image.texture.map=tex;
-    i.image.width=i.image.height=static_cast<unsigned short>(side);i.image.levelCount=static_cast<unsigned char>(levels);
+    i.image.width=static_cast<unsigned short>(side);i.image.height=static_cast<unsigned short>(height);i.image.levelCount=static_cast<unsigned char>(levels);
     i.table.samplerState=0x72;i.table.u.image=&i.image;i.material.textureTable=&i.table;
     if(getenv("BO1_N4_QA")) {
         char report[150];snprintf(report,sizeof report,"HUD glyph=%d native=%dx%d filtered=%d mips=%u",face,w,h,side,levels);
@@ -252,7 +373,105 @@ static const Material *readChart(int n) {
     if(getenv("BO1_N4_QA"))BO1_Trace(n==4?"MW3 Xbox D-pad OK":"controller photo OK");
     return &i.material;
 }
-static const Material *chartHD(const Material *mat) {
+// Keep the game's font metrics, UVs, colours and advance widths. Build a
+// mipmapped copy of small native font pages, including the original shader.
+static const Material *nativeArt(const Material *mat,bool font) {
+    if (!mat || mat->textureCount!=1 || !mat->textureTable || mat->textureTable[0].semantic==11) return mat;
+    auto *img=mat->textureTable[0].u.image;
+    static const bool logPages=getenv("BO1_N4_QA")!=nullptr;
+    if (logPages && font && img && img->name) {
+        static const GfxImage *logged[12]{};
+        for(auto &known:logged) {
+            if(known==img)break;
+            if(!known) {
+                known=img;
+                char report[140];
+                snprintf(report,sizeof report,"HUD page %s %dx%d mapType=%d",img->name,img->width,img->height,int(img->mapType));
+                BO1_Trace(report);
+                break;
+            }
+        }
+    }
+    if (!img || !img->name || !img->texture.map || img->mapType!=3 ||
+        img->width<8 || img->height<8 || img->width>(font ? 1024 : 128) ||
+        img->height>(font ? 1024 : 128) || (font && img->width*img->height>524288)) return mat;
+    const char *name=img->name;
+    if (!font && strncmp(name,"compassping_",12) && strncmp(name,"specialty_",10) &&
+        strncmp(name,"hud_",4) && strncmp(name,"rank_",5) && strncmp(name,"waypoint_",9) &&
+        strncmp(name,"death_",6) && strncmp(name,"killicon_",9) && strncmp(name,"minimap_icon_",13)) return mat;
+    auto *entries=font ? nativeFonts : nativeHud;
+    const int count=font ? 6 : 80;
+    const int side=img->width;
+    for(int k=0;k<count;++k) {
+        auto &entry=entries[k];
+        if(entry.source && (entry.source!=img->texture.map || strcmp(entry.asset,name))) continue;
+        if(entry.source) return entry.icon.texture ? &entry.icon.material : mat;
+        D3DSURFACE_DESC desc{};
+        if(FAILED(img->texture.map->GetLevelDesc(0,&desc)) || desc.Pool!=D3DPOOL_MANAGED ||
+            desc.Width!=side || desc.Height!=img->height) return mat;
+        RECT rect{0,0,side,img->height};
+        if(strlen(name)>=sizeof entry.asset)return mat;
+        strcpy_s(entry.asset,name);
+        auto *result=filtered(entry,img->texture.map,rect,side*2,font ? -101 : -100);
+        if(!result)return mat;
+        auto &icon=entry.icon;
+        icon.material=*mat;
+        icon.material.info.name=font ? "bo1_native_font" : "bo1_native_hud";
+        icon.table=mat->textureTable[0];
+        icon.table.samplerState=0x72;
+        icon.table.u.image=&icon.image;
+        icon.material.textureTable=&icon.table;
+        if(getenv("BO1_N4_QA")) {
+            char report[168];
+            snprintf(report,sizeof report,"HUD art %s %s %dx%d -> %dx%d",font?"font":"icon",name,side,img->height,side*2,img->height*2);
+            BO1_Trace(report);
+        }
+        return result;
+    }
+    return mat;
+}
+static const Material *hudHD(const Material *mat,float &x,float &y,float &w,float &h) {
+    if (!mat || mat->textureCount!=1 || !mat->textureTable || mat->textureTable[0].semantic==11) return mat;
+    const auto *image=mat->textureTable[0].u.image;
+    if (!image || !image->name || image->mapType!=3) return mat;
+    for(int n=0;n<hudCount;++n) {
+        if (strcmp(image->name,hudNames[n]) && (!mat->info.name || strcmp(mat->info.name,hudNames[n]))) continue;
+        if (!(w>=2.f && h>=2.f && w<4096.f && h<4096.f)) return mat;
+        const int side=(std::min)(256,int(floorf((std::max)(w,h)+.5f)));
+        for(int i=0;i<4;++i) {
+            if (hudSides[n][i] && hudSides[n][i]!=side) continue;
+            if (!hudSides[n][i] && getenv("BO1_N4_QA")) {
+                char report[128];
+                snprintf(report,sizeof report,"HUD master %s size=%d",hudNames[n],side);
+                BO1_Trace(report);
+            }
+            hudSides[n][i]=side;
+            const auto *result=readSeat(seatCount+4*n+i,side);
+            if(!result)return mat;
+            x=floorf(x+.5f); y=floorf(y+.5f);
+            w=floorf(w+.5f); h=floorf(h+.5f);
+            return result;
+        }
+        return mat;
+    }
+    return nativeArt(mat,false);
+}
+static const Material *chartHD(const Material *mat,float &x,float &y,float &w,float &h) {
+#ifdef KISAK_SP
+    if(mat && mat->info.name && mat->info.name[0]=='b')
+        for(int id=0;id<5;++id)if(mat==&titleTickets[id]) {
+            x=floorf(x+.5f); y=floorf(y+.5f);
+            w=floorf(w+.5f); h=floorf(h+.5f);
+            auto *result=titleTexture(id,int(w),int(h));
+            if(!result)InterlockedExchange(&titleUnavailable,1);
+            return result;
+        }
+#endif
+    if (mat && mat->info.name && mat->info.name[0]=='b')
+        for (int n=0;n<seatCount;++n) if(mat==&seatTickets[n]) {
+            const int side=BadgeAA::align(x,y,w,h);
+            return side ? readSeat(n,side) : nullptr;
+        }
     if(mat==dpads || mat==dpads+1) {
         auto *icon=mat==dpads ? readChart(4) : getIcon(24+101);
         return icon ? icon : mat;
@@ -261,9 +480,10 @@ static const Material *chartHD(const Material *mat) {
         for(int n=0;n<chartCount;n++)if(mat==&chartTickets[n]) return readChart(n);
     if(!mat || mat->textureCount!=1 || !mat->textureTable || mat->textureTable[0].semantic==11) return mat;
     auto *img=mat->textureTable[0].u.image;
-    if(!img || !img->name || !img->texture.map || img->width!=img->height || img->width>512) return mat;
+    if(!img || !img->name || !img->texture.map || img->width>512) return mat;
+    if(img->width!=img->height)return hudHD(mat,x,y,w,h);
     auto name=img->name;
-    if(*name!='x' && *name!='u' && *name!='h') return mat;
+    if(*name!='x' && *name!='u' && *name!='h') return hudHD(mat,x,y,w,h);
     static constexpr const char *names[]={"xenon_controller_top","xenon_stick_move","xenon_stick_move_look",
         "xenon_stick_move_turn","xenon_stick_turn","ui_button_xenon_dpad_64x64","hud_dpad_xenon"};
     for(unsigned i=0;i<7;++i) if(!strcmp(name,names[i])) {
@@ -271,7 +491,7 @@ static const Material *chartHD(const Material *mat) {
         auto *result=filtered(diagrams[i],img->texture.map,r,img->width*2,-1-int(i));
         return result ? result : mat;
     }
-    return mat;
+    return hudHD(mat,x,y,w,h);
 }
 }
 

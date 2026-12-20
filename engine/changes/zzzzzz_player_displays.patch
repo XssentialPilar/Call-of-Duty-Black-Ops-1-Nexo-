@@ -1,0 +1,352 @@
+diff --git a/src/client/splitscreen.cpp b/src/client/splitscreen.cpp
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -448,6 +448,10 @@
+     if (!CG_SplitGuestDrawHud(&view))
+         R_ClearClientCmdList2D();
+     R_RenderSharedGuestView(&view, host->frametime, player.clientNum);
++#ifdef BO1_LOCAL_MODULES
++    if(frontEndDataOut->viewInfoCount==before+1)
++        PlayerDisplay::tag(frontEndDataOut,before,N4_Slot());
++#endif
+     if (!s_splitGuestViewSubmitted && frontEndDataOut->viewInfoCount == before + 1)
+     {
+         s_splitGuestViewSubmitted = true;
+diff --git a/src/client_mp/cl_scrn_mp.cpp b/src/client_mp/cl_scrn_mp.cpp
+--- a/src/client_mp/cl_scrn_mp.cpp
++++ b/src/client_mp/cl_scrn_mp.cpp
+@@ -478,6 +478,10 @@
+     }
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_screens.h>
++#include <win32/bo1_local.h>
++#endif
+ void    SCR_UpdateFrame()
+ {
+ #ifdef KISAK_NX
+@@ -509,7 +513,13 @@
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+     static bool splitViewport;
+     const bool wantsSplitViewport = CL_SplitGuestHasViewport();
+-    if (wantsSplitViewport != splitViewport)
++    bool screenChange=false;
++#ifdef BO1_LOCAL_MODULES
++    if(BO1_Local() && Sys_IsMainThread() && !r_glob.remoteScreenUpdateNesting)
++        screenChange=PlayerDisplay::frame(wantsSplitViewport,CL_SplitScreenSessionRequested(),
++            N4_Count(),cls.vidConfig.displayWidth,cls.vidConfig.displayHeight);
++#endif
++    if (screenChange || wantsSplitViewport != splitViewport)
+     {
+         splitViewport = wantsSplitViewport;
+         CL_SetupViewport();
+diff --git a/src/gfx_d3d/r_init.cpp b/src/gfx_d3d/r_init.cpp
+--- a/src/gfx_d3d/r_init.cpp
++++ b/src/gfx_d3d/r_init.cpp
+@@ -254,9 +254,13 @@
+ }
+ #endif
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_screens.h>
++#endif
+ void __cdecl R_ReleaseForShutdownOrReset()
+ {
+ #ifdef BO1_LOCAL_MODULES
++    PlayerDisplay::detach();
+     desktopSync=false;
+     releaseOutput();
+ #endif
+@@ -941,7 +945,9 @@
+ #else
+     wndParms->fullscreen = !N4_BackgroundTest() && !BO1_Local() && Dvar_GetBool("r_fullscreen");
+ #ifdef BO1_LOCAL_MODULES
+-    if (BO1_Local()) wndParms->fullscreen=BO1_Exclusive();
++    // A desktop fullscreen popup keeps D3D9 windowed. Additional swap
++    // chains must remain available if a TV is attached during the match.
++    if (BO1_Local()) wndParms->fullscreen=false;
+ #endif
+     if ( wndParms->fullscreen || !R_SetCustomResolution(wndParms) )
+     {
+diff --git a/src/gfx_d3d/r_scene.cpp b/src/gfx_d3d/r_scene.cpp
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -4363,8 +4363,29 @@
+     viewInfo->exposureRemap.remapAdd[2] = 0.0f;
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_local.h>
++#include <win32/native4_qa.h>
++#endif
+ void __cdecl R_SetDepthOfField(GfxViewInfo *viewInfo, const GfxSceneParms *sceneParms)
+ {
++#ifdef BO1_LOCAL_MODULES
++    // During a display reset the frontend can still build a view after the
++    // old depth target has been released. Do not alter the user's DOF dvar.
++    if(BO1_Local()){
++        static const bool qa=N4_BackgroundTest() && std::getenv("NEXO_QA_DISPLAYS");
++        static bool checked=false;
++        const bool simulateLoss=qa && !checked;
++        if(simulateLoss || (!dx.supportsIntZ && !gfxRenderTargets[R_RENDERTARGET_FLOAT_Z].surface.color)){
++            viewInfo->dof={};
++            if(simulateLoss){
++                checked=true;
++                BO1_Trace(RB_UsingDepthOfFieldFX(viewInfo)?"FAIL DOF fallback":"DOF missing-target fallback OK");
++            }
++            return;
++        }
++    }
++#endif
+     Font_s *v2; // [esp+24h] [ebp-21Ch]
+     Font_s *font; // [esp+28h] [ebp-218h]
+     char buff[516]; // [esp+30h] [ebp-210h] BYREF
+@@ -5740,6 +5761,10 @@
+ 
+     if ( dx.supportsIntZ && !viewInfo->isMissileCamera )
+         return 0;
++#ifdef BO1_LOCAL_MODULES
++    if(BO1_Local() && !gfxRenderTargets[viewInfo->isMissileCamera ?
++        R_RENDERTARGET_FLOAT_Z_MISSILE_CAM : R_RENDERTARGET_FLOAT_Z].surface.color)return 0;
++#endif
+     for ( surfIndex = 0; ; ++surfIndex )
+     {
+         if ( surfIndex == emissiveInfo->drawSurfCount )
+diff --git a/src/gfx_d3d/rb_backend.cpp b/src/gfx_d3d/rb_backend.cpp
+--- a/src/gfx_d3d/rb_backend.cpp
++++ b/src/gfx_d3d/rb_backend.cpp
+@@ -4924,6 +4924,9 @@
+ }
+ #endif
+ 
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_outputs.inl"
++#endif
+ static thread_local int n4FinishedViews;
+ void RB_SwapBuffers()
+ {
+@@ -4968,7 +4971,7 @@
+                 else {
+                     LARGE_INTEGER start,finish,f;
+                     if (qa) QueryPerformanceCounter(&start);
+-                    hr=dx.device->Present(nullptr,nullptr,nullptr,nullptr);
++                    hr=PlayerDisplay::present();
+                     if (SUCCEEDED(hr)) {
+                         const bool synced=BO1_WaitDisplay();
+                         if (qa) {
+@@ -5326,7 +5329,11 @@
+             for (v = 0; v < data->viewInfoCount; ++v)
+             {
+                 RB_ResetStatTracking(v);
++#ifdef BO1_LOCAL_MODULES
++                PlayerDisplay::draw(data,v);
++#else
+                 RB_Draw3DInternal((GfxViewInfo *)&data->viewInfo[v]);
++#endif
+             }
+         }
+         else
+diff --git a/src/gfx_d3d/rb_draw3d.cpp b/src/gfx_d3d/rb_draw3d.cpp
+--- a/src/gfx_d3d/rb_draw3d.cpp
++++ b/src/gfx_d3d/rb_draw3d.cpp
+@@ -1499,6 +1499,9 @@
+     memcpy(gfxCmdBufState.refSamplerState, gfxCmdBufContext.state->refSamplerState, sizeof(gfxCmdBufState));
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++namespace PlayerDisplay { void draw(const GfxBackEndData *data,int view,bool hud); }
++#endif
+ void RB_StandardDrawCommandsCommon()
+ {
+     float w; // [esp+40h] [ebp-34h]
+@@ -1518,7 +1521,11 @@
+     {
+         viewInfo = &data->viewInfo[viewInfoIndex];
+         if (!viewInfo->isMissileCamera)
++#ifdef BO1_LOCAL_MODULES
++            PlayerDisplay::draw(data,viewInfoIndex,true);
++#else
+             RB_StandardRenderCommands(viewInfo);
++#endif
+     }
+     viewInfoa = backEndData->viewInfo;
+     R_InitCmdBufSourceState(&gfxCmdBufSourceState, &viewInfoa->input, 0);
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1315,6 +1315,97 @@
+                               int(snapshot.ps.pm_type),snapshot.ps.clientNum,snapshot.serverTime);
+                 BO1_Trace(note);
+                 if (snapshot.ps.pm_type==0 && !entered) entered=now;
++#ifdef BO1_LOCAL_MODULES
++                if(entered && bo1pad::preview() && std::getenv("NEXO_QA_DISPLAYS") && bo1pad::playing()){
++                    static int phase=0, base=0, test=0;
++                    const bool tv=!strcmp(std::getenv("NEXO_QA_DISPLAYS"),"tv");
++                    if(now-entered<3500)return;
++                    auto fail=[&](const char *why){BO1_Trace(why);N4_TestFailure(why);step=101;when=now;};
++                    if(PlayerDisplay::error()){fail("output creation or presentation failed");return;}
++                    if(phase==0){
++                        base=PlayerDisplay::current(0);test=PlayerDisplay::count();
++                        bo1pad::vote(1);
++                        if(!bo1pad::paused(1)){fail("guest not paused");return;}
++                    } else if(phase==1){
++                        auto &s=bo1pad::seats[1];auto *root=Menu_GetFocused(&s.context);
++                        if(!root){fail("root missing");return;}
++                        bool found=false;
++                        for(int n=0;n<30;++n){
++                            int i=root->cursorItem[0];
++                            if(i>=0 && i<root->itemCount && HasAction(root->items[i],"options_new_pc")){
++                                found=true;bo1pad::guestKey(1,1);break;
++                            }
++                            bo1pad::guestKey(1,8);
++                        }
++                        if(!found || s.context.openMenuCount!=2){fail("guest settings entry failed");return;}
++                    } else if(phase==2){
++                        PlayerDisplay::testPhoto(1);
++                    } else if(phase==3){
++                        bo1pad::guestKey(1,64);
++                        if(!bo1pad::MonitorMenu::state[1].open){fail("guest selector not open");return;}
++                        PlayerDisplay::testPhoto(2);
++                    } else if(phase==4){
++                        if(!tv)PlayerDisplay::testOutputs(2);
++                        else {
++                            if(test<2){fail("no secondary display");return;}
++                            test=(base+1)%test;
++                        }
++                    } else if(phase==5){
++                        if(!tv && PlayerDisplay::count()!=test+2){fail("test outputs not added");return;}
++                        for(int i=0;i<(test-base+PlayerDisplay::count())%PlayerDisplay::count();++i)bo1pad::guestKey(1,8);
++                        PlayerDisplay::testPhoto(3);
++                    } else if(phase==6){
++                        bo1pad::guestKey(1,1);
++                    } else if(phase==7){
++                        if(PlayerDisplay::current(1)!=test || PlayerDisplay::current(0)!=base){fail("J2 not isolated");return;}
++                        PlayerDisplay::testPhoto(4);
++                    } else if(phase==8){
++                        bo1pad::guestKey(1,2);bo1pad::guestKey(1,2);bo1pad::vote(1);
++                        if(N4_Count()>2)PlayerDisplay::choose(2,tv?test:test+1);
++                    } else if(phase==9){
++                        PlayerDisplay::testPhoto(5);
++                    } else if(phase==10){
++                        if(N4_Count()>2)PlayerDisplay::choose(2,test);
++                        if(N4_Count()>3)PlayerDisplay::choose(3,test);
++                    } else if(phase==11){
++                        PlayerDisplay::testPhoto(6);
++                        bo1pad::vote(0);
++                    } else if(phase==12){
++                        if(!bo1pad::paused(0)){fail("host not paused");return;}
++                        Menus_OpenByName(0,&UI_GetInfo(0)->uiDC,"options_new_pc");
++                    } else if(phase==13){
++                        bo1pad::key(K_F3,1);bo1pad::key(K_F3,0);
++                        if(!bo1pad::MonitorMenu::state[0].open){fail("host selector not open");return;}
++                        PlayerDisplay::testPhoto(7);
++                    } else if(phase==14){
++                        const int dest=tv?test:test+1;
++                        for(int i=0;i<(dest-base+PlayerDisplay::count())%PlayerDisplay::count();++i)bo1pad::key(K_DOWNARROW,1);
++                        bo1pad::key(K_ENTER,1);
++                    } else if(phase==15){
++                        if(PlayerDisplay::current(0)!=(tv?test:test+1)){fail("host selection failed");return;}
++                        PlayerDisplay::testPhoto(8);
++                    } else if(phase==16){
++                        bo1pad::key(K_ESCAPE,1);bo1pad::vote(0);
++                        if(tv)PlayerDisplay::choose(1,base);
++                    } else if(phase==17){
++                        if(tv){
++                            if(PlayerDisplay::current(1)!=base || PlayerDisplay::current(0)!=test){
++                                fail("reverse routing failed");return;
++                            }
++                            PlayerDisplay::testPhoto(10);
++                        }
++                    } else if(phase==18){
++                        if(tv){for(int k=0;k<N4_Count();++k)PlayerDisplay::choose(k,base);}
++                        else PlayerDisplay::testOutputs(0);
++                    } else if(phase==19){
++                        for(int k=0;k<N4_Count();++k)if(PlayerDisplay::current(k)!=base){fail("unplug recovery failed");return;}
++                        PlayerDisplay::testPhoto(9);
++                    } else {
++                        BO1_Trace("Player Display live routing OK");step=101;when=now;return;
++                    }
++                    ++phase;return;
++                }
++#endif
+                 if(entered && bo1pad::preview() && std::getenv("BO1_QA_VOTES")) {
+                     static int phase=0, before=0, clientTime=0;
+                     auto check=[&](const char *state) {
+diff --git a/src/win32/win_input.cpp b/src/win32/win_input.cpp
+--- a/src/win32/win_input.cpp
++++ b/src/win32/win_input.cpp
+@@ -113,14 +113,15 @@
+     return GetForegroundWindow() == g_wv.hWnd;
+ }
+ #ifdef BO1_LOCAL_MODULES
++#include <client/bo1_screens.h>
+ bool BO1_PointerAtClick(int &x,int &y) {
+     if (N4_BackgroundTest() || !IN_IsForegroundWindow()) return false;
+     POINT pt{};
+     RECT client{};
+     if (!GetCursorPos(&pt) || !ScreenToClient(g_wv.hWnd,&pt) ||
+         !GetClientRect(g_wv.hWnd,&client) || !PtInRect(&client,pt)) return false;
+-    x=MulDiv(pt.x,vidConfig.displayWidth,client.right);
+-    y=MulDiv(pt.y,vidConfig.displayHeight,client.bottom);
++    x=MulDiv(pt.x,PlayerDisplay::pointerWidth(vidConfig.displayWidth),client.right);
++    y=MulDiv(pt.y,PlayerDisplay::pointerHeight(vidConfig.displayHeight),client.bottom);
+     return true;
+ }
+ void BO1_ResetPointer() {
+@@ -221,8 +222,8 @@
+     RECT client{};
+     if (BO1_Local() && vidConfig.displayWidth && vidConfig.displayHeight &&
+         GetClientRect(g_wv.hWnd,&client) && client.right && client.bottom) {
+-        curPos.x=MulDiv(x,client.right,vidConfig.displayWidth);
+-        curPos.y=MulDiv(y,client.bottom,vidConfig.displayHeight);
++        curPos.x=MulDiv(x,client.right,PlayerDisplay::pointerWidth(vidConfig.displayWidth));
++        curPos.y=MulDiv(y,client.bottom,PlayerDisplay::pointerHeight(vidConfig.displayHeight));
+     }
+ #endif
+     ClientToScreen(g_wv.hWnd, &curPos);
+@@ -536,8 +537,8 @@
+ #ifdef BO1_LOCAL_MODULES
+         RECT client{};
+         if (BO1_Local() && GetClientRect(g_wv.hWnd,&client) && client.right && client.bottom) {
+-            curPos.x=MulDiv(curPos.x,vidConfig.displayWidth,client.right);
+-            curPos.y=MulDiv(curPos.y,vidConfig.displayHeight,client.bottom);
++            curPos.x=MulDiv(curPos.x,PlayerDisplay::pointerWidth(vidConfig.displayWidth),client.right);
++            curPos.y=MulDiv(curPos.y,PlayerDisplay::pointerHeight(vidConfig.displayHeight),client.bottom);
+         }
+ #endif
+         g_wv.recenterMouse = CL_MouseEvent(curPos.x, curPos.y, v0, dy);
+diff --git a/src/win32/win_main.cpp b/src/win32/win_main.cpp
+--- a/src/win32/win_main.cpp
++++ b/src/win32/win_main.cpp
+@@ -837,6 +837,13 @@
+     int ja; // [esp+14Ch] [ebp-Ch]
+     int i; // [esp+154h] [ebp-4h]
+ 
++#ifdef BO1_LOCAL_MODULES
++    // The localization parser only has contexts for these four threads.
++    // On other threads leave Windows the original exception and module.
++    if(BO1_Local() && !Sys_IsMainThread() && !Sys_IsRenderThread() &&
++       !Sys_IsServerThread() && !Sys_IsDatabaseThread())
++        return EXCEPTION_CONTINUE_SEARCH;
++#endif
+     strcpy(g_ExceptionStr, "Exception: ");
+     ExceptionCode = ExceptionInfo->ExceptionRecord->ExceptionCode;
+     if (ExceptionCode > 0xC0000005)
+diff --git a/src/win32/win_wndproc.cpp b/src/win32/win_wndproc.cpp
+--- a/src/win32/win_wndproc.cpp
++++ b/src/win32/win_wndproc.cpp
+@@ -248,9 +248,13 @@
+     Sys_SetBlockSystemHotkeys(block);
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_screens.h>
++#endif
+ LRESULT __stdcall MainWndProc(HWND__ *hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+ {
+ #ifdef BO1_LOCAL_MODULES
++    if(uMsg==WM_DISPLAYCHANGE || uMsg==WM_DEVICECHANGE || uMsg==WM_EXITSIZEMOVE)PlayerDisplay::scan();
+     if (BO1_WindowKey(uMsg,wParam,lParam)) return 0;
+ #endif
+     int result; // eax

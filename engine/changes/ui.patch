@@ -1275,7 +1275,7 @@ index 9915105..631d0c3 100644
 +                    UI_KeyEvent(0,K_BUTTON_A,0);
 +                }
 +            }
-+            if (level && (Named(level,"zombie_theater") || !std::strncmp(level,"mp_",3))) {
++            if (level && (Named(level,"zombie_theater") || Named(level,"zombie_pentagon") || !std::strncmp(level,"mp_",3))) {
 +                const auto &snapshot=clients[0].snap;
 +                char note[160];
 +                std::snprintf(note,sizeof(note),"playing %s state=%d subject=%d time=%d",level,

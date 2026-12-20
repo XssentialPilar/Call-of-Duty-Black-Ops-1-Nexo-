@@ -2137,7 +2137,7 @@ index e574f5d..79b7a48 100644
      iassert(gfxCmdBufSourceState.viewMode == VIEW_MODE_2D);
  
 +#ifdef BO1_LOCAL_MODULES
-+    material=bo1pad::chartHD(material);
++    material=bo1pad::chartHD(material,x,y,w,h);
 +    if(!material)return;
 +#endif
      RB_SetTessTechnique(material, 4u);
@@ -2148,7 +2148,7 @@ index e574f5d..79b7a48 100644
      iassert(gfxCmdBufSourceState.viewMode == VIEW_MODE_2D);
  
 +#ifdef BO1_LOCAL_MODULES
-+    material=bo1pad::chartHD(material);
++    material=bo1pad::chartHD(material,x,y,w,h);
 +    if(!material)return;
 +#endif
      RB_SetTessTechnique(material, 4u);

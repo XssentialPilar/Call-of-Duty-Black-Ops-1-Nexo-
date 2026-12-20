@@ -1,12 +1,12 @@
 [Nexo BO1](../README.md) / Developer guide
 
-# Build Nexo BO1 1.0.4
+# Build Nexo BO1 1.1.0
 
-The release uses a **pinned upstream tree plus Nexo's changes**. The preparation step retrieves [OpenBLOPS-NX at f4231e4](https://github.com/HDErick/OpenBLOPS-NX/tree/f4231e41fcef1cb565462d90a49d83ef75195a62), applies 20 subsystem patches and copies the added source files. This keeps both the precise base and the local changes identifiable.
+The release uses a **pinned upstream tree plus Nexo's changes**. The preparation step retrieves [OpenBLOPS-NX at f4231e4](https://github.com/HDErick/OpenBLOPS-NX/tree/f4231e41fcef1cb565462d90a49d83ef75195a62), applies the subsystem patches in filename order and copies the added source files. This keeps both the precise base and the local changes identifiable.
 
 | Path | Purpose |
 | --- | --- |
-| [engine/changes](../engine/changes) | Unified changes to 91 upstream files, grouped by subsystem. |
+| [engine/changes](../engine/changes) | Unified changes to upstream files, grouped by subsystem. |
 | [engine/overlay/src](../engine/overlay/src) | New native code, resource files and SDL headers. |
 | [installer](../installer) | C# Windows Forms installer, manifest, icon, tests and payload builder. |
 | [assets](../assets) | Controller diagrams, prompt atlas, gamepad mappings and notices. |
@@ -19,7 +19,7 @@ The release was built on Windows with Visual Studio 2026, MSVC 19.51, Windows SD
 
 ## Compile the modules
 
-From the root of the 1.0.4 source tree, run these commands in PowerShell.
+From the root of the 1.1.0 source tree, run these commands in PowerShell.
 
 ```powershell
 $Out = 'C:\NexoBuild'
@@ -65,7 +65,7 @@ Steam libraries use a separate `NexoBO1.exe`. Elsewhere the launcher preserves t
 
 ## Installer localization
 
-The installer, launcher and both engine modules must be updated together. The launcher checks the release and mode exported by each engine before passing control to it. See [local validation](validation-1.0.4.md) for the current checks.
+The installer, launcher and both engine modules must be updated together. The launcher checks the release and mode exported by each engine before passing control to it. See [local validation](validation-1.1.0.md) for the current checks.
 
 - [Languages and messages](../installer/Localization.cs) map the current Windows user's UI language to a bundled catalog. The language selector keeps the override in memory. Workers report message keys and arguments so changing language can redraw the active status without running the operation again.
 - [Main window](../installer/Ventana.cs) and [dialogs](../installer/Dialogs.cs) share the same language. The file picker, prompts and actions all use bundled strings. Windows and DirectX own any external permission and setup dialogs.
@@ -81,7 +81,7 @@ The [validator](../installer/check_locales.py) checks all 14 catalogs against En
 
 ## Testing
 
-In a Visual Studio Developer PowerShell session, run all nine standalone programs from the repository root. Leave assertions enabled. Repeat with the other target architecture to check x86 and x64.
+In a Visual Studio Developer PowerShell session, run the standalone programs from the repository root. Leave assertions enabled. Repeat with the other target architecture to check x86 and x64.
 
 ```powershell
 $Tests = Join-Path $env:TEMP ("nexo-tests-" + [guid]::NewGuid())
@@ -99,7 +99,39 @@ foreach ($Source in Get-ChildItem -Path 'tools/tests/*.cpp') {
 
 The [prompt test](../tools/tests/prompt_aa.cpp) covers 160 tiles and 852 texture levels. The [XP test](../tools/tests/xp_footer.cpp) covers 128 placements in the pause menu and After Action Report. The [split-screen test](../tools/tests/split_policies.cpp) checks save scheduling, timer wraparound, distance weighting and texture budgets.
 
-Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](release-1.0.4.md#verification) for expected behavior.
+The [bot test](../tools/tests/split_bots.cpp) checks team and solo capacities over 39,600 inputs. To verify a recorded split-screen QA match, keep the matching `bots-<pid>.csv` and `roster-<pid>.csv` together and run `python tools/tests/check_split_bots.py path/to/bots-1234.csv coop 2`. The checker compares the final two seconds of server membership with the local client roster. Available cases are `coop`, `manual`, `dom`, `ffa`, `full` and `off`.
+
+Both the Story and Multiplayer DLLs embed eight 256 × 256 player badges. The Zombies and Multiplayer lobbies use numbers 1–4 for local seats. The assets ship with the source. To regenerate them and export the vector masters, run `node tools/art/player_badges.cjs path/to/output` with `sharp` installed. Rebuild both DLLs after changing the artwork.
+
+### Title, scoreboards and texture loading
+
+Build [the texture tests](../tools/tests/initial_mips.cpp) with a C++17 compiler. They cover DXT block sizes, full-detail requests, incompatible headers and the effect selection rules. In Multiplayer a low-detail request can read the small mips first when the IWI sizes match an independently calculated 2D DXT chain. Promotions still use the normal full read. The IWD cache keeps the original 96 MiB threshold for regular writes and allows up to 12 MiB more for effects per module. Only complete archive entries with matching checksums are cached.
+
+Run the following checks in a disposable local installation with the background QA switch enabled.
+
+- Combine `BO1_QA_INTRO`, `BO1_QA_VIRTUAL` and `NEXO_QA_FAST_INTRO` to capture the keyboard, Xbox and PlayStation title prompts.
+- During the split-screen tests, `NEXO_QA_GUEST_KEYS` checks the scoreboard of each guest. Use separate runs for `NEXO_QA_ZM_END` in Kino and `NEXO_QA_MP_END` in the Domination or co-op bot test.
+- Use `NEXO_QA_TIMING` in a separate run to disable synchronous PNG readback. Compare the same map, mode, player count and display settings. The FX counters report managed texture preloads requested from D3D9. The skipped byte counter measures uncompressed payloads. Physical disk traffic depends on archive compression and the OS cache.
+
+### Guest radar and HUD artwork
+
+For an isolated four-seat Multiplayer run, set `BO1_N4_QA=1`, `BO1_QA_VIRTUAL=1`, `BO1_MENU_TRACE=splitpads`, `BO1_QA_PAD_MATCH=mp`, `NEXO_QA_BOTS=dom`, `NEXO_QA_GUEST_KEYS=1` and `NEXO_QA_RADAR=1` in the test process environment. The offline fixture supplies radar states to guest slots on the local server. Save the matching Multiplayer trace and run `python tools/tests/check_guest_radar.py path/to/trace.log`. It checks each guest's state sequence, relative sweep rates, reset, text count and scoreboard actions. Use the game captures to inspect placement.
+
+The [HUD generator](../tools/art/hud.cjs) writes four SVG designs and transparent 256 × 256 PNGs to [bo1_hud](../engine/overlay/src/win32/bo1_hud). Run `node tools/art/hud.cjs` with Sharp installed to regenerate them. Both modules embed the PNGs. Rebuild both after any artwork change. The [sampling code](../engine/overlay/src/gfx_d3d/bo1_sampling.inl) also filters selected native textures and font pages at runtime. See [limits and coverage](validation-1.1.0.md).
+
+### Player badges
+
+The lobby numbers players in join order. Each badge shares its row's vertical center with the name. A 15-unit square in a 16-unit row leaves a gap between seats. After viewport scaling, the renderer snaps the square to whole pixels and keeps the same width and height.
+
+The [Multiplayer lobby](../engine/overlay/src/ui/bo1_split_lobby.inl) and [Zombies lobby](../engine/overlay/src/ui/bo1_zombie_lobby.inl) share [row and text measurements](../engine/overlay/src/ui/bo1_lobby_metrics.h) on a 480-line grid. Menu actions use 17-unit hit areas with a 19-unit step within each group. Names and join prompts share a left inset of 34.5 units. Multiplayer uses a separate baseline for plain text and keeps the original black strips at 39% and 24% opacity. Zombies allows room for inline controller icons.
+
+At 1675 × 941, Multiplayer rows begin at y = 110 and span 31 or 32 pixels. Check the selected action and its prompt on both the main and options pages. Verify that the names and the controller connection hint share a left edge and that the player count lines up with the right edge of the roster.
+
+The renderer integrates the embedded image in premultiplied alpha at the target size. A CPU filter inspired by [SMAA](https://www.iryoku.com/smaa/) detects luminance and alpha edges, follows steps along the edge and blends in the dominant direction. The filter runs when the renderer creates the texture for that seat and size. The original mip chain remains available if the device cannot create the exact texture or the target exceeds the embedded resolution.
+
+Build `tools/tests/player_badges.cpp` as C++17 with assertions enabled. Run it to check row alignment, separation, diagonal edges, transparency and padded texture rows. In both Zombies and Multiplayer QA runs, compare the reported `target` and `texture` sizes for each seat. A single mip level indicates the exact-size path. The PNG previews illustrate the source artwork. Use the in-game captures to inspect runtime filtering.
+
+Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](release-1.1.0.md#verification) for expected behavior.
 
 The harness also checks locale matching, interface changes during a simulated busy state, nested errors and manual file selection. It captures the main window, file picker and both confirmations in all 14 languages. Treat the resulting screenshots as private until you check the paths and drive names.
 

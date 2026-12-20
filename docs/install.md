@@ -13,18 +13,18 @@
 
 ## Verify the download
 
-Download [Nexo-BO1-1.0.4.exe](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.4/Nexo-BO1-1.0.4.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.0.4/SHA256SUMS.txt) from the same release. GitHub's automatically generated source archives are for developers.
+Download [Nexo-BO1-1.1.0.exe](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.1.0/Nexo-BO1-1.1.0.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.1.0/SHA256SUMS.txt) from the same release. GitHub's automatically generated source archives are for developers.
 
 Open PowerShell in the download folder and run
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.0.4.exe').Hash
+(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.1.0.exe').Hash
 ```
 
 Expected SHA-256, ignoring letter case
 
 ```text
-e56f320e2d59e6c3ed86f469bd70489c8d3f51dddd2c63d58e2d48bdc66ff956
+6986d9793469d159440691aa347815d13dbc20edb89aca1c1bc52314f335fb18
 ```
 
 If it differs, stop and download the official release asset again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
@@ -35,7 +35,7 @@ Open the installer from outside the game directory. It reads your Windows displa
 
 [![Nexo BO1 with the language menu and installation actions](media/installer.webp)](languages.md)
 
-[See all 14 languages and localized button names](languages.md). This setting only affects the installer. Version 1.0.4 updates the launcher and both game modules. Use the installer to upgrade them together.
+[See all 14 languages and localized button names](languages.md). This setting only affects the installer. Version 1.1.0 updates the launcher and both game modules. Use the installer to upgrade them together.
 
 <a id="steam-libraries-in-103"></a>
 

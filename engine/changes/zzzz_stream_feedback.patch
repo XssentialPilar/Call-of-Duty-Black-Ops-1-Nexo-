@@ -1,0 +1,403 @@
+diff --git a/src/aim_assist/aim_assist.cpp b/src/aim_assist/aim_assist.cpp
+--- a/src/aim_assist/aim_assist.cpp
++++ b/src/aim_assist/aim_assist.cpp
+@@ -1,3 +1,7 @@
++#ifdef BO1_LOCAL_MODULES
++#include <client/splitscreen.h>
++#include <client/bo1_survivors.h>
++#endif
+ #include <universal/local_client_limits.h>
+ #include "aim_assist.h"
+ #include <client/splitscreen.h>
+@@ -1445,6 +1449,13 @@
+         {
+             *pitchScale = AimAssist_LerpDvars(aim_slowdown_pitch_scale, aim_slowdown_pitch_scale_ads, aaGlob->adsLerp);
+             *yawScale = AimAssist_LerpDvars(aim_slowdown_yaw_scale, aim_slowdown_yaw_scale_ads, aaGlob->adsLerp);
++#ifdef BO1_LOCAL_MODULES
++            // Only after the game's aim-assist checks and target selection.
++            if((CL_SplitScreenSessionRequested() || Survivors::count) && !Dvar_GetBool("onlinegame")){
++                *pitchScale*=.98f;
++                *yawScale*=.975f;
++            }
++#endif
+             aaGlob->aimSlowdownActive = 1;
+             aaGlob->aimSlowdownTargetEnt = screenTarget->entIndex;
+         }
+diff --git a/src/cgame/cg_hudelem.cpp b/src/cgame/cg_hudelem.cpp
+--- a/src/cgame/cg_hudelem.cpp
++++ b/src/cgame/cg_hudelem.cpp
+@@ -1,4 +1,8 @@
+ #if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++#ifdef BO1_LOCAL_MODULES
++#include <client/splitscreen.h>
++#include <client/bo1_survivors.h>
++#endif
+ #include <client/bo1_zm_end.h>
+ #endif
+ #include "cg_hudelem.h"
+@@ -1804,6 +1808,37 @@
+     v6 = ScrPlace_HiResGetScale() * v5;
+     scaleX = v6 * scrPlace->scaleVirtualToReal[0];
+     dy = cghe->fontHeight;
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++    cg_hudelem_t adjusted;
++    if((CL_SplitScreenSessionRequested() || Survivors::count) && elem->type==1 && elem->text && dy>0.f){
++        const char *key=CL_GetConfigString(elem->text+515);
++        const bool action=(key && (strstr(key,"BEING_REVIVED") || strstr(key,"REVIVING") || strstr(key,"REVIVE_PROGRESS"))) ||
++            strstr(text,"Reviving") || strstr(text,"reviving") || strstr(text,"Reanimando") || strstr(text,"reanimando");
++        if(action){
++            const bool receiving=(key && (strstr(key,"BEING_REVIVED") || strstr(key,"REVIVING_YOU"))) ||
++                strstr(text,"reviving you") || strstr(text,"is reviving") || strstr(text,"te est");
++            // Offset only the label, never the scripted progress bar, other
++            // players, or the world-space revive marker. Preserve fade to zero.
++            adjusted=*cghe;
++            cghe=&adjusted;
++            const float gap=ceilf(dy*.35f)+2.f;
++            if(!receiving)y-=dy+gap;
++            const float top=scrPlace->realViewportBase[1]+gap;
++            if(y<top)y=top;
++            const float bottom=scrPlace->realViewportBase[1]+scrPlace->realViewportSize[1]-gap-dy;
++            if(bottom>top && y>bottom)y=bottom;
++            y=floorf(y+.5f);
++            for(int i=0;i<3;++i)cghe->color[i]=1.f;
++            if(cghe->color[3]>0.f && cghe->color[3]<1.f)cghe->color[3]=sqrtf(cghe->color[3]);
++            textStyle=6;
++            static const bool qa=std::getenv("BO1_N4_QA")!=nullptr;
++            static int logged=0;
++            if(qa && logged++<8)if(auto *fp=fopen("revive-qa.txt","a")){
++                fprintf(fp,"slot=%d y=%.0f h=%.0f alpha=%.3f text=%s key=%s\n",localClientNum,y,dy,cghe->color[3],text,key?key:"");fclose(fp);
++            }
++        }
++    }
++#endif
+     fxBirthTime = elem->fxBirthTime;
+     if ( fxBirthTime && fxBirthTime > cghe->timeNow )
+         fxBirthTime = cghe->timeNow;
+diff --git a/src/cgame_mp/cg_scoreboard_mp.cpp b/src/cgame_mp/cg_scoreboard_mp.cpp
+--- a/src/cgame_mp/cg_scoreboard_mp.cpp
++++ b/src/cgame_mp/cg_scoreboard_mp.cpp
+@@ -50,9 +50,15 @@
+   "MPUI_HEADSHOTS"
+ };
+ 
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++#include <client/bo1_survivors.h>
++#endif
+ static bool BO1_LocalBoard()
+ {
+ #ifdef BO1_LOCAL_MODULES
++#ifdef KISAK_SP
++    if(Survivors::count && !Dvar_GetBool("onlinegame") && Dvar_GetBool("systemlink"))return true;
++#endif
+     return CL_SplitScreenSessionRequested();
+ #else
+     return false;
+diff --git a/src/gfx_d3d/r_bsp.cpp b/src/gfx_d3d/r_bsp.cpp
+--- a/src/gfx_d3d/r_bsp.cpp
++++ b/src/gfx_d3d/r_bsp.cpp
+@@ -181,6 +181,10 @@
+     R_WorldLod_Init();
+     R_FoliageInitModels(rgp.world);
+     g_worldDpvsPlanes = &rgp.world->dpvsPlanes;
++#ifdef BO1_LOCAL_MODULES
++    extern void BO1_ZoneOpen(const char *,unsigned);
++    BO1_ZoneOpen(name,rgp.world->checksum);
++#endif
+     g_worldDpvs = &rgp.world->dpvs;
+     g_worldDraw = &rgp.world->draw;
+     memcpy(&g_drawConsts, rgp.world->outdoorLookupMatrix, 0x40u);
+@@ -303,6 +307,10 @@
+ 
+ void __cdecl R_ReleaseWorld()
+ {
++#ifdef BO1_LOCAL_MODULES
++    extern void BO1_ZoneClose();
++    BO1_ZoneClose();
++#endif
+     if ( rgp.world )
+     {
+         R_ResetModelLighting();
+diff --git a/src/gfx_d3d/r_stream.cpp b/src/gfx_d3d/r_stream.cpp
+--- a/src/gfx_d3d/r_stream.cpp
++++ b/src/gfx_d3d/r_stream.cpp
+@@ -1101,6 +1101,9 @@
+     R_StreamAlloc_Unlock();
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_zone.inl"
++#endif
+ void  R_StreamUpdate_EndQuery_Internal()
+ {
+     unsigned int v0; // eax
+@@ -1133,6 +1136,9 @@
+         }
+     }
+ 
++#ifdef BO1_LOCAL_MODULES
++    ZoneHistory::observe(snapshot,count);
++#endif
+     if (Sys_IsRenderThread())
+         R_StreamUpdate_ProcessFileCallbacks();
+ LABEL_3:
+@@ -1418,6 +1424,9 @@
+             streamFrontendGlob.diskOrderImagesNeedSorting = 1;
+             ++streamFrontendGlob.frame;
+             streamFrontendGlob.diskOrder = streamFrontendGlob.forceDiskOrder;
++#ifdef BO1_LOCAL_MODULES
++            ZoneHistory::prime();
++#endif
+             R_StreamUpdatePreventedMaterials();
+             R_StreamUpdateForcedModels();
+             R_StreamUpdateTouchedModels();
+@@ -1505,7 +1514,11 @@
+             const unsigned mask = 1u << bit;
+             const float priority = (touchBits & mask) ? touchImportance :
+                                    (forceBits & mask) ? forceImportance : 0.0f;
+-            R_Stream_AddImagePartImportance(int(bit) + 32 * index, priority);
++#ifdef BO1_LOCAL_MODULES
++            R_Stream_AddImagePartImportance(int(bit) + 32 * index,priority>0.f?priority:ZoneHistory::retention(bit+32*index));
++#else
++            R_Stream_AddImagePartImportance(int(bit) + 32 * index,priority);
++#endif
+         }
+     }
+ 
+@@ -1816,6 +1829,7 @@
+             maxDistSq = r_streamMaxDist->current.value * r_streamMaxDist->current.value;
+ #ifdef BO1_LOCAL_MODULES
+             maxDistSq=streamWindow.radiusSquared(maxDistSq);
++            ZoneHistory::predict(viewPos,streamFrontendGlob.queryClient,maxDistSq);
+ #endif
+             if (streamFrontendGlob.queryClient > 0)
+             {
+diff --git a/src/server/sv_world.cpp b/src/server/sv_world.cpp
+--- a/src/server/sv_world.cpp
++++ b/src/server/sv_world.cpp
+@@ -1,3 +1,7 @@
++#ifdef BO1_LOCAL_MODULES
++#include <client/splitscreen.h>
++#include <client/bo1_survivors.h>
++#endif
+ #include "sv_world.h"
+ 
+ #include <bgame/bg_public.h>
+@@ -614,6 +618,20 @@
+         absmax[0] = entAxis[3][0] + *v7;
+         absmax[1] = entAxis[3][1] + v7[1];
+         absmax[2] = entAxis[3][2] + v7[2];
++#ifdef BO1_LOCAL_MODULES
++        // A sprint or a lean may bring a limb beyond the static broad phase.
++        // Include the linked bounds with a small guard band. Only a real pose
++        // intersection below can score a hit. Never scale damage or bones.
++        if((touch->client || touch->actor) && (CL_SplitScreenSessionRequested() || Survivors::count)
++           && !Dvar_GetBool("onlinegame")){
++            for(int axis=0;axis<3;++axis){
++                float lo=touch->r.absmin[axis], hi=touch->r.absmax[axis];
++                if(lo<=hi && lo>absmin[axis]-12.f && lo<absmin[axis])absmin[axis]=lo;
++                if(lo<=hi && hi<absmax[axis]+12.f && hi>absmax[axis])absmax[axis]=hi;
++                absmin[axis]-=2.f;absmax[axis]+=2.f;
++            }
++        }
++#endif
+     }
+     if ( !intersect_extents_aabb(&clip->extents, absmin, absmax, trace->fraction) )
+     {
+diff --git a/src/server_mp/sv_bot_mp.cpp b/src/server_mp/sv_bot_mp.cpp
+--- a/src/server_mp/sv_bot_mp.cpp
++++ b/src/server_mp/sv_bot_mp.cpp
+@@ -322,6 +322,14 @@
+         botInfo->attackerEnt = 0;
+ }
+ 
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++#include <client/bo1_survivors.h>
++#include <cstdlib>
++#include <cstdio>
++#include <algorithm>
++#include <bgame/bg_weapons_def.h>
++#include "bo1_survivors.inl"
++#endif
+ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
+ {
+     int j; // [esp+10h] [ebp-54h]
+@@ -403,12 +411,22 @@
+     else
+     {
+         Bot_UpdateWeapon(botInfo, bot, cmd);
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++        const bool escort=Survivors::count && clientNum>0 && clientNum<=unsigned(Survivors::count)
++            && !Dvar_GetBool("onlinegame") && Dvar_GetBool("systemlink")
++            && !I_stricmp(Survivors::levelName,Dvar_GetString("mapname"));
++        if(escort)Survivors::chooseTarget(botInfo,bot,clientNum);
++        else
++#endif
+         Bot_UpdateThreat(botInfo, bot);
+         Bot_UpdateSight(botInfo, bot);
+         Bot_UpdateMovement(botInfo, bot, cmd);
+         Bot_UpdateCombat(botInfo, bot, cmd);
+         Bot_UpdateReload(botInfo, bot, cmd);
+         Bot_UpdateGlassSmash(bot, cmd);
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++        if(escort)Survivors::assist(botInfo,bot,clientNum,cmd);
++#endif
+         if ( botInfo->useButtonEndTime )
+         {
+             for ( j = 0; j < 2; ++j )
+diff --git a/src/server_mp/sv_main_mp.cpp b/src/server_mp/sv_main_mp.cpp
+--- a/src/server_mp/sv_main_mp.cpp
++++ b/src/server_mp/sv_main_mp.cpp
+@@ -1229,6 +1229,39 @@
+     }
+ }
+ 
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++#include <client/bo1_survivors.h>
++#include <cstdlib>
++#include <cstdio>
++static void AdmitSurvivors(){
++    using namespace Survivors;
++    if(!count || !svs.clients || !com_sv_running->current.enabled ||
++       Dvar_GetBool("onlinegame") || !Dvar_GetBool("systemlink") ||
++       !Dvar_GetBool("zombiemode") || I_stricmp(levelName,Dvar_GetString("mapname")) ||
++       svs.clients[0].header.state!=CS_ACTIVE || !svs.clients[0].gentity)return;
++    static int lastTime,attempts;
++    if(svs.time<lastTime){lastTime=0;attempts=0;}
++    if(svs.time-lastTime<350 || attempts>=12)return;
++    int bots=0;
++    for(int j=1;j<com_maxclients->current.integer;++j){
++        const auto &c=svs.clients[j];
++        if(c.header.state==CS_FREE)continue;
++        if(!c.bIsTestClient || c.header.state!=CS_ACTIVE)return;
++        ++bots;
++    }
++    if(bots>=count || bots+1>=com_maxclients->current.integer)return;
++    lastTime=svs.time;++attempts;
++    // All survivors must be admitted before the first round script enumerates the team.
++    for(;bots<count && bots+1<com_maxclients->current.integer;++bots){
++    auto *ent=SV_AddTestClient();
++    if(ent)attempts=0;
++    if(std::getenv("BO1_N4_QA") && std::getenv("NEXO_QA_SURVIVORS"))
++        if(auto *fp=fopen("solo-qa.txt","a")){
++            fprintf(fp,"join time=%d max=%d slot=%d skill=%s\n",svs.time,com_maxclients->current.integer,ent?ent->s.number:-1,difficulty(skill));fclose(fp);}
++    if(!ent)break;
++    }
++}
++#endif
+ void __cdecl SV_UpdateBots()
+ {
+     int j; // [esp+4h] [ebp-44h]
+@@ -1239,6 +1272,9 @@
+     for ( j = 0; j < 2; ++j )
+         botcmd.button_bits.array[j] = 0;
+     SV_ResetSkeletonCache();
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++    AdmitSurvivors();
++#endif
+     i = 0;
+     bot = svs.clients;
+     while ( i < com_maxclients->current.integer )
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -371,6 +371,7 @@
+ #ifndef KISAK_SP
+ #include <client/bo1_split_bots.h>
+ #endif
++#include <client/bo1_survivors.h>
+ #include "bo1_room.inl"
+ #ifndef KISAK_SP
+ int SplitBots::lobbySeats()
+@@ -551,6 +552,9 @@
+ #ifdef BO1_LOCAL_MODULES
+         bo1pad::room.active=false;
+ #endif
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++        Survivors::reset();
++#endif
+         CL_SplitScreenFrontendEntered();
+     }
+ #ifndef KISAK_SP
+@@ -594,11 +598,17 @@
+ #ifdef KISAK_SP
+     if (item->parent && Named(item->parent->window.name, "main_online"))
+     {
+-        if (Named(item->window.name, guestButton))
++        if (Named(item->window.name, guestButton)
++#ifdef BO1_LOCAL_MODULES
++            || (BO1_Local() && Named(item->window.name,"online_button2"))
++#endif
++        )
+         {
+             zombieSelection = true;
+ #ifdef BO1_LOCAL_MODULES
+             bo1pad::begin();
++            bo1pad::options=false;
++            bo1pad::solo=Named(item->window.name,"online_button2");
+ #endif
+             CL_SplitScreenResetSession();
+             Item_RunScript(0, dc, item, "play uin_navigation_click ; setDvar menu_parent_3d_tv_name main_online ; "
+@@ -1029,6 +1039,27 @@
+         }
+ #endif
+ #if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++        if (std::getenv("NEXO_QA_SURVIVORS") && bo1pad::preview()) {
++            static DWORD enter=now;
++            static int shots=0;
++            if(clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE) {
++                static bool advanced=false,halted=false;
++                if(std::getenv("NEXO_QA_TRAVEL") && now-enter>34000 && !advanced){
++                    Cbuf_AddText(0,"+forward\n");advanced=true;
++                }
++                if(advanced && now-enter>35500 && !halted){Cbuf_AddText(0,"-forward\n");halted=true;}
++                static unsigned board=0;
++                if(now-enter>41100 && !board){Cbuf_AddText(0,"+scores\n");board=1;}
++                if(now-enter>42000 && board==1){BO1_CaptureMenu("names");board=2;}
++                if(now-enter>43000 && board==2){Cbuf_AddText(0,"-scores\n");board=3;}
++                static const char *stills[]={"squad","combat1","combat2","combat3","combat4","combat5","combat6"};
++                if(shots<7 && now-enter>unsigned(38000+shots*9500)) {
++                    BO1_CaptureMenu(stills[shots++]);
++                }
++            }
++            if(now-enter>103000){step=102;Cbuf_AddText(0,"quit\n");}
++            return;
++        }
+         if (std::getenv("NEXO_QA_ZM_END") && bo1pad::preview() && clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE) {
+             static bool gameOver=false, results=false;
+             static unsigned restart=0;
+@@ -1763,7 +1794,25 @@
+ #ifdef KISAK_SP
+         if (step==0 && (!Named(name,"main_text") || !action("main_button3",nullptr))) return;
+         if (step==1 && Named(name,"main_online")) BO1_CaptureMenu("tv");
+-        if (step==1 && (!Named(name,"main_online") || !action(guestButton,nullptr))) return;
++        const char *squad=std::getenv("NEXO_QA_SURVIVORS");
++        if (step==1 && (!Named(name,"main_online") || !action(squad?"online_button2":guestButton,nullptr))) return;
++        if (step==2 && squad && bo1pad::solo){
++            auto press=[](int key){ UI_KeyEvent(0,key,1);UI_KeyEvent(0,key,0); };
++            press(K_DOWNARROW);press(K_DOWNARROW);
++            press(K_ENTER);
++            if(!bo1pad::options)N4_TestFailure("AI menu did not open");
++            if(squad[0]!='0')press(K_RIGHTARROW);
++            press(K_DOWNARROW);
++            for(int i=1;i<3 && i<squad[0]-'0';++i)press(K_RIGHTARROW);
++            press(K_DOWNARROW);
++            const int level=std::getenv("NEXO_QA_VETERAN")?3:squad[1]>='0' && squad[1]<='3'?squad[1]-'0':2;
++            for(int j=0;j<4 && bo1pad::training!=level;++j)press(K_RIGHTARROW);
++        }
++        if(step==3 && squad && bo1pad::options){
++            BO1_CaptureMenu("survivor-options");
++            UI_KeyEvent(0,K_ESCAPE,1);UI_KeyEvent(0,K_ESCAPE,0);
++            UI_KeyEvent(0,K_DOWNARROW,1);UI_KeyEvent(0,K_DOWNARROW,0);
++        }
+         if (step==2) BO1_CaptureMenu("splitzm");
+         if (step==3) {
+             const bool pad=bo1pad::host()>=0;
+@@ -1786,7 +1835,7 @@
+                 if (bo1pad::room.active || CL_SplitScreenSessionRequested()) BO1_Trace("FAIL exit room");
+             } else if (Named(match,"zm")) {
+                 UI_KeyEvent(0,bo1pad::host()>=0?K_BUTTON_A:K_ENTER,1);
+-                if (CL_SplitScreenSessionRequested()) {step=100;return;}
++                if (squad || CL_SplitScreenSessionRequested()) {step=100;return;}
+                 BO1_Trace("QA launch zm failed");
+             } else BO1_Switch();
+         }

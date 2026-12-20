@@ -1,0 +1,301 @@
+diff --git a/src/cgame_mp/cg_scoreboard_mp.cpp b/src/cgame_mp/cg_scoreboard_mp.cpp
+--- a/src/cgame_mp/cg_scoreboard_mp.cpp
++++ b/src/cgame_mp/cg_scoreboard_mp.cpp
+@@ -50,6 +50,14 @@
+   "MPUI_HEADSHOTS"
+ };
+ 
++static bool BO1_LocalBoard()
++{
++#ifdef BO1_LOCAL_MODULES
++    return CL_SplitScreenSessionRequested();
++#else
++    return false;
++#endif
++}
+ const dvar_t *cg_ScoresPing_MaxBars;
+ const dvar_t *cg_ScoresPing_Interval;
+ const dvar_t *cg_ScoresPing_HighColor;
+@@ -189,6 +197,20 @@
+     SPCOL(SPLCT_PING, 0.1f, "CGAME_SB_PING", 2),
+ };
+ 
++#ifdef BO1_LOCAL_MODULES
++// The online table carries the five Zombie stats. Keep those for local play,
++// redistributing the network column across the five numeric columns.
++static const listColumnInfo_t columnInfoZombieSplit[] =
++{
++    SPCOL(SPLCT_NAME, 0.35f, "", 0),
++    SPCOL(SPLCT_TALKING_ICON, 0.05f, "", 0),
++    SPCOL(SPLCT_SCORE, 0.12f, "CGAME_SB_POINTS", 1),
++    SPCOL(SPLCT_KILLS, 0.12f, "CGAME_SB_KILLS", 1),
++    SPCOL(SPLCT_DOWNS, 0.12f, "CGAME_SB_DOWNS", 1),
++    SPCOL(SPLCT_REVIVES, 0.12f, "CGAME_SB_REVIVES", 1),
++    SPCOL(SPLCT_HEADSHOTS, 0.12f, "CGAME_SB_HEADSHOTS", 1),
++};
++#endif
+ #undef SPCOL
+ 
+ // Retail SP 0x00890C80. Campaign uses cg_ScoresColor_Player; arcademode and zombiemode use the
+@@ -300,7 +322,7 @@
+     }
+     CG_AddSBColumnToMatchScoreBoard(localClientNum, LCT_SCORE, 0.1f, "CGAME_SB_SCORE", 2, SB_TYPE_INVALID);
+     currentScoreboardWidthUseda = currentScoreboardWidthUsed + 0.1f;
+-    if (cg_scoreboardPingText->current.enabled)
++    if (!BO1_LocalBoard() && cg_scoreboardPingText->current.enabled)
+         currentScoreboardWidthUseda = currentScoreboardWidthUseda + 0.1f;
+ 
+     for (j = 0; j < 4; ++j)
+@@ -340,7 +362,7 @@
+                 v4);
+         }
+     }
+-    if (cg_scoreboardPingText->current.enabled)
++    if (!BO1_LocalBoard() && cg_scoreboardPingText->current.enabled)
+         CG_AddSBColumnToMatchScoreBoard(localClientNum, LCT_PING, 0.1f, "CGAME_SB_PING", 2, SB_TYPE_INVALID);
+ }
+ 
+@@ -1055,7 +1077,13 @@
+     color[2] = 1.0;
+     color[3] = alpha;
+     cgs = CG_GetLocalClientStaticGlobals(localClientNum);
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_LocalBoard()) return;
++#endif
+     I_strncpyz(serverName, cgs->szHostName, 256);
++#ifdef BO1_LOCAL_MODULES
++    if (!I_stricmp(serverName, "BlackOpsPrivate")) serverName[0] = 0;
++#endif
+     UI_UseAltColorPalette(serverName);
+     // Retail drew the server's IP address next to its name. Never show a
+     // player's address in game (hosts here are players' own consoles and PCs).
+@@ -1261,7 +1289,7 @@
+     // Retail SP 0x00890D20: fixed .rdata layouts picked by game mode, not the MP match scoreboard.
+     if ( arcademode->current.enabled )
+     {
+-        if ( cg_scoreboardPingText->current.enabled )
++        if ( !BO1_LocalBoard() && cg_scoreboardPingText->current.enabled )
+         {
+             *colInfo = columnInfoArcadePing;
+             *numFields = ARRAY_COUNT(columnInfoArcadePing);
+@@ -1274,7 +1302,7 @@
+     }
+     else if ( !zombiemode->current.enabled )
+     {
+-        if ( cg_scoreboardPingText->current.enabled )
++        if ( !BO1_LocalBoard() && cg_scoreboardPingText->current.enabled )
+         {
+             *colInfo = columnInfoSPPing;
+             *numFields = ARRAY_COUNT(columnInfoSPPing);
+@@ -1290,6 +1318,13 @@
+         *colInfo = columnInfoZombietron;
+         *numFields = ARRAY_COUNT(columnInfoZombietron);
+     }
++#ifdef BO1_LOCAL_MODULES
++    else if ( BO1_LocalBoard() )
++    {
++        *colInfo = columnInfoZombieSplit;
++        *numFields = ARRAY_COUNT(columnInfoZombieSplit);
++    }
++#endif
+     else if ( onlinegame->current.enabled || Dvar_GetBool("systemlink") )
+     {
+         *colInfo = columnInfoZombieOnline;
+@@ -1831,7 +1866,7 @@
+             DrawListString(localClientNum, (char *)string, x, y, w, info[i].iAlignment, listFont, scale, 3, textColor);
+         x += w;
+     }
+-    if ( cg_scoreboardPingGraph->current.enabled )
++    if ( !BO1_LocalBoard() && cg_scoreboardPingGraph->current.enabled )
+         CG_DrawClientPing(localClientNum, score->ping, x, y, listWidth * cg_scoreboardPingWidth->current.value, h);
+     return y + h;
+ #else
+@@ -1993,7 +2028,7 @@
+         }
+         x = x + w;
+     }
+-    if ( cg_scoreboardPingGraph->current.enabled )
++    if ( !BO1_LocalBoard() && cg_scoreboardPingGraph->current.enabled )
+         CG_DrawClientPing(localClientNum, score->ping, x, y, listWidth * cg_scoreboardPingWidth->current.value, 12.0);
+     return y + 12.0;
+ #endif
+diff --git a/src/gfx_d3d/r_image_load_obj.cpp b/src/gfx_d3d/r_image_load_obj.cpp
+--- a/src/gfx_d3d/r_image_load_obj.cpp
++++ b/src/gfx_d3d/r_image_load_obj.cpp
+@@ -628,7 +628,7 @@
+                 return 0;
+             }
+             memcpy(*imageBuffer, &fileHeader, 0x30u);
+-            v5 = Image_ReadPayload(*imageBuffer + 48, readSize, fileHandle, fileHeader);
++            v5 = Image_ReadPayload(*imageBuffer + 48, readSize, fileHandle, fileHeader, image->name);
+             if ( v5 == readSize )
+             {
+                 FS_FCloseFile(fileHandle);
+@@ -812,8 +812,22 @@
+                             __debugbreak();
+                         }
+                         readSize = fileHeader.fileSizeForPicmip[picmip > 0] - 48;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++                        // Match the mip selection made immediately below. Never
++                        // shorten a later high-resolution promotion or an FX read.
++                        if(!loadHighmip && !bo1fx::effect(image->name)) {
++                            const int needed=bo1fx::initialBytes(readSize,fileHeader.format,fileHeader.flags,
++                                fileHeader.dimensions[0],fileHeader.dimensions[1],fileHeader.dimensions[2],
++                                Image_GetPcStreamedMips(&fileHeader),fileHeader.fileSizeForPicmip,loadHighmip);
++                            if(needed<readSize) {
++                                ++imageMetrics.prefixes;
++                                imageMetrics.skipped+=readSize-needed;
++                                readSize=needed;
++                            }
++                        }
++#endif
+                         imageData = Image_AllocTempMemory(readSize);
+-                        v4 = Image_ReadPayload(imageData, readSize, fileHandle, fileHeader);
++                        v4 = Image_ReadPayload(imageData, readSize, fileHandle, fileHeader, image->name);
+                         if ( v4 == readSize )
+                         {
+                             FS_FCloseFile(fileHandle);
+@@ -833,6 +847,9 @@
+                             image->loadedSize = fileHeader.fileSizeForPicmip[streamedMipLevels] - 48;
+                             image->baseSize = fileHeader.fileSizeForPicmip[0] - 48;
+                             Image_LoadFromData(image, &fileHeader, imageData);
++#ifdef BO1_LOCAL_MODULES
++                            warmEffect(image);
++#endif
+                             Image_FreeTempMemory(imageData, readSize);
+                             return 1;
+                         }
+diff --git a/src/openblops_directory/directory_zombies.cpp b/src/openblops_directory/directory_zombies.cpp
+--- a/src/openblops_directory/directory_zombies.cpp
++++ b/src/openblops_directory/directory_zombies.cpp
+@@ -284,12 +284,18 @@
+             continue;
+         }
+         auto &part = Copy(copy.owned, source, menu);
++#ifdef BO1_LOCAL_MODULES
++        part.text.text = "ONLINE";
++#else
+         part.text.text = "@MENU_ONLINE";
++#endif
+         part.text.textExpData = nullptr;
+         copy.items.push_back(&part.item);
+     }
++#ifndef BO1_LOCAL_MODULES
+     if (root)
+         AddCustomMapsRow(menu, copy.owned, copy.items);
++#endif
+     menu->items = copy.items.data(); menu->itemCount = int(copy.items.size());
+ }
+ 
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -11055,6 +11055,11 @@
+             textPtr = textWithBinding;
+         Item_TextColor(dc, item, (float (*)[4])color);
+ #ifdef BO1_LOCAL_MODULES
++#ifdef KISAK_SP
++        if (textDefPtr->text && !I_stricmp(textDefPtr->text,"@PLATFORM_PRESS_START_BUTTON") &&
++            item->parent && item->parent->window.name && !I_stricmp(item->parent->window.name,"main_lockout") &&
++            bo1pad::drawTitle(textPtr,color)) return;
++#endif
+         bo1action::Group action;
+         if (action.layout(dc->contextIndex,item,textPtr)) {
+             action.paint(dc->contextIndex,textPtr,color,textDefPtr->textStyle);
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -780,11 +780,27 @@
+             else if(t>28000 && !(seen&4)) {BO1_CaptureMenu("intro3");seen|=4;}
+             if(now-start>6000 && !(seen&8)) {BO1_CaptureMenu("inicio");seen|=8;}
+         }
++        if(Named(name,"pregame") && now-start>1500 && now-last<35 && std::getenv("NEXO_QA_FAST_INTRO")){
++            CL_KeyEvent(0,K_MOUSE1,1,Sys_Milliseconds());
++            CL_KeyEvent(0,K_MOUSE1,0,Sys_Milliseconds());
++        }
+         if(Named(name,"main_lockout")) {
+             if(!lock) lock=now;
+             static bool snapped=false;
+             if(now-lock>900 && !snapped) {BO1_CaptureMenu("tecla");snapped=true;}
+-            if(now-lock>(std::getenv("BO1_QA_HOLD")?26000u:2200u)) {
++            const bool cycle=std::getenv("BO1_QA_VIRTUAL") && std::getenv("NEXO_QA_FAST_INTRO");
++            if(cycle) {
++                static int device=0;
++                if(device==0 && now-lock>1200) {
++                    bo1pad::testDevices(0,false);
++                    bo1pad::poll();
++                    bo1pad::selectHost(0);++device;
++                }
++                if(device==1 && now-lock>2050) {BO1_CaptureMenu("confirm0");++device;}
++                if(device==2 && now-lock>2450) {bo1pad::selectHost(1);++device;}
++                if(device==3 && now-lock>3300) {BO1_CaptureMenu("confirm1");++device;}
++            }
++            if(now-lock>(std::getenv("BO1_QA_HOLD")?26000u:cycle?4000u:2200u)) {
+                 if(std::getenv("BO1_QA_VIRTUAL")){
+                     bo1pad::testDevices(1,true);bo1pad::poll();
+                     UI_KeyEvent(0,K_BUTTON_A,1);UI_KeyEvent(0,K_BUTTON_A,0);
+@@ -1062,6 +1078,30 @@
+         }
+ #endif
+         static DWORD entered=0;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        // The normal frame sampler restarts on death. Time the QA match and
++        // score screen independently so a respawn cannot move the capture
++        // to the next map in the rotation.
++        if(bo1pad::preview() && std::getenv("NEXO_QA_MP_END")) {
++            static DWORD firstSpawn=0, results=0;
++            if(entered && !firstSpawn)firstSpawn=entered;
++            const bool table=clients && clients[0].snap.valid && clients[0].snap.ps.pm_type==5;
++            if(firstSpawn && table && !results) {
++                results=now;
++                BO1_Trace("MP intermission");
++                BO1_CaptureMenu("mpend");
++            }
++            if(results && table && now-results>8500) {
++                BO1_CaptureMenu("mpresults");
++                step=101;when=now;return;
++            }
++            if(firstSpawn && now-firstSpawn>115000) {
++                BO1_CaptureMenu("mptimeout");
++                N4_TestFailure("MP intermission timeout");
++                step=101;when=now;return;
++            }
++        }
++#endif
+         // Only the background QA route reaches this code. Sample the main
+         // frame in memory, excluding loading, warm-up and PNG readback.
+         static LARGE_INTEGER prev{}, freq{};
+@@ -1258,6 +1298,9 @@
+                 }
+                 // Observe normal simulation beyond the MP pre-match countdown.
+                 if (snapshot.ps.pm_type!=0) { entered=0; prev.QuadPart=0; count=0; }
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++                if(entered && bo1pad::preview() && std::getenv("NEXO_QA_MP_END"))return;
++#endif
+                 if (entered && now-entered>(std::getenv("BO1_QA_XP") ? 11000u : Named(scenario,"array") ? 60000u : std::getenv("NEXO_QA_GUEST_KEYS") ? 24000u : 20000u)) {
+                     if (count) {
+                         std::sort(ms,ms+count);
+@@ -1719,6 +1762,7 @@
+         }
+ #ifdef KISAK_SP
+         if (step==0 && (!Named(name,"main_text") || !action("main_button3",nullptr))) return;
++        if (step==1 && Named(name,"main_online")) BO1_CaptureMenu("tv");
+         if (step==1 && (!Named(name,"main_online") || !action(guestButton,nullptr))) return;
+         if (step==2) BO1_CaptureMenu("splitzm");
+         if (step==3) {
+@@ -1834,6 +1878,15 @@
+             }
+         }
+         if (step==(botCase?11:3) && Named(match,"mp")) {
++            if (bo1pad::preview() && std::getenv("NEXO_QA_MP_END")) {
++                if(Named(botCase,"dom")) {
++                    Dvar_SetFromStringByName("scr_dom_timelimit","1");
++                    Dvar_SetFromStringByName("scr_dom_scorelimit","5");
++                } else if(Named(botCase,"coop")) {
++                    Dvar_SetFromStringByName("scr_tdm_timelimit","1");
++                    Dvar_SetFromStringByName("scr_tdm_scorelimit","100");
++                }
++            }
+             if(!botCase) Dvar_SetStringByName("ui_mapname",const_cast<char *>("mp_array"));
+             if (!action(nullptr,"StartListenServer")) return;
+             if (CL_SplitScreenSessionRequested()) {step=100;return;}

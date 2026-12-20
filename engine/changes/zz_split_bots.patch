@@ -1,0 +1,830 @@
+diff --git a/cmake/windows.cmake b/cmake/windows.cmake
+index e0962d0..376eeeb 100644
+--- a/cmake/windows.cmake
++++ b/cmake/windows.cmake
+@@ -214,6 +214,7 @@ if(BO1_LOCAL_MODULES)
+         set_target_properties(BO1Host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${OPENBLOPS_PC_OUTPUT_DIR}>")
+     else()
+         set(OPENBLOPS_PC_NAME BO1-Multiplayer)
+     endif()
++    target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/win32/bo1_seats.rc")
+ else()
+     set_target_properties(${BIN_NAME} PROPERTIES WIN32_EXECUTABLE TRUE)
+diff --git a/src/client/splitscreen.cpp b/src/client/splitscreen.cpp
+index 08a4d98..ecca346 100644
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -801,6 +801,28 @@ static void N4_RecordFrame()
+             int(cl.cmds[cl.cmdNumber & 127].forwardmove), ps.origin[0], ps.origin[1], ps.origin[2], int(ps.pm_type));
+     }
+     std::fclose(f);
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    if (std::getenv("NEXO_QA_BOTS"))
++    {
++        std::snprintf(path, sizeof(path), "bots-%lu.csv", GetCurrentProcessId());
++        if (FILE *log = std::fopen(path, "a"))
++        {
++            if (!std::fseek(log,0,SEEK_END) && !std::ftell(log))
++                std::fputs("ms,entity,bot,team,state,mode,skill,managed\n",log);
++            const auto *world = CG_GetLocalClientGlobals(0);
++            for (int id=0; id<com_maxclients->current.integer && id<32; ++id)
++            {
++                const auto &c=svs.clients[id];
++                if(c.header.state < CS_CONNECTED) continue;
++                std::fprintf(log,"%d,%d,%d,%d,%d,%s,%s,%d\n", cls.realtime-n4Start,id,
++                    int(c.bIsTestClient),int(world->bgs.clientinfo[id].team),int(c.header.state),
++                    Dvar_GetString("g_gametype"), Dvar_GetString("nexo_bots_difficulty"),
++                    Dvar_GetInt("scr_bots_managed_spawn"));
++            }
++            std::fclose(log);
++        }
++    }
++#endif
+ }
+ 
+ void CL_SplitGuestFrame()
+diff --git a/src/client/splitscreen_menu.cpp b/src/client/splitscreen_menu.cpp
+index 9e9c2f8..c4e60c2 100644
+--- a/src/client/splitscreen_menu.cpp
++++ b/src/client/splitscreen_menu.cpp
+@@ -2,6 +2,10 @@
+ #include "splitscreen.h"
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#ifndef KISAK_SP
++#include "bo1_split_bots.h"
++#include <cgame_mp/cg_local_mp.h>
++#endif
+ #endif
+ #include <client/client.h>
+ #include <qcommon/cmd.h>
+@@ -22,6 +26,8 @@
+ struct SplitGuestMenuState
+ {
+     bool owner = false, dispatching = false;
++    bool triedHostTeam = false;
++    int waitForTeam = 0;
+     char mainMenu[256] = "class";
+     int pending = -1, serverId = 0, port = -1;
+     int blockedFrame = -1, direction = 0, repeatTime = 0;
+@@ -220,6 +226,34 @@ static void Native4MenuFrameOne()
+         if (bo1pad::paused(N4_Slot()) || (state.pending < 0 && CL_SplitScreenSessionRequested())) return;
+ #endif
+         if (state.pending < 0 && !(pressed & 4u)) return;
++#ifdef BO1_LOCAL_MODULES
++        // Resolve the host's actual side after the host's menu has closed.
++        // Each guest still receives their own native class picker. Never
++        // replay this answer on rejection or on Change Team during play.
++        if (state.pending >= 0 && !state.triedHostTeam && CL_SplitScreenSessionRequested()
++            && SplitBots::match().joinHost && !I_stricmp(CL_GetConfigString(2548 + state.pending), "team_marinesopfor"))
++        {
++            const int id = clientConnections[0].clientNum;
++            const auto *game = CG_GetLocalClientGlobals(0);
++            const auto team = game && clients[0].snap.valid && unsigned(id) < 32
++                ? game->bgs.clientinfo[id].team : TEAM_FREE;
++            if (team == TEAM_AXIS || team == TEAM_ALLIES)
++            {
++                char command[64];
++                std::snprintf(command, sizeof command, "mr %d %d %s", state.serverId,
++                    state.pending, team == TEAM_AXIS ? "axis" : "allies");
++                CL_AddReliableCommand(N4_Slot(), command);
++                state.triedHostTeam = true;
++                state.pending = -1;
++                state.blockedFrame = cls.realtime;
++                CL_SplitGuestLog("Joined P1 team via native team response");
++                return;
++            }
++            if (!state.waitForTeam) state.waitForTeam = cls.realtime;
++            if (cls.realtime - state.waitForTeam < 3000) return;
++            state.triedHostTeam = true;
++        }
++#endif
+         state.owner = true;
+         state.serverId = clients[N4_Slot()].serverId;
+         state.blockedFrame = cls.realtime;
+diff --git a/src/client/splitscreen_session.cpp b/src/client/splitscreen_session.cpp
+index e150b73..51682ed 100644
+--- a/src/client/splitscreen_session.cpp
++++ b/src/client/splitscreen_session.cpp
+@@ -16,6 +16,29 @@
+ #include <ui/keycodes.h>
+ 
+ #ifdef BO1_LOCAL_MODULES
++#ifndef KISAK_SP
++#include "bo1_split_bots.h"
++namespace SplitBots
++{
++    static Plan current{};
++    Plan match() { return current; }
++
++    bool teamMode(const char *mode)
++    {
++        if (!mode) return false;
++        if (!I_strnicmp(mode, "hc", 2)) mode += 2;
++        return I_stricmp(mode,"dm") && I_stricmp(mode,"gun") && I_stricmp(mode,"oic")
++            && I_stricmp(mode,"hlnd") && I_stricmp(mode,"shrp");
++    }
++
++    Plan selection(int seats, const char *gametype)
++    {
++        return resolve(teamMode(gametype), seats, Dvar_GetInt("sv_maxclients"),
++            Dvar_GetInt("nexo_bots_friendly"), Dvar_GetInt("nexo_bots_enemy"),
++            Dvar_GetInt("nexo_bots_total"), Dvar_GetInt("nexo_bots_together") != 0);
++    }
++}
++#endif
+ static int roomCount;
+ static int roomPorts[4];
+ void N4_SetRoom(int count,const int *ports) {
+@@ -118,6 +141,9 @@ void CL_SplitScreenResetSession()
+     if(s_splitScreenRequested) bo1pad::finishProfiles();
+     bo1pad::clearVotes();
+     roomCount=0;
++#ifndef KISAK_SP
++    SplitBots::current = {};
++#endif
+ #endif
+     s_splitScreenRequested = false;
+     s_splitScreenMap[0] = 0;
+@@ -180,6 +206,9 @@ bool CL_SplitScreenStartMap(const char *map)
+ #else
+     if (Dvar_GetInt("sv_maxclients") < N4_Count()) Dvar_SetIntByName("sv_maxclients", N4_Count());
+     Dvar_SetStringByName("g_gametype", const_cast<char *>(Dvar_GetString("ui_gametype")));
++#ifdef BO1_LOCAL_MODULES
++    SplitBots::current = SplitBots::selection(N4_Count(), Dvar_GetString("ui_gametype"));
++#endif
+     // Killcam presentation still shares the loaded world in this prototype.
+     Dvar_SetBoolByName("scr_game_allowkillcam", false);
+     Dvar_SetBoolByName("scr_game_allowfinalkillcam", false);
+diff --git a/src/clientscript/cscr_parser.cpp b/src/clientscript/cscr_parser.cpp
+index 269d354..eff4946 100644
+--- a/src/clientscript/cscr_parser.cpp
++++ b/src/clientscript/cscr_parser.cpp
+@@ -1112,6 +1112,10 @@ SourceBufferInfo *__cdecl Scr_GetNewSourceBuffer(scriptInstance_t inst)
+ }
+ 
+ #ifdef KISAK_MP
++#ifdef BO1_LOCAL_MODULES
++#include <client/splitscreen.h>
++#include <client/bo1_split_bots.h>
++#endif
+ static char *Scr_AdjustCustomMatchBots(scriptInstance_t inst, const char *filename, char *source, int *length)
+ {
+     if (inst != SCRIPTINSTANCE_SERVER || !SV_IsCustomMatchBotSession()
+@@ -1169,7 +1173,25 @@ static char *Scr_AdjustCustomMatchBots(scriptInstance_t inst, const char *filena
+         return source;
+     }
+     std::string script(source, *length);
+-    script.insert(position - source, adjustment);
++    // Freeze only the split-screen counts. The stock manager still resolves
++    // team changes relative to the host and handles spawns and replacements.
++    std::string settings(adjustment);
++#ifdef BO1_LOCAL_MODULES
++    const bool split = CL_SplitScreenSessionRequested();
++    if (split)
++    {
++        const auto bots = SplitBots::match();
++        auto fixedCount = [&](const char *name, int count) {
++            const std::string key = std::string("GetDvarInt( #\"") + name + "\" )";
++            const auto at = settings.find(key);
++            if (at != std::string::npos) settings.replace(at, key.size(), std::to_string(count));
++        };
++        fixedCount("scr_num_bots_friendly", bots.friendly);
++        fixedCount("scr_num_bots_enemy", bots.enemy);
++        fixedCount("scr_num_bots", bots.total);
++    }
++#endif
++    script.insert(position - source, settings);
+     // Offline System Link otherwise returns before starting the managed
+     // spawner. Custom sessions use that same manager as online private games.
+     script.replace(script.find(managedEntry), sizeof(managedEntry) - 1, customEntry);
+@@ -1183,6 +1205,17 @@ static char *Scr_AdjustCustomMatchBots(scriptInstance_t inst, const char *filena
+         script.replace(offset, sizeof(trainingDifficulty) - 1, customDifficulty);
+         offset += sizeof(customDifficulty) - 1;
+     }
++#ifdef BO1_LOCAL_MODULES
++    if (split)
++    {
++        static const char localDifficulty[] = "#\"nexo_bots_difficulty\"";
++        for (size_t at = 0; (at = script.find(customDifficulty, at)) != std::string::npos; )
++        {
++            script.replace(at, sizeof(customDifficulty) - 1, localDifficulty);
++            at += sizeof(localDifficulty) - 1;
++        }
++    }
++#endif
+     *length = script.size();
+     char *adjusted = (char *)Hunk_AllocateTempMemoryHigh(*length + 1, "CustomMatchBots");
+     memcpy(adjusted, script.data(), *length);
+diff --git a/src/server_mp/sv_bot_mp.cpp b/src/server_mp/sv_bot_mp.cpp
+index 3971678..03ab2b3 100644
+--- a/src/server_mp/sv_bot_mp.cpp
++++ b/src/server_mp/sv_bot_mp.cpp
+@@ -1,4 +1,8 @@
+ #include "sv_bot_mp.h"
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++#include <client/bo1_split_bots.h>
++#include <client/splitscreen.h>
++#endif
+ #include <server/server.h>
+ #include <game/actor_navigation.h>
+ #include "sv_main_mp.h"
+@@ -39,6 +43,18 @@ void SV_ApplyCustomMatchBots()
+     const bool privateMatch = SV_IsCustomMatchBotSession();
+     if (!privateMatch && !ownsManagedSettings)
+         return;
++#ifdef BO1_LOCAL_MODULES
++    if (privateMatch && CL_SplitScreenSessionRequested())
++    {
++        const auto bots = SplitBots::match();
++        Dvar_SetIntByName("scr_bots_managed_all", bots.total);
++        Dvar_SetIntByName("scr_bots_managed_axis", 0);
++        Dvar_SetIntByName("scr_bots_managed_allies", 0);
++        Dvar_SetIntByName("scr_bots_managed_spawn", bots.count() != 0);
++        ownsManagedSettings = true;
++        return;
++    }
++#endif
+     int count = privateMatch ? Dvar_GetInt("scr_num_bots") : 0;
+     if (count < 0)
+         count = 0;
+diff --git a/src/stringed/port_ui_translations.inc b/src/stringed/port_ui_translations.inc
+index e23228d..aedbba1 100644
+--- a/src/stringed/port_ui_translations.inc
++++ b/src/stringed/port_ui_translations.inc
+@@ -1049,6 +1049,206 @@
+             "\343\203\206\343\202\255\343\202\271\343\203\210\343\201\214\351\225\267\343\201\231\343\201\216\343\201\276\343\201\231\343\200\202",
+             "Tento text je p\305\231\303\255li\305\241 dlouh\303\275.",
+         }},
++    {"OPENBLOPS_LOCAL_CHOOSE",
++        {
++            "CHOOSE TEAM",
++            "CHOISIR \311QUIPE",
++            "TEAM W\304HLEN",
++            "SCEGLI SQUADRA",
++            "ELEGIR EQUIPO",
++            "\302\333\301\320\300\322\334 \312\316\314\300\315\304\323",
++            "WYBIERZ DRU\257YN\312",
++            "\306\300 \274\261\305\303",
++            "\203`\201[\203\200\202\360\221I\221\360",
++            "VYBRAT T\335M",
++        },
++        {
++            "CHOOSE TEAM",
++            "CHOISIR \303\211QUIPE",
++            "TEAM W\303\204HLEN",
++            "SCEGLI SQUADRA",
++            "ELEGIR EQUIPO",
++            "\320\222\320\253\320\221\320\240\320\220\320\242\320\254 \320\232\320\236\320\234\320\220\320\235\320\224\320\243",
++            "WYBIERZ DRU\305\273YN\304\230",
++            "\355\214\200 \354\204\240\355\203\235",
++            "\343\203\201\343\203\274\343\203\240\343\202\222\351\201\270\346\212\236",
++            "VYBRAT T\303\235M",
++        }},
++    {"OPENBLOPS_LOCAL_CONNECT",
++        {
++            "Add Controller For Split Screen",
++            "Connecter une manette pour jouer",
++            "Controller f\374r Splitscreen anschlie\337en",
++            "Collega un controller per giocare",
++            "Conecta un mando para pantalla dividida",
++            "\317\356\344\352\353\376\367\350\362\345 \343\345\351\354\357\340\344 \344\353\377 \350\343\360\373",
++            "Pod\263\271cz kontroler do gry",
++            "\272\320\307\322 \310\255\270\351 \304\301\306\256\267\321\267\257 \277\254\260\341",
++            "\225\252\212\204\211\346\226\312\227p\203R\203\223\203g\203\215\201[\203\211\201[\202\360\220\332\221\261",
++            "P\370ipojte ovlada\350 pro rozd\354lenou obrazovku",
++        },
++        {
++            "Add Controller For Split Screen",
++            "Connecter une manette pour jouer",
++            "Controller f\303\274r Splitscreen anschlie\303\237en",
++            "Collega un controller per giocare",
++            "Conecta un mando para pantalla dividida",
++            "\320\237\320\276\320\264\320\272\320\273\321\216\321\207\320\270\321\202\320\265 \320\263\320\265\320\271\320\274\320\277\320\260\320\264 \320\264\320\273\321\217 \320\270\320\263\321\200\321\213",
++            "Pod\305\202\304\205cz kontroler do gry",
++            "\353\266\204\355\225\240 \355\231\224\353\251\264 \354\273\250\355\212\270\353\241\244\353\237\254 \354\227\260\352\262\260",
++            "\345\210\206\345\211\262\347\224\273\351\235\242\347\224\250\343\202\263\343\203\263\343\203\210\343\203\255\343\203\274\343\203\251\343\203\274\343\202\222\346\216\245\347\266\232",
++            "P\305\231ipojte ovlada\304\215 pro rozd\304\233lenou obrazovku",
++        }},
++    {"OPENBLOPS_LOCAL_FFA_HINT",
++        {
++            "Everyone plays for themselves.",
++            "Chaque joueur joue pour lui-m\352me.",
++            "Jeder spielt f\374r sich.",
++            "Ognuno gioca per s\351.",
++            "Cada jugador compite por su cuenta.",
++            "\312\340\346\344\373\351 \361\340\354 \347\340 \361\345\341\377.",
++            "Ka\277dy gra dla siebie.",
++            "\260\263\300\316\300\374\300\324\264\317\264\331.",
++            "\214\302\220l\220\355\202\305\202\267\201B",
++            "Ka\236d\375 hraje s\341m za sebe.",
++        },
++        {
++            "Everyone plays for themselves.",
++            "Chaque joueur joue pour lui-m\303\252me.",
++            "Jeder spielt f\303\274r sich.",
++            "Ognuno gioca per s\303\251.",
++            "Cada jugador compite por su cuenta.",
++            "\320\232\320\260\320\266\320\264\321\213\320\271 \321\201\320\260\320\274 \320\267\320\260 \321\201\320\265\320\261\321\217.",
++            "Ka\305\274dy gra dla siebie.",
++            "\352\260\234\354\235\270\354\240\204\354\236\205\353\213\210\353\213\244.",
++            "\345\200\213\344\272\272\346\210\246\343\201\247\343\201\231\343\200\202",
++            "Ka\305\276d\303\275 hraje s\303\241m za sebe.",
++        }},
++    {"OPENBLOPS_LOCAL_GUESTS",
++        {
++            "LOCAL GUESTS",
++            "INVIT\311S LOCAUX",
++            "LOKALE G\304STE",
++            "OSPITI LOCALI",
++            "INVITADOS LOCALES",
++            "\313\316\312\300\313\334\315\333\305 \303\316\321\322\310",
++            "GO\214CIE LOKALNI",
++            "\267\316\304\303 \260\324\275\272\306\256",
++            "\203\215\201[\203J\203\213\203Q\203X\203g",
++            "M\315STN\315 HOST\311",
++        },
++        {
++            "LOCAL GUESTS",
++            "INVIT\303\211S LOCAUX",
++            "LOKALE G\303\204STE",
++            "OSPITI LOCALI",
++            "INVITADOS LOCALES",
++            "\320\233\320\236\320\232\320\220\320\233\320\254\320\235\320\253\320\225 \320\223\320\236\320\241\320\242\320\230",
++            "GO\305\232CIE LOKALNI",
++            "\353\241\234\354\273\254 \352\262\214\354\212\244\355\212\270",
++            "\343\203\255\343\203\274\343\202\253\343\203\253\343\202\262\343\202\271\343\203\210",
++            "M\303\215STN\303\215 HOST\303\211",
++        }},
++    {"OPENBLOPS_LOCAL_PLAYERS",
++        {
++            "PLAYERS",
++            "JOUEURS",
++            "SPIELER",
++            "GIOCATORI",
++            "JUGADORES",
++            "\310\303\320\316\312\316\302",
++            "GRACZY",
++            "\307\303\267\271\300\314\276\356",
++            "\203v\203\214\203C\203\204\201[",
++            "HR\301\310I",
++        },
++        {
++            "PLAYERS",
++            "JOUEURS",
++            "SPIELER",
++            "GIOCATORI",
++            "JUGADORES",
++            "\320\230\320\223\320\240\320\236\320\232\320\236\320\222",
++            "GRACZY",
++            "\355\224\214\353\240\210\354\235\264\354\226\264",
++            "\343\203\227\343\203\254\343\202\244\343\203\244\343\203\274",
++            "HR\303\201\304\214I",
++        }},
++    {"OPENBLOPS_LOCAL_RECONNECT",
++        {
++            "Reconnect Controller",
++            "Reconnecter la manette",
++            "Controller wieder anschlie\337en",
++            "Ricollega il controller",
++            "Vuelve a conectar el mando",
++            "\317\356\344\352\353\376\367\350\362\345 \343\345\351\354\357\340\344 \361\355\356\342\340",
++            "Pod\263\271cz kontroler ponownie",
++            "\304\301\306\256\267\321\267\257 \264\331\275\303 \277\254\260\341",
++            "\203R\203\223\203g\203\215\201[\203\211\201[\202\360\215\304\220\332\221\261",
++            "Znovu p\370ipojte ovlada\350",
++        },
++        {
++            "Reconnect Controller",
++            "Reconnecter la manette",
++            "Controller wieder anschlie\303\237en",
++            "Ricollega il controller",
++            "Vuelve a conectar el mando",
++            "\320\237\320\276\320\264\320\272\320\273\321\216\321\207\320\270\321\202\320\265 \320\263\320\265\320\271\320\274\320\277\320\260\320\264 \321\201\320\275\320\276\320\262\320\260",
++            "Pod\305\202\304\205cz kontroler ponownie",
++            "\354\273\250\355\212\270\353\241\244\353\237\254 \353\213\244\354\213\234 \354\227\260\352\262\260",
++            "\343\202\263\343\203\263\343\203\210\343\203\255\343\203\274\343\203\251\343\203\274\343\202\222\345\206\215\346\216\245\347\266\232",
++            "Znovu p\305\231ipojte ovlada\304\215",
++        }},
++    {"OPENBLOPS_LOCAL_TEAM_HINT",
++        {
++            "Enable enemy bots to let guests join P1's team automatically.",
++            "Activez les bots ennemis pour jouer dans la m\352me \351quipe que J1.",
++            "Mit gegnerischen Bots k\366nnen G\344ste dem Team von Spieler 1 beitreten.",
++            "Attiva i bot nemici per unire gli ospiti alla squadra di G1.",
++            "Con bots enemigos, los invitados pueden unirse al equipo de J1.",
++            "\302\352\353\376\367\350\362\345 \341\356\362\356\342 \357\360\356\362\350\342\355\350\352\340, \367\362\356\341\373 \343\356\361\362\350 \354\356\343\353\350 \350\343\360\340\362\374 \361 \350\343\360\356\352\356\354 1.",
++            "W\263\271cz wrogie boty, aby go\234cie do\263\271czyli do gracza 1.",
++            "\300\373 \272\277\300\273 \304\321\270\351 \260\324\275\272\306\256\260\241 \307\303\267\271\300\314\276\356 1\260\372 \260\260\300\272 \306\300\277\241 \307\325\267\371\307\325\264\317\264\331.",
++            "\223G\203{\203b\203g\202\360\227L\214\370\202\311\202\267\202\351\202\306\203Q\203X\203g\202\252\203v\203\214\203C\203\204\201[1\202\314\203`\201[\203\200\202\311\216Q\211\301\202\305\202\253\202\334\202\267\201B",
++            "Zapn\354te nep\370\341telsk\351 boty, aby se host\351 mohli p\370idat k hr\341\350i 1.",
++        },
++        {
++            "Enable enemy bots to let guests join P1's team automatically.",
++            "Activez les bots ennemis pour jouer dans la m\303\252me \303\251quipe que J1.",
++            "Mit gegnerischen Bots k\303\266nnen G\303\244ste dem Team von Spieler 1 beitreten.",
++            "Attiva i bot nemici per unire gli ospiti alla squadra di G1.",
++            "Con bots enemigos, los invitados pueden unirse al equipo de J1.",
++            "\320\222\320\272\320\273\321\216\321\207\320\270\321\202\320\265 \320\261\320\276\321\202\320\276\320\262 \320\277\321\200\320\276\321\202\320\270\320\262\320\275\320\270\320\272\320\260, \321\207\321\202\320\276\320\261\321\213 \320\263\320\276\321\201\321\202\320\270 \320\274\320\276\320\263\320\273\320\270 \320\270\320\263\321\200\320\260\321\202\321\214 \321\201 \320\270\320\263\321\200\320\276\320\272\320\276\320\274 1.",
++            "W\305\202\304\205cz wrogie boty, aby go\305\233cie do\305\202\304\205czyli do gracza 1.",
++            "\354\240\201 \353\264\207\354\235\204 \354\274\234\353\251\264 \352\262\214\354\212\244\355\212\270\352\260\200 \355\224\214\353\240\210\354\235\264\354\226\264 1\352\263\274 \352\260\231\354\235\200 \355\214\200\354\227\220 \355\225\251\353\245\230\355\225\251\353\213\210\353\213\244.",
++            "\346\225\265\343\203\234\343\203\203\343\203\210\343\202\222\346\234\211\345\212\271\343\201\253\343\201\231\343\202\213\343\201\250\343\202\262\343\202\271\343\203\210\343\201\214\343\203\227\343\203\254\343\202\244\343\203\244\343\203\2741\343\201\256\343\203\201\343\203\274\343\203\240\343\201\253\345\217\202\345\212\240\343\201\247\343\201\215\343\201\276\343\201\231\343\200\202",
++            "Zapn\304\233te nep\305\231\303\241telsk\303\251 boty, aby se host\303\251 mohli p\305\231idat k hr\303\241\304\215i 1.",
++        }},
++    {"OPENBLOPS_LOCAL_TOGETHER",
++        {
++            "JOIN P1",
++            "REJOINDRE J1",
++            "BEI SPIELER 1",
++            "UNISCITI A G1",
++            "UNIRSE A J1",
++            "\321 \310\303\320\316\312\316\314 1",
++            "Z GRACZEM 1",
++            "\307\303\267\271\300\314\276\356 1\260\372 \306\300",
++            "\203v\203\214\203C\203\204\201[1\202\306\215\207\227\254",
++            "S HR\301\310EM 1",
++        },
++        {
++            "JOIN P1",
++            "REJOINDRE J1",
++            "BEI SPIELER 1",
++            "UNISCITI A G1",
++            "UNIRSE A J1",
++            "\320\241 \320\230\320\223\320\240\320\236\320\232\320\236\320\234 1",
++            "Z GRACZEM 1",
++            "\355\224\214\353\240\210\354\235\264\354\226\264 1\352\263\274 \355\214\200",
++            "\343\203\227\343\203\254\343\202\244\343\203\244\343\203\2741\343\201\250\345\220\210\346\265\201",
++            "S HR\303\201\304\214EM 1",
++        }},
+     {"OPENBLOPS_MOTION_AIM",
+         {
+             "MOTION AIM",
+diff --git a/src/stringed/port_ui_translations.tsv b/src/stringed/port_ui_translations.tsv
+index a3b87ff..dbc07f4 100644
+--- a/src/stringed/port_ui_translations.tsv
++++ b/src/stringed/port_ui_translations.tsv
+@@ -95,3 +95,11 @@ KEYBOARD_INVALID_CHAR	This character can't be used here: %s	Ce caractère ne peu
+ KEYBOARD_TOO_LONG	This text is too long.	Ce texte est trop long.	Dieser Text ist zu lang.	Questo testo è troppo lungo.	Este texto es demasiado largo.	Этот текст слишком длинный.	Ten tekst jest za długi.	텍스트가 너무 깁니다.	テキストが長すぎます。	Tento text je příliš dlouhý.
+ CUSTOM_MAPS	CUSTOM MAPS	CARTES PERSONNALISÉES	EIGENE KARTEN	MAPPE PERSONALIZZATE	MAPAS PERSONALIZADOS	ПОЛЬЗОВАТЕЛЬСКИЕ КАРТЫ	MAPY NIESTANDARDOWE	사용자 지정 맵	カスタムマップ	VLASTNÍ MAPY
+ CUSTOM_MAPS_NONE	No custom maps found. Put each mod in mods/<name>/ with its mod.ff and its maps' .ff files.	Aucune carte personnalisée trouvée. Placez chaque mod dans mods/<nom>/ avec son mod.ff et les fichiers .ff de ses cartes.	Keine eigenen Karten gefunden. Lege jeden Mod mit seiner mod.ff und den .ff-Dateien seiner Karten in mods/<Name>/ ab.	Nessuna mappa personalizzata trovata. Metti ogni mod in mods/<nome>/ con il suo mod.ff e i file .ff delle sue mappe.	No se encontraron mapas personalizados. Coloca cada mod en mods/<nombre>/ con su mod.ff y los archivos .ff de sus mapas.	Пользовательские карты не найдены. Поместите каждый мод в mods/<имя>/ вместе с его mod.ff и файлами .ff его карт.	Nie znaleziono map niestandardowych. Umieść każdy mod w mods/<nazwa>/ razem z jego mod.ff i plikami .ff jego map.	사용자 지정 맵을 찾을 수 없습니다. 각 모드를 mod.ff 및 맵의 .ff 파일과 함께 mods/<이름>/에 넣으세요.	カスタムマップが見つかりません。各モッドを mod.ff とマップの .ff ファイルと一緒に mods/<名前>/ に置いてください。	Nebyly nalezeny žádné vlastní mapy. Vložte každý mod do mods/<název>/ spolu s jeho mod.ff a soubory .ff jeho map.
++LOCAL_PLAYERS	PLAYERS	JOUEURS	SPIELER	GIOCATORI	JUGADORES	ИГРОКОВ	GRACZY	플레이어	プレイヤー	HRÁČI
++LOCAL_CONNECT	Add Controller For Split Screen	Connecter une manette pour jouer	Controller für Splitscreen anschließen	Collega un controller per giocare	Conecta un mando para pantalla dividida	Подключите геймпад для игры	Podłącz kontroler do gry	분할 화면 컨트롤러 연결	分割画面用コントローラーを接続	Připojte ovladač pro rozdělenou obrazovku
++LOCAL_RECONNECT	Reconnect Controller	Reconnecter la manette	Controller wieder anschließen	Ricollega il controller	Vuelve a conectar el mando	Подключите геймпад снова	Podłącz kontroler ponownie	컨트롤러 다시 연결	コントローラーを再接続	Znovu připojte ovladač
++LOCAL_GUESTS	LOCAL GUESTS	INVITÉS LOCAUX	LOKALE GÄSTE	OSPITI LOCALI	INVITADOS LOCALES	ЛОКАЛЬНЫЕ ГОСТИ	GOŚCIE LOKALNI	로컬 게스트	ローカルゲスト	MÍSTNÍ HOSTÉ
++LOCAL_TOGETHER	JOIN P1	REJOINDRE J1	BEI SPIELER 1	UNISCITI A G1	UNIRSE A J1	С ИГРОКОМ 1	Z GRACZEM 1	플레이어 1과 팀	プレイヤー1と合流	S HRÁČEM 1
++LOCAL_CHOOSE	CHOOSE TEAM	CHOISIR ÉQUIPE	TEAM WÄHLEN	SCEGLI SQUADRA	ELEGIR EQUIPO	ВЫБРАТЬ КОМАНДУ	WYBIERZ DRUŻYNĘ	팀 선택	チームを選択	VYBRAT TÝM
++LOCAL_TEAM_HINT	Enable enemy bots to let guests join P1's team automatically.	Activez les bots ennemis pour jouer dans la même équipe que J1.	Mit gegnerischen Bots können Gäste dem Team von Spieler 1 beitreten.	Attiva i bot nemici per unire gli ospiti alla squadra di G1.	Con bots enemigos, los invitados pueden unirse al equipo de J1.	Включите ботов противника, чтобы гости могли играть с игроком 1.	Włącz wrogie boty, aby goście dołączyli do gracza 1.	적 봇을 켜면 게스트가 플레이어 1과 같은 팀에 합류합니다.	敵ボットを有効にするとゲストがプレイヤー1のチームに参加できます。	Zapněte nepřátelské boty, aby se hosté mohli přidat k hráči 1.
++LOCAL_FFA_HINT	Everyone plays for themselves.	Chaque joueur joue pour lui-même.	Jeder spielt für sich.	Ognuno gioca per sé.	Cada jugador compite por su cuenta.	Каждый сам за себя.	Każdy gra dla siebie.	개인전입니다.	個人戦です。	Každý hraje sám za sebe.
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+index d55041b..502f617 100644
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -6067,6 +6067,9 @@ static bool UI_NX_HandleTitleKey(int localClientNum, UiContext *dc, menuDef_t *m
+ }
+ #endif
+ 
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_action_boxes.inl"
++#endif
+ void    Menu_HandleKey(int localClientNum, UiContext *dc, menuDef_t *menu, int key, int down, int controllerKey)
+ {
+     int ControllerIndex; // eax
+@@ -6116,6 +6119,8 @@ void    Menu_HandleKey(int localClientNum, UiContext *dc, menuDef_t *menu, int k
+         return;
+     }
+ #ifdef BO1_LOCAL_MODULES
++    if (down==1 && !g_editingField && !itemCapture && bo1action::dispatch(localClientNum,dc,menu,key))
++        return;
+     // The wheel, a new menu and a display reset all invalidate focus without
+     // necessarily moving the pointer. Re-evaluate even a stationary click.
+     bool hitAnchoredItem=false;
+@@ -10140,6 +10145,10 @@ void __cdecl Window_Paint(
+     float newColor[4]; // [esp+F4h] [ebp-10h] BYREF
+ 
+     origRect = Window_GetRect(w);
++#ifdef BO1_LOCAL_MODULES
++    bo1action::Group action;
++    if (item && &item->window==w && action.layout(dc->contextIndex,item)) origRect=&action.box;
++#endif
+     fillRect = *origRect;
+     borderRect.x = origRect->x;
+     borderRect.y = fillRect.y;
+@@ -11045,6 +11054,13 @@ void __cdecl Item_Text_Paint(int localClientNum, UiContext *dc, itemDef_s *item)
+         if ( SEH_ReplaceDirectiveInStringWithBinding(localClientNum, textPtr, textWithBinding) )
+             textPtr = textWithBinding;
+         Item_TextColor(dc, item, (float (*)[4])color);
++#ifdef BO1_LOCAL_MODULES
++        bo1action::Group action;
++        if (action.layout(dc->contextIndex,item,textPtr)) {
++            action.paint(dc->contextIndex,textPtr,color,textDefPtr->textStyle);
++            return;
++        }
++#endif
+ #ifdef KISAK_MP
+         const bool botChoice = item->type == 10 && UI_IsCustomBotMenu(item->parent);
+         if (botChoice && Window_HasFocus(dc->contextIndex, &item->window))
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+index 631d0c3..d36a5de 100644
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -26,6 +26,7 @@
+ #include <client/cl_gamepad.h>
+ #include <client/bo1_caption_text.h>
+ #include <universal/dvar.h>
++#include <database/db_registry.h>
+ #include <client/screen_placement.h>
+ #include <client_mp/cl_cgame_mp.h>
+ #endif
+@@ -77,6 +78,9 @@ namespace
+ #ifndef KISAK_SP
+     struct LobbyCopy
+     {
++        std::vector<itemDef_s *> settings;
++        bool editing=false;
++        Material *bar=nullptr;
+         menuDef_t menu{};
+         menuDef_t *source = nullptr;
+         std::list<ItemCopy> copies;
+@@ -164,6 +168,9 @@ namespace
+     }
+ 
+ #ifndef KISAK_SP
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_split_lobby.inl"
++#endif
+     void RestorePrivateLobby(UiContext *dc)
+     {
+         if (!splitLobby) return;
+@@ -201,6 +208,9 @@ namespace
+             item->window.dynamicFlags[0] &= ~2; // no inherited keyboard focus
+             copy.items.push_back(item);
+         }
++#ifdef BO1_LOCAL_MODULES
++        splitLayout(copy);
++#endif
+         copy.menu.items = copy.items.data();
+         copy.menu.itemCount = static_cast<int>(copy.items.size());
+         splitLobby = &copy;
+@@ -358,7 +368,16 @@ namespace
+ }
+ 
+ #ifdef BO1_LOCAL_MODULES
++#ifndef KISAK_SP
++#include <client/bo1_split_bots.h>
++#endif
+ #include "bo1_room.inl"
++#ifndef KISAK_SP
++int SplitBots::lobbySeats()
++{
++    return splitLobby && bo1pad::room.active ? bo1pad::room.count : 0;
++}
++#endif
+ #endif
+ bool UI_SplitScreenIsCustomMenu(const menuDef_t *menu)
+ {
+@@ -544,6 +563,13 @@ void UI_SplitScreenMenuOpening(int localClientNum, UiContext *dc, menuDef_t *men
+ bool UI_SplitScreenHandleEvent(int localClientNum, UiContext *dc, itemDef_s *item, const char *event)
+ {
+     if (localClientNum || !item || !Named(event, "action")) return false;
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    if (splitLobby && item->parent==&splitLobby->menu) {
++        if (!splitLobby->editing && HasAction(item,"open custom_game_create")) return splitPage(dc,true);
++        if (splitLobby->editing && item->type==3 && item->typeData.textDef && Named(item->typeData.textDef->text,"@PLATFORM_BACK"))
++            return splitPage(dc,false);
++    }
++#endif
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+     if (bo1pad::choose(item)) return true;
+ #endif
+@@ -1650,7 +1676,7 @@ void BO1_BridgeUI()
+             bo1pad::room.sample(1,true,1);
+             if (bo1pad::room.count!=1) BO1_Trace("FAIL held button");
+             for(int p:{1,2,3}) {
+-                if (std::getenv("BO1_QA_MIXED") && p!=1) continue;
++                if ((std::getenv("BO1_QA_MIXED") || std::getenv("NEXO_QA_TWO_PADS")) && p!=1) continue;
+                 if (std::getenv("BO1_QA_THREE") && p==3) continue;
+                 bo1pad::room.sample(p,true,0);
+                 if(virt) {
+@@ -1676,7 +1702,11 @@ void BO1_BridgeUI()
+             BO1_Trace("profile selection checked");
+         }
+         static auto *match=std::getenv("BO1_QA_PAD_MATCH");
+-        if (step>=8) {
++        if (step>=8
++#ifndef KISAK_SP
++            && !(std::getenv("NEXO_QA_BOTS") && Named(match,"mp") && step<=11)
++#endif
++        ) {
+             if (step==8 && Named(match,"back")) {
+                 if(virt) {
+                     bo1pad::testDevices(2,true);bo1pad::poll();
+@@ -1718,7 +1748,7 @@ void BO1_BridgeUI()
+         }
+ #else
+         if (step==0 && (!Named(name,"main_text") || !action(guestButton,nullptr))) return;
+-        if (step==2) BO1_CaptureMenu("splitmp");
++        if (step==2 && !std::getenv("NEXO_QA_BOTS")) BO1_CaptureMenu("splitmp");
+         if (step==1) {
+             auto &r=bo1pad::room;
+             int n=r.count;
+@@ -1730,8 +1760,81 @@ void BO1_BridgeUI()
+                 if(r.count!=n) BO1_Trace("FAIL join");
+             }
+         }
+-        if (step==3 && Named(match,"mp")) {
+-            Dvar_SetStringByName("ui_mapname",const_cast<char *>("mp_array"));
++        const char *botCase = std::getenv("NEXO_QA_BOTS");
++        if (botCase && Named(match,"mp")) {
++            const bool ffa = Named(botCase,"ffa");
++            const bool manual = Named(botCase,"manual");
++            const bool off = Named(botCase,"off");
++            const bool full = Named(botCase,"full");
++            if (step==1) {
++                Dvar_SetStringByName("ui_mapname",const_cast<char *>("mp_nuked"));
++                Dvar_SetStringByName("ui_gametype", const_cast<char *>(ffa?"dm":Named(botCase,"dom")?"dom":"tdm"));
++                Dvar_SetIntByName("nexo_bots_friendly", full ? 8 : 0);
++                Dvar_SetIntByName("nexo_bots_enemy", full ? 9 : 0);
++                Dvar_SetIntByName("nexo_bots_total",0);
++                Dvar_SetIntByName("nexo_bots_together",1);
++                Dvar_SetStringByName("nexo_bots_difficulty",const_cast<char *>("normal"));
++            }
++            auto press=[](int k){ UI_KeyEvent(0,k,1);UI_KeyEvent(0,k,0); };
++            if (step==2 && ffa) {
++                for(int i=0;i<menu->itemCount;++i) if(HasAction(menu->items[i],"open cac_main"))
++                    Item_SetFocus(0,dc,menu->items[i],dc->cursor.x,dc->cursor.y);
++            }
++            if (step==2) BO1_CaptureMenu("splitmp");
++            if (step==3 && std::getenv("NEXO_QA_FRIENDS")) {
++                static int stage=0;
++                if (stage==0) {
++                    press(K_BUTTON_Y);
++                    ++stage;
++                    return;
++                }
++                if (stage==1) {
++                    if (!Named(name,"menu_friends")) N4_TestFailure("friends shortcut");
++                    BO1_CaptureMenu("friends");
++                    ++stage;
++                    return;
++                }
++                if (stage==2) {
++                    if (!bo1pad::visible()) press(K_BUTTON_B);
++                    ++stage;
++                    return;
++                }
++                if (!bo1pad::visible()) {
++                    N4_TestFailure("return from friends");
++                    Cbuf_AddText(0,"quit\n");
++                    step=102;
++                    return;
++                }
++            }
++            if (step==3) {
++                if (!action(nullptr,"open custom_game_create") || !splitLobby->editing)
++                    N4_TestFailure("split match options");
++            }
++            if (step==4) BO1_CaptureMenu("options");
++            if (step==5) {
++                if (!action(nullptr,"open openblops_bot_settings")) N4_TestFailure("bot row");
++            }
++            if (step==6) {
++                if (!Named(name,"openblops_bot_settings")) N4_TestFailure("bot dialog");
++                if (!off && !full) {
++                    const int right = bo1pad::host()>=0 ? K_DPAD_RIGHT : K_RIGHTARROW;
++                    const int down = bo1pad::host()>=0 ? K_DPAD_DOWN : K_DOWNARROW;
++                    for (int n=0;n<(ffa?5:Named(botCase,"coop")?0:1);++n) press(right);
++                    press(down);
++                    if (!ffa) { for (int n=0;n<4;++n) press(right); press(down); }
++                    press(right);
++                    if (manual) { press(down); press(right); }
++                }
++            }
++            if (step==7) BO1_CaptureMenu("bots");
++            if (step==8 || step==9) press(bo1pad::host()>=0 ? K_BUTTON_B : K_ESCAPE);
++            if (step==10) {
++                if (!bo1pad::visible() || splitLobby->editing) N4_TestFailure("return from bot settings");
++                BO1_CaptureMenu("botlobby");
++            }
++        }
++        if (step==(botCase?11:3) && Named(match,"mp")) {
++            if(!botCase) Dvar_SetStringByName("ui_mapname",const_cast<char *>("mp_array"));
+             if (!action(nullptr,"StartListenServer")) return;
+             if (CL_SplitScreenSessionRequested()) {step=100;return;}
+             BO1_Trace("QA launch mp failed");
+diff --git a/src/ui_mp/ui_custom_bots_mp.cpp b/src/ui_mp/ui_custom_bots_mp.cpp
+index 4143bf2..678b507 100644
+--- a/src/ui_mp/ui_custom_bots_mp.cpp
++++ b/src/ui_mp/ui_custom_bots_mp.cpp
+@@ -1,5 +1,8 @@
+ #ifdef KISAK_MP
+ #include "ui_main_mp.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_split_bots.h>
++#endif
+ #include <ui/ui_shared.h>
+ #include <ui/ui_utils.h>
+ #include <ui/ui_feeders.h>
+@@ -27,7 +30,8 @@ namespace
+     itemDef_s botPanel[panelLayers];
+     itemDef_s botTitle, botHint;
+     textDef_s titleText, hintText;
+-    BotRow botRows[3];
++    BotRow botRows[4];
++    multiDef_s localTeams;
+     itemDef_s *botItemPointers[panelLayers + 2 + ARRAY_COUNT(botRows) * layersPerRow];
+     multiDef_s botCount, botDifficulty, friendlyCount, enemyCount;
+     char numberLabels[18][3];
+@@ -195,11 +199,33 @@ bool UI_PrepareCustomBotMenu(UiContext *dc)
+         return false;
+ 
+     const char *gametype = Dvar_GetString("ui_gametype");
++#ifdef BO1_LOCAL_MODULES
++    const int seats = SplitBots::lobbySeats();
++    const bool teams = SplitBots::teamMode(gametype);
++    // The dialog is reused by Private Match. Reset its range on every open.
++    auto cap = seats ? SplitBots::limits(seats, Dvar_GetInt("sv_maxclients"))
++                     : SplitBots::Limits{8,9,17};
++    friendlyCount.count = cap.friendly + 1;
++    enemyCount.count = cap.enemy + 1;
++    botCount.count = cap.total + 1;
++    if (seats)
++    {
++        auto normalize = [](const char *key, int limit) {
++            int value = Dvar_GetInt(key);
++            if (value > limit) Dvar_SetIntByName(key, limit);
++        };
++        normalize("nexo_bots_friendly", cap.friendly);
++        normalize("nexo_bots_enemy", cap.enemy);
++        normalize("nexo_bots_total", cap.total);
++    }
++#else
++    constexpr int seats = 0;
+     if (!I_strnicmp(gametype, "hc", 2))
+         gametype += 2;
+     const bool teams = I_stricmp(gametype, "dm") && I_stricmp(gametype, "gun")
+         && I_stricmp(gametype, "oic") && I_stricmp(gametype, "hlnd") && I_stricmp(gametype, "shrp");
+ 
++#endif
+     const char *name = botMenu.window.name;
+     botMenu = *layout;
+     botMenu.window.name = name;
+@@ -231,15 +257,28 @@ bool UI_PrepareCustomBotMenu(UiContext *dc)
+     float y = row[4]->window.rectClient.y;
+     AddBotRow(botRows[0], row, y, "bots_count",
+         teams ? "@OPENBLOPS_BOTS_FRIENDLY" : "@OPENBLOPS_BOTS_COUNT",
+-        teams ? "scr_num_bots_friendly" : "scr_num_bots", teams ? &friendlyCount : &botCount);
++        seats ? (teams ? "nexo_bots_friendly" : "nexo_bots_total")
++              : (teams ? "scr_num_bots_friendly" : "scr_num_bots"), teams ? &friendlyCount : &botCount);
+     if (teams)
+     {
+         y += rowSpacing;
+-        AddBotRow(botRows[1], row, y, "bots_enemies", "@OPENBLOPS_BOTS_ENEMY", "scr_num_bots_enemy", &enemyCount);
++        AddBotRow(botRows[1], row, y, "bots_enemies", "@OPENBLOPS_BOTS_ENEMY",
++            seats ? "nexo_bots_enemy" : "scr_num_bots_enemy", &enemyCount);
+     }
+     y += rowSpacing;
+     AddBotRow(botRows[2], row, y, "bots_difficulty", "@MENU_BASICTRAINING_DIFFICULTY_CAPS",
+-        "scr_bot_difficulty", &botDifficulty);
++        seats ? "nexo_bots_difficulty" : "scr_bot_difficulty", &botDifficulty);
++    if (teams && seats)
++    {
++        y += rowSpacing;
++        localTeams.count = 2;
++        localTeams.dvarValue[0] = 0;
++        localTeams.dvarValue[1] = 1;
++        localTeams.dvarList[0] = "@OPENBLOPS_LOCAL_CHOOSE";
++        localTeams.dvarList[1] = "@OPENBLOPS_LOCAL_TOGETHER";
++        AddBotRow(botRows[3], row, y, "bots_players", "@OPENBLOPS_LOCAL_GUESTS",
++            "nexo_bots_together", &localTeams);
++    }
+ 
+     CopyBotItem(botHint, hint);
+     UngateBotItem(botHint);
+@@ -247,7 +286,12 @@ bool UI_PrepareCustomBotMenu(UiContext *dc)
+     botHint.window.rectClient.y = y + 2.0f * rowSpacing;
+     botHint.window.rect = botHint.window.rectClient;
+     botHint.window.staticFlags |= 0x900000;
+-    SetBotText(botHint, hintText, teams ? "@OPENBLOPS_BOTS_TEAM_HINT" : "@OPENBLOPS_BOTS_SOLO_HINT");
++    const char *help = teams ? "@OPENBLOPS_BOTS_TEAM_HINT" : "@OPENBLOPS_BOTS_SOLO_HINT";
++    if (seats)
++    {
++        help = teams ? "@OPENBLOPS_LOCAL_TEAM_HINT" : "@OPENBLOPS_LOCAL_FFA_HINT";
++    }
++    SetBotText(botHint, hintText, help);
+     botItemPointers[botMenu.itemCount++] = &botHint;
+     return true;
+ }
+@@ -285,6 +329,13 @@ void UI_AddCustomBotSettings(int localClientNum, UiContext *dc, menuDef_t *menu)
+     _Dvar_RegisterInt("scr_num_bots", 0, 0, 17, 1u, "Number of bots in custom matches (zero disables bots)");
+     _Dvar_RegisterInt("scr_num_bots_friendly", 0, 0, 8, 1u, "Friendly bots in team custom matches");
+     _Dvar_RegisterInt("scr_num_bots_enemy", 0, 0, 9, 1u, "Enemy bots in team custom matches");
++#ifdef BO1_LOCAL_MODULES
++    _Dvar_RegisterInt("nexo_bots_friendly", 0, 0, 8, 1u, "Bots on P1's side in split screen");
++    _Dvar_RegisterInt("nexo_bots_enemy", 0, 0, 9, 1u, "Bots opposing P1 in split screen");
++    _Dvar_RegisterInt("nexo_bots_total", 0, 0, 17, 1u, "Bots in split-screen free-for-all");
++    _Dvar_RegisterInt("nexo_bots_together", 1, 0, 1, 1u, "Guests join P1 against enemy bots");
++    _Dvar_RegisterString("nexo_bots_difficulty", (char *)"normal", 1u, "Split-screen bot difficulty");
++#endif
+     if (Menu_FindItemByName(menu, "openblops_bot_settings_button"))
+     {
+         UI_AddMenu(localClientNum, dc, &botMenu, 1);

@@ -25,7 +25,7 @@ Nexo builds on [HDErick/OpenBLOPS-NX at f4231e4](https://github.com/HDErick/Open
 | DualSense | [Chris Woodrich](https://commons.wikimedia.org/wiki/File:Playstation_5_DualSense_controller_in_Midnight_Black%2C_2026-02-07_\(front\).jpg) | CC BY-SA 4.0 |
 | DualSense Edge | [Sonson2](https://commons.wikimedia.org/wiki/File:DualSense_Edge_Controller.jpg) | CC0 1.0 |
 
-The gallery consists of game captures. The cover and comparison panels were edited from those frames with typography and graphic overlays. The controller images appear as rendered by the game.
+The 1.1.0 gallery includes game captures and a separate artwork panel. The four HUD designs use player-supplied screenshots as references. [SVG and PNG files](../engine/overlay/src/win32/bo1_hud) · [Generator](../tools/art/hud.cjs). The cover and comparison panels were edited from those frames with typography and graphic overlays. The controller images appear as rendered by the game.
 
 ## Other components
 
