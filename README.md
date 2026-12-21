@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/media/cover.webp" width="100%" alt="NEXO BO1 1.3.0 · Online P2P, split-screen and LAN Party for Call of Duty Black Ops on Windows">
+  <img src="docs/media/v130/nexo-bo1-online-p2p.webp" width="100%" alt="NEXO BO1 1.3.0 · Online P2P, split-screen and LAN Party for Call of Duty Black Ops on Windows">
 </p>
 
 <p align="center">
