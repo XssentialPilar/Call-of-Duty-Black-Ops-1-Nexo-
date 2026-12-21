@@ -267,7 +267,7 @@ void openSeed(){
     std::memcpy(key.data(),domain,sizeof domain);
     std::memcpy(key.data()+16,salt.data(),salt.size());
 }
-DWORD since=0,lastHello=0,lastTick=0,budgetAt=0;
+DWORD since=0,lastHello=0,lastOffer=0,lastTick=0,budgetAt=0;
 unsigned budget=0;
 void releasePeer(std::shared_ptr<Peer> &slot){
     if(slot && slot->audit)slot->audit->log(slot->failed?"failed":"close");
@@ -281,7 +281,7 @@ void clearSession(){
     SecureZeroMemory(confirmation.data(),confirmation.size());
     selectedLabel[0]=0;
     salt={};query={};server=protectedHost=false;target={};
-    budgetAt=lastTick=lastHello=since=0;
+    budgetAt=lastTick=lastHello=lastOffer=since=0;
     budget=0;
 }
 bool fail(const char *why){
@@ -366,8 +366,10 @@ void serverControl(Endpoint source,Hello &msg,DWORD now){
     if(budget>=64)return;
     ++budget;
     sockaddr_in addr{};int len=sizeof addr;
-    if(getsockname(ip_socket,reinterpret_cast<sockaddr*>(&addr),&len) ||
-       (virtualPeer(source.ip)?Ice::host.port:ntohs(addr.sin_port))!=localPeer.port)return;
+    if(virtualPeer(source.ip)){
+        if(localPeer.port!=Ice::host.port)return;
+    }else if(getsockname(ip_socket,reinterpret_cast<sockaddr*>(&addr),&len) ||
+             ntohs(addr.sin_port)!=localPeer.port)return;
     Key mac{};
     if(msg[9]==Query){
         if(msg[10] || !emptyBytes(msg.data()+36,msg.size()-36))return;
@@ -407,6 +409,7 @@ void clientControl(Endpoint source,Hello &msg,DWORD now){
         if(std::strcmp(selectedLabel,received))return;
     }
     if(phase!=SecureState::Discovering && (!password || !equalBytes(salt.data(),msg.data()+36,salt.size())))return;
+    lastOffer=now;
     confirmation=msg;
     confirmation[9]=Confirm;
     if(phase!=SecureState::Discovering)return;
@@ -425,7 +428,7 @@ void progress(std::shared_ptr<Peer> &slot,DWORD now){
             fail("Peer connection lost. Exchange a new code.");return;
         }
         if(now-p.seen>idleTimeout || p.failed){
-            if(server)releasePeer(slot);else fail("Secure connection lost.");
+            if(server){Ice::retire(p.remote);releasePeer(slot);}else fail("Secure connection lost.");
         }else if(now-p.lastStep>=25){
             p.lastStep=now;
             p.failed=p.tls->step(nullptr,0,nullptr,0)<0;
@@ -433,7 +436,7 @@ void progress(std::shared_ptr<Peer> &slot,DWORD now){
         }
         return;
     }
-    if(now-p.created>=handshakeTimeout){
+    if(now-p.created>=(!server && Ice::sharedGuest()?Ice::roomCheckMs:handshakeTimeout)){
         if(server)slot.reset();
         else fail(protectedHost?"Check the password or network connection.":"Secure connection timed out.");
         return;
@@ -550,15 +553,19 @@ void secureTick(){
     if(now==lastTick)return;
     lastTick=now;
     const auto phase=state.load();
-    if(phase==SecureState::Failed || phase==SecureState::Off)return;
+    if(phase==SecureState::Failed || phase==SecureState::Off || phase==SecureState::Ended)return;
     if(!server && !nearby(target.ip)){fail("Host is outside this network.");return;}
     if(phase==SecureState::Discovering){
         if(virtualPeer(target.ip) && Ice::count()!=1){fail("Peer connection lost. Exchange a new code.");return;}
-        if(now-since>=(virtualPeer(target.ip)?300000u:offerTimeout)){
-            fail(virtualPeer(target.ip)?"Host has not started the match. Retry.":"No secure LAN response. Check host and version.");
+        const bool shared=Ice::sharedGuest();
+        if(now-since>=(shared?Ice::roomJoinMaxMs:virtualPeer(target.ip)?300000u:offerTimeout)){
+            fail(shared?"Room not responding.":virtualPeer(target.ip)?"Host has not started the match. Retry.":"No secure LAN response. Check host and version.");
             return;
         }
-        if(now-lastHello>=400){
+        // The first hello can race ICE admission. Retry promptly, then
+        // back off so a full group cannot flood a host that is still loading.
+        const unsigned interval=shared?(now-since<1500u?200u:now-since<8000u?400u:1000u):400u;
+        if(now-lastHello>=interval){
             lastHello=now;
             rawSend(target,query.data(),query.size());
         }
@@ -567,7 +574,12 @@ void secureTick(){
     if(phase==SecureState::Password || phase==SecureState::Deriving){
         // A player may spend minutes entering a passphrase. Renew the
         // return-address cookie without re-sending any password or key.
-        if(!server && now-lastHello>=10000){
+        const bool lobby=!server && Ice::sharedGuest();
+        // Time out a missing host, never a player still typing a password.
+        if(lobby && phase==SecureState::Password && now-lastOffer>=Ice::roomCheckMs){
+            fail("Room not responding.");return;
+        }
+        if(!server && now-lastHello>=(lobby?3000u:10000u)){
             lastHello=now;
             rawSend(target,query.data(),query.size());
         }
@@ -616,7 +628,8 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
     std::lock_guard<std::mutex> lock(guard);
     const DWORD now=GetTickCount();
     if(meta){
-        if(Lobby::waiting())return 0;
+        // An independent room may admit known ICE routes before a map exists.
+        if(Lobby::waiting() && !(Lobby::host() && Ice::sharedHost() && Ice::live(from.ip)))return 0;
         if(data[8]!=seats || data[11])return 0;
         Hello msg;
         std::memcpy(msg.data(),data,msg.size());
@@ -642,6 +655,23 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
     const int n=p.tls->step(data,size_t(length),plain,(std::min)(maxPlain,size_t(capacity)));
     if(n<0 || p.tls->failed()){p.failed=true;return 0;}
     if(n<=0 || n>capacity || size_t(n)>maxPlain)return 0;
+    // Voluntary departure releases just this guest, even if their link
+    // is still valid. Only accept this on a verified lobby channel.
+    if(server && Lobby::host() && Ice::sharedHost() && roomHeader(plain,n,zombies) &&
+       plain[10]==Bytes(RoomType::Left)){
+        const auto left=roomMessage(RoomType::Left,1,zombies);
+        if(!std::memcmp(left.data(),plain,left.size()))p.failed=true;
+        SecureZeroMemory(plain,size_t(n));return 0;
+    }
+    // Only the authenticated host of this DTLS session can end it.
+    // RoomType::Closed means late joining is disabled, not a lost lobby.
+    if(!server && Ice::sharedGuest() && from==Ice::host && roomHeader(plain,n,zombies) &&
+       plain[10]==Bytes(RoomType::Ended)){
+        const auto end=roomMessage(RoomType::Ended,1,zombies);
+        if(!gameTransportOwned() && !std::memcmp(end.data(),plain,end.size()))
+            state.store(SecureState::Ended);
+        SecureZeroMemory(plain,size_t(n));return 0;
+    }
     if(Lobby::waiting() && !roomHeader(plain,n,zombies)){
         SecureZeroMemory(plain,size_t(n));
         return 0;

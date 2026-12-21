@@ -5,7 +5,7 @@
 
 int main() {
     using namespace NexoLan;
-    static_assert(maxName == 20 && limit(false) == 16 && limit(true) == 4);
+    static_assert(maxName == 20 && limit(false) == 18 && limit(true) == 4);
     char profile[] = "NEXO";
     char seats[limit(false)][maxName + 1]{};
     for (int slot = limit(false) - 1; slot >= 0; --slot) {
@@ -36,7 +36,7 @@ int main() {
         assert(std::strcmp(GuestId::assigned(profile, slot, result), seats[slot]) == 0);
     }
     const char *unchanged[] = {
-        "Nexo", "nexo", "NEXO-1", "NEXO-00", "NEXO-17", "NEXO-01a",
+        "Nexo", "nexo", "NEXO-1", "NEXO-00", "NEXO-19", "NEXO-01a",
         "NEXO-01 X", "NEXO.01", "NEXO_01", "NEXO-Host_1234567890", "D.P", "X"
     };
     for (const char *name : unchanged) {
@@ -46,7 +46,7 @@ int main() {
     assert(std::strlen(unchanged[9]) == maxName);
     assert(!validName("NEXO-Host_1234567890z"));
     assert(GuestId::assigned(profile, -1, result) == profile);
-    assert(GuestId::assigned(profile, 16, result) == profile);
+    assert(GuestId::assigned(profile, limit(false), result) == profile);
     assert(GuestId::assigned(nullptr, 0, result) == nullptr);
-    std::puts("PASS LAN guest IDs: 16 slots, 4096 reserved spellings, stable updates and intact profiles");
+    std::puts("PASS LAN guest IDs: 18 slots, 5184 reserved spellings, stable updates and intact profiles");
 }

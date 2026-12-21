@@ -65,6 +65,7 @@ void applyLayout(bool sticks,bool migrate=false);
 bool keyboard(bool intentional);
 bool intent(int port);
 Family detected(int port);
+int detectedLayout(int port);
 int motionState(int port);
 bool toggleMotion(int port);
 Family promptFamily(int port);

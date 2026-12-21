@@ -9,7 +9,7 @@
 namespace NexoLan {
 constexpr unsigned discoveryPort=47741, group=0xefff2a33; // 239.255.42.51
 constexpr int maxRows=32, period=500, pollMs=25, expireMs=5500;
-constexpr int limit(bool zombies) { return zombies ? 4 : 16; }
+constexpr int limit(bool zombies) { return zombies ? 4 : 18; }
 constexpr int maxName=20;
 struct LocalNames {char text[4][maxName+1]{};};
 inline bool letterOrDigit(int c) {
@@ -51,7 +51,7 @@ struct Endpoint {
     }
 };
 constexpr bool virtualPeer(uint32_t ip) {
-    return ip>=0xc0000201u && ip<=0xc0000210u;
+    return ip>=0xc0000201u && ip<=0xc0000212u;
 }
 constexpr bool local(uint32_t ip) {
     return (ip>>24)==10 || (ip>>20)==0xac1 || (ip>>16)==0xc0a8 || (ip>>16)==0xa9fe;
@@ -161,7 +161,7 @@ struct RoomInfo {
 constexpr uint32_t roomWaitMs=1600, roomRetryMs=400, roomRefreshMs=1000;
 constexpr size_t roomBase=20, roomSlot=maxName+2;
 using RoomPacket=std::array<unsigned char,roomBase+Beacon{}.size()+limit(false)*roomSlot>;
-enum class RoomType:unsigned char { Query=1, Waiting, Playing, Closed, Lobby };
+enum class RoomType:unsigned char { Query=1, Waiting, Playing, Closed, Lobby, Ended, Left };
 inline void putRoomInt(unsigned char *p,uint32_t n){
     for(int i=3;i>=0;--i){p[i]=static_cast<unsigned char>(n);n>>=8;}
 }
@@ -184,11 +184,19 @@ inline RoomPacket roomRequest(Endpoint target,uint32_t ticket,bool zm){
     putRoomInt(p.data()+20,target.port);
     return p;
 }
-inline bool readRoomRequest(const unsigned char *p,size_t size,bool zm,Endpoint &target){
+inline bool readRoomRequest(const unsigned char *p,size_t size,bool zm,Endpoint &target,char *alias=nullptr){
     if(!roomHeader(p,size,zm) || p[10]!=static_cast<unsigned char>(RoomType::Query))return false;
     const Endpoint dest{getRoomInt(p+16),getRoomInt(p+20)};
     if((!local(dest.ip) && !virtualPeer(dest.ip)) || !dest.port || dest.port>65535)return false;
-    for(size_t i=24;i<size;i++)if(p[i])return false;
+    size_t end=24;
+    if(alias && virtualPeer(dest.ip) && p[24]){
+        char name[maxName+1]{};
+        std::memcpy(name,p+24,sizeof name);
+        if(!padded(name) || !validName(name))return false;
+        std::memcpy(alias,name,sizeof name);
+        end+=sizeof name;
+    }
+    for(size_t i=end;i<size;i++)if(p[i])return false;
     target=dest;
     return true;
 }

@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/media/cover.webp" width="100%" alt="Nexo BO1 1.2.9 — Split-screen and LAN Party for Call of Duty Black Ops on PC">
+  <img src="docs/media/cover.webp" width="100%" alt="Nexo BO1 1.3.0 — Split-screen and LAN Party for Call of Duty Black Ops on PC">
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.2.9/Nexo-BO1-1.2.9.exe">Download for Windows</a></strong>　·　<a href="docs/install.md">Installation &amp; restore</a>　·　<a href="docs/play.md">Player guide</a>　·　<a href="docs/gallery.md">Full gallery</a>　·　<a href="docs/build.md">Build from source</a>
+  <strong><a href="https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.0/Nexo-BO1-1.3.0.exe">Download for Windows</a></strong>　·　<a href="docs/install.md">Installation &amp; restore</a>　·　<a href="docs/play.md">Player guide</a>　·　<a href="docs/gallery.md">Full gallery</a>　·　<a href="docs/build.md">Build from source</a>
 </p>
 
 # Nexo BO1
@@ -12,18 +12,18 @@ Play **Multiplayer and Zombies on one PC or across a local network**. Two to fou
 
 Nexo is an unofficial Windows patch built on [OpenBLOPS-NX](https://github.com/HDErick/OpenBLOPS-NX). It uses the maps, videos and language files in your existing **Call of Duty: Black Ops (2010)** PC installation. You need the game and any DLC you want to play.
 
-**[What's new in 1.2.9](docs/release-1.2.9.md)** · Create a LAN room, pick a class before joining a match in progress and aim independently in split-screen. Browse [17 controller layouts](docs/gallery-1.2.9.md#xbox) or read the [test results and limitations](docs/validation-1.2.9.md).
+**[What's new in 1.3.0](docs/release-1.3.0.md)** · Return to the same LAN lobby after the host ends a match. Check the detected controller and switch prompts per port. [New screenshots](docs/gallery-1.3.0.md) · [Guía en español](docs/guia-1.3.0.md) · [Test results](docs/validation-1.3.0.md)
 
 > [!IMPORTANT]
-> Back up your saves and close the game. The [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.2.9/Nexo-BO1-1.2.9.exe) is unsigned. [Check its SHA-256](docs/install.md#verify-the-download) before running it.
+> Back up your saves and close the game. The [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.0/Nexo-BO1-1.3.0.exe) is unsigned. [Check its SHA-256](docs/install.md#verify-the-download) before running it.
 
 ## Play on a local network
 
-Use **1.2.9 on every PC**. In Multiplayer, open **Local → LAN Party**. In Zombies, choose **LAN Party** on the TV. One player selects **Create Match** and sets the map and privacy. Everyone else uses **Find Match** or **Join by IP**. Set a unique password if the network is shared with others.
+Use **1.3.0 on every PC**. In Multiplayer, open **Local → LAN Party**. In Zombies, choose **LAN Party** on the TV. One player selects **Create Match** and sets the map and privacy. Everyone else uses **Find Match** or **Join by IP**. Set a unique password if the network is shared with others.
 
-[![LAN Party in Multiplayer and Zombies](docs/media/lan129.webp)](docs/lan-party.md)
+[![Guest back in the LAN lobby on Nuketown](docs/media/v130/mp-return.png)](docs/lan-party.md)
 
-The roster shows who is hosting and who has entered the match. Multiplayer guests can set up classes and killstreaks before selecting **Join Match**. A late Zombies guest may spectate until the next round. [Host and guest guide](docs/lan-party.md) · [Screenshots](docs/gallery-1.2.9.md#lan-party) · [Guía en español](docs/guia-1.2.9.md)
+LAN Party supports up to **18 players in Multiplayer** and **four in Zombies**, with up to four local views on the host PC. The roster shows who is hosting and who has entered the match. Multiplayer guests can set up classes and killstreaks before selecting **Join Match**. A late Zombies guest may spectate until the next round. [Host and guest guide](docs/lan-party.md) · [Screenshots](docs/gallery-1.3.0.md#lan-party) · [Guía en español](docs/guia-1.3.0.md)
 
 ## Install in your language
 
@@ -69,6 +69,8 @@ In **Zombies → Solo → AI Survivors**, bring one to three companions and choo
 
 ## Controllers and keyboard
 
+[Set up your controller](docs/controllers.md) · [Compare all 17 layouts](docs/gallery-1.2.9.md#xbox)
+
 Before confirming seats, move between mouse, keyboard and gamepads. The lobby locks each device to its player. Back out to choose a different host device. **F1** opens the layout guide in Settings. **F2** opens Gamepad options.
 
 [![Steam Deck and Switch 2 Pro button assignments](docs/media/pads129.webp)](docs/gallery-1.2.9.md#nintendo)
@@ -99,7 +101,7 @@ Set resolution, refresh rate and frame sync in Graphics. In Game, choose whether
 | Installation, repair or removal | [Windows guide](docs/install.md) |
 | Controls, profiles and pause rules | [Player guide](docs/play.md) |
 | Real captures and controller comparisons | [Screenshot gallery](docs/gallery.md) |
-| Compatibility and test coverage | [Release notes](docs/release-1.2.9.md) · [Test coverage](docs/validation-1.2.9.md) |
+| Compatibility and test coverage | [Release notes](docs/release-1.3.0.md) · [Test coverage](docs/validation-1.3.0.md) |
 | Source, dependencies and build steps | [Developer guide](docs/build.md) |
 | Authors, artwork and third-party notices | [Credits](docs/credits.md) |
 

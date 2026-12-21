@@ -2,7 +2,7 @@
 
 # Play on one PC or a local network
 
-[Set up LAN Party](lan-party.md) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.2.9.md)
+[Set up LAN Party](lan-party.md) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.3.0.md)
 
 Start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam. [Installation and upgrades](install.md).
 
@@ -25,7 +25,7 @@ Local split-screen scoreboards omit ping and the server footer. Zombies still sh
 ## Join and choose profiles
 
 1. Connect the controllers. At the main menu, use the device you want for Player 1. You can switch between keyboard, mouse and controller before confirming the lobby.
-2. Enter **Split Screen**. Check the numbered player list in Multiplayer or the **Local** panel in Zombies. Each guest presses **A** or **Cross** on their own pad to join. A guest can use **B** or **Circle** to leave.
+2. Enter **Split Screen**. Check the numbered player list in Multiplayer or the **Local** panel in Zombies. Each guest presses **A** on Xbox or Steam, **Cross** on PlayStation or **B** on Nintendo to join. Use **B**, **Circle** or Nintendo **A** respectively to leave.
 3. Choose a profile using **Tab**, **X** on Xbox or **Square** on PlayStation. Profiles in use are skipped. Nexo has eight local profile slots. At most four are active at once.
 4. The host chooses **Change Map** or other available match options, then **Start Match**. If a device drops out, reconnect it before starting. To change the host device, back out of the lobby first.
 
@@ -104,6 +104,8 @@ When all players have opened their menus, wait for the **GAME PAUSED** badge. It
 A down affects the individual player. When the final survivor falls, the world turns monochrome for everyone and revive markers clear. HUD colors remain visible. The [results screen](gallery-1.0.4.md#zombies-matches-and-results) brings everyone together. Restarting restores the map colors.
 
 ## Controllers
+
+[Model detection, manual prompts, button shortcuts and reconnection](controllers.md) · [Screenshots](gallery-1.3.0.md#controllers)
 
 [Browse all 17 models](gallery-1.2.9.md#xbox). Nintendo uses **B** to select and **A** to go back. Use Joy-Con as a pair. A Wii U GamePad needs an adapter that presents it as a gamepad to Windows. Extra buttons and motion controls depend on driver support.
 

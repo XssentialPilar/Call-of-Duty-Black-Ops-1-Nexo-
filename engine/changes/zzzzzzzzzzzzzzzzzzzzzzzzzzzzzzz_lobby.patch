@@ -1,0 +1,282 @@
+--- a/src/client_mp/cl_main_mp.cpp
++++ b/src/client_mp/cl_main_mp.cpp
+@@ -2605,6 +2605,18 @@
+     {
+         __debugbreak();
+     }
++#ifdef BO1_LOCAL_MODULES
++    // Normal listen-host shutdown must return through the same path as a
++    // manual disconnect. An error popup would own focus over the party.
++    // Preserve native errors for kicks, transport failures and other servers.
++    if (message && (!I_stricmp(message, "EXE_DISCONNECTED") || !I_stricmp(message, "EXE_SERVERQUIT")
++        || !I_stricmp(message, "PLATFORM_DISCONNECTED_FROM_SERVER")) && NexoLan::retainOnHostDisconnect())
++    {
++        UI_ClearErrors();
++        Com_Error(ERR_DISCONNECT, "PLATFORM_DISCONNECTED_FROM_SERVER");
++        return;
++    }
++#endif
+ #if defined(KISAK_SP) && defined(OPENBLOPS_NO_STEAM_AUTH)
+     // A listen host leaving is a normal return to the Zombies frontend.
+     // Opening a server-error popup during the frontend cinematic leaves the TV menu without focus.
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -400,6 +400,15 @@
+ #include "bo1_room.inl"
+ bool BO1_KeyboardActive(){return bo1pad::Party::editing();}
+ bool BO1_KeyboardChar(int c){
++    // Clipboard shortcuts belong to the private exchange before console,
++    // chat or frontend key catchers can redirect them.
++    if(bo1pad::Online::Pair::open && (c==3 || c==22)){
++        bo1pad::Online::Pair::shortcut(c);
++        return true;
++    }
++    if(c==3 && bo1pad::Party::page==bo1pad::Party::Page::Link){
++        bo1pad::Party::linkAction(0);return true;
++    }
+     if(!BO1_KeyboardActive())return false;
+     if(unsigned(c)<=255u)bo1pad::Party::key(c|0x400,1);
+     return true;
+@@ -666,6 +675,12 @@
+             for (int i = 0; i < dc->menuCount; ++i)
+                 if (dc->Menus[i] == &splitLobby->menu && Window_IsVisible(0, &splitLobby->menu.window)) return;
+         RestorePrivateLobby(dc);
++#ifdef BO1_LOCAL_MODULES
++        // The native Back action just removed the copied MP lobby. Notify
++        // peers while its secure transport still exists, never on map return.
++        if(bo1pad::room.active && NexoLan::Lobby::host() && !NexoLan::Lobby::restore &&
++           NexoLan::Ice::sharedHost())NexoLan::Lobby::leave();
++#endif
+ #endif
+         zombieSelection = false;
+ #ifdef BO1_LOCAL_MODULES
+@@ -1182,6 +1197,13 @@
+        !NexoLan::panel() && NexoLan::alias(0) && CL_GetLocalClientConnectionState(0)==CA_ACTIVE){
+         N4_TestFailure("LAN guest skipped lobby");return;
+     }
++    const bool hostFirst=std::getenv("NEXO_QA_HOST_FIRST") && std::getenv("NEXO_QA_RETURN");
++    if(step==96 && hostFirst && Named(scenario,"lan") && std::getenv("NEXO_QA_LAN_JOIN") &&
++       (NexoLan::Lobby::guest() || Named(name,"error_popmenu"))){
++        if(Named(name,"error_popmenu")){N4_TestFailure("Unexpected host disconnect popup");return;}
++        BO1_Trace("LAN passive guest return");
++        step=196;when=now;
++    }
+     if(step==196 && Named(scenario,"lan")){
+         static unsigned last=0;
+         if(now-last>1800){
+@@ -1189,19 +1211,59 @@
+             last=now;
+         }
+         const bool guest=std::getenv("NEXO_QA_LAN_JOIN")!=nullptr;
+-        if(now-when>61000){N4_TestFailure("LAN return timeout");return;}
++        if(now-when>(std::getenv("NEXO_QA_WAIT_IN_LOBBY")?120000u:61000u)){N4_TestFailure("LAN return timeout");return;}
+         if(guest){
+             if(!NexoLan::Lobby::guest() || bo1pad::Party::page!=bo1pad::Party::Page::Ready ||
+                !bo1pad::Party::showing() || !bo1pad::Party::currentRoom() || !bo1pad::Party::currentRoom()->inLobby)return;
+         }else if(!NexoLan::Lobby::host() || !bo1pad::room.active || !bo1pad::visible())return;
++        if(hostFirst){
++            const int visitors=std::getenv("NEXO_QA_WAIT_IN_LOBBY")?0:std::getenv("NEXO_QA_TWO_GUESTS")?2:1;
++            if(guest){
++                const auto *roster=bo1pad::Party::currentRoom();
++                const int locals=std::getenv("NEXO_QA_EXPECT_SPLIT")?(NexoLan::zombies?3:4):1;
++                if(roster->server.players!=locals+visitors || !NexoLan::secureReady(NexoLan::Lobby::peer))return;
++            }else{
++                int present=0;
++                for(const auto &v:NexoLan::Lobby::visitors)if(v.present && NexoLan::secureReady(v.endpoint))++present;
++                if(present!=visitors)return;
++            }
++        }
+         static unsigned readyTime=now;if(now-readyTime<2000)return;
+         if(!NexoLan::secureActive() || NexoLan::gameTransportOwned())N4_TestFailure("LAN lobby ownership");
+         BO1_CaptureMenu(guest?"lan_return_guest":"lan_return_host");
+         BO1_Trace("LAN lobby return PASS");step=197;when=now;return;
+     }
++    static bool replay=false;
+     if(step==197 && Named(scenario,"lan")){
+         if(now-when<2200)return;
++        if(hostFirst && std::getenv("NEXO_QA_REPLAY")){
++            replay=true;
++            step=std::getenv("NEXO_QA_LAN_JOIN")?198:7;
++            when=now;
++            return;
++        }
+         Cbuf_AddText(0,"quit\n");step=102;return;
++    }
++    if(step==198 && Named(scenario,"lan")){
++        if(now-when>55000){N4_TestFailure("Retained lobby did not reopen");return;}
++        if(!bo1pad::Party::canEnter(bo1pad::Party::currentRoom()))return;
++        UI_KeyEvent(0,K_ENTER,1);UI_KeyEvent(0,K_ENTER,0);
++        if(!NexoLan::gameTransportOwned())N4_TestFailure("Could not rejoin from retained lobby");
++        step=199;when=now;return;
++    }
++    if(step==199 && Named(scenario,"lan")){
++        if(now-when>65000){N4_TestFailure("Second map did not load");return;}
++        if(!clients || !clientConnections || CL_GetLocalClientConnectionState(0)!=CA_ACTIVE ||
++           !clients[0].snap.valid || Com_IsMenuLevel(nullptr) || !NexoLan::alias(0))return;
++        static unsigned second=now;
++        if(now-second<3000)return;
++        if(!NexoLan::secureActive() || !NexoLan::gameTransportOwned())N4_TestFailure("Replay transport lost");
++        static bool logged=false;
++        if(!logged){BO1_Trace("LAN second match PASS");logged=true;}
++        if(now-second>=(std::getenv("NEXO_QA_LAN_JOIN")?3200u:35000u)){
++            Cbuf_AddText(0,"quit\n");step=102;
++        }
++        return;
+     }
+     if(step==96 && Named(scenario,"lan")){
+         if(clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE &&
+@@ -1304,7 +1366,13 @@
+                 BO1_CaptureMenu("lan_together");together=true;
+             }
+             if(std::getenv("NEXO_QA_RETURN")){
+-                if(now-live>(std::getenv("NEXO_QA_LAN_JOIN")?26000u:42000u)){
++                if(hostFirst && std::getenv("NEXO_QA_LAN_JOIN")){
++                    if(now-live>75000)N4_TestFailure("Guest still playing after host return");
++                    return;
++                }
++                if(hostFirst && std::getenv("NEXO_QA_EARLY_RETURN") && !NexoLan::Lobby::visitors[1].endpoint.port)return;
++                if((hostFirst && std::getenv("NEXO_QA_EARLY_RETURN")) ||
++                   now-live>(std::getenv("NEXO_QA_LAN_JOIN")?26000u:42000u)){
+                     BO1_Trace("LAN returning to lobby");
+                     Cbuf_AddText(0,"disconnect\n");step=196;when=now;
+                 }
+@@ -2369,6 +2437,20 @@
+             if(Party::page==Party::Page::Name)N4_TestFailure("Name not accepted");
+             step=joining?72:5;return;
+         case 72:
++            if(std::getenv("NEXO_QA_SILENT") && Party::page!=Party::Page::GuestKey){
++                static unsigned started=GetTickCount();
++                if(GetTickCount()-started>37000u)N4_TestFailure("lost host still updating");
++                if(Party::page==Party::Page::Inspect || Party::page==Party::Page::Ready)return;
++                if(Online::Pair::notice!=Online::Notice::NoReply || NexoLan::secureActive() || NexoLan::Ice::active())
++                    N4_TestFailure("silent loss notice");
++                BO1_Trace("Silent host loss PASS");step=104;return;
++            }
++            if(std::getenv("NEXO_QA_CLOSE") && Party::page!=Party::Page::GuestKey){
++                if(Party::page==Party::Page::Inspect || Party::page==Party::Page::Ready)return;
++                if(Online::Pair::notice!=Online::Notice::Ended || NexoLan::secureActive() || NexoLan::Ice::active())
++                    N4_TestFailure("missing authenticated close");
++                BO1_CaptureMenu("room_ended");BO1_Trace("Room ended PASS");step=104;return;
++            }
+             if(Party::page==Party::Page::Inspect)return;
+             if(Party::page==Party::Page::GuestKey){
+                 if(!std::getenv("NEXO_QA_PASSWORD"))N4_TestFailure("Unexpected password prompt");
+@@ -2391,11 +2473,27 @@
+             if(Party::page==Party::Page::Closed){
+                 N4_TestFailure("LAN guest skipped lobby");return;
+             }
++            if(std::getenv("NEXO_QA_SHARED") && Party::page==Party::Page::Ready &&
++               NexoLan::secureReady(Party::selected) && !NexoLan::roomClosed(Party::selected)){
++                // A map load (especially ZM) can outlast a roster ticket.
++                // Keep Join disabled until there is a fresh game snapshot.
++                const auto *live=Party::currentRoom();
++                if(!live || live->inLobby){
++                    if(Party::canEnter(live))N4_TestFailure("premature entry");
++                    static const unsigned waitingSince=now;
++                    if(now-waitingSince>90000)N4_TestFailure("map never ready");
++                    return;
++                }
++            }
+             if(Party::page!=Party::Page::Ready || !Party::currentRoom() || !Party::currentRoom()->server.players)
+                 N4_TestFailure("LAN guest roster");
+             if(std::getenv("NEXO_QA_DENY_LATE"))N4_TestFailure("LAN guest admitted");
+             if(!Party::canEnter(Party::currentRoom()) || NexoLan::gameTransportOwned())
+                 N4_TestFailure("LAN invalid confirmation state");
++            if(hostFirst && std::getenv("NEXO_QA_WAIT_IN_LOBBY")){
++                BO1_Trace("LAN waiting in prejoin");
++                step=196;when=now;return;
++            }
+             checkMouse();BO1_CaptureMenu("lan_guest_lobby");step=73;return;
+         case 73:
+ #ifndef KISAK_SP
+@@ -2422,6 +2520,32 @@
+             BO1_Trace("LAN guest confirmed join");
+             step=96;return;
+         case 5:
++            if(std::getenv("NEXO_QA_SHARED")){
++                namespace ice=NexoLan::Ice;
++                if(Party::page!=Party::Page::Link)N4_TestFailure("shared link panel");
++                if(!ice::roomCode())return;
++                char first[ice::maxCode];
++                I_strncpyz(first,ice::roomCode(),sizeof first);
++                if(!ice::remaining() || ice::remaining()>60 || ice::unlimited())N4_TestFailure("initial timer");
++                press(K_DOWNARROW);press(K_ENTER);
++                if(!ice::unlimited() || strcmp(first,ice::roomCode()))N4_TestFailure("link changed");
++                press(K_DOWNARROW);press(K_ENTER);
++                if(!ice::unlimited() || !strcmp(first,ice::roomCode()))N4_TestFailure("new link");
++                SecureZeroMemory(first,sizeof first);
++                press(K_F2);
++                if(!Party::hiddenLink)N4_TestFailure("hide room link");
++                step=81;return;
++            }
++            step=82;return;
++        case 81:
++            if(!Party::hiddenLink || Party::page!=Party::Page::Link)N4_TestFailure("hidden link page");
++            BO1_CaptureMenu("room_link_hidden");step=82;return;
++        case 82:
++            if(std::getenv("NEXO_QA_SHARED")){
++                press(K_ESCAPE);press(K_F1);
++                if(Party::page!=Party::Page::Link)N4_TestFailure("reopen shared panel");
++                press(K_ESCAPE);BO1_Trace("Shared link controls OK");
++            }
+             if(!visible() || !room.lan){BO1_CaptureMenu("lan_error");N4_TestFailure("No LAN lobby");}
+ #ifdef KISAK_SP
+             if(std::getenv("NEXO_QA_LAN_SPLIT")){
+@@ -2524,7 +2648,7 @@
+         case 79:
+                 press(K_BUTTON_RTRIG);
+                 if(BO1_KeyboardActive() || Party::Osk::edit.visible || Party::typing.bytes ||
+-                   Party::page!=Party::Page::Settings || Party::focus!=2 || hostSecret.used<=20)
++                   Party::page!=Party::Page::Settings || Party::focus!=2 || (NexoLan::Ice::sharedHost()?!NexoLan::Lobby::locked:hostSecret.used<=20))
+                     N4_TestFailure("LAN password setup");
+                 BO1_Trace("LAN password enabled");
+             }
+@@ -2594,7 +2718,7 @@
+             press(K_ESCAPE);
+             if(!visible() || splitLobby->editing)N4_TestFailure("MP LAN options return");
+ #endif
+-            step=7;return;
++            step=std::getenv("NEXO_QA_SHARED")?326:7;return;
+         case 7:
+ #ifdef KISAK_SP
+             press(K_ENTER);
+@@ -2603,7 +2727,7 @@
+ #endif
+             if(!NexoLan::hosting())N4_TestFailure("LAN host did not start");
+             if(NexoLan::modal())N4_TestFailure("LAN modal leaked to game");
+-            step=96;return;
++            step=replay?199:96;when=now;return;
+         }
+         ++step;return;
+     }
+--- a/src/qcommon/threads.cpp
++++ b/src/qcommon/threads.cpp
+@@ -367,8 +367,15 @@
+     Sys_ResetEvent(&wakeServerEvent);
+     Sys_ResetEvent(&serverCompletedEvent);
+     Sys_SetEvent(&allowServerNetworkEvent);
+-    Sys_SetEvent(&serverNetworkCompletedEvent);
+-    g_networkOverrideThread = 0;
++    // The frontend can initialize the next map while the server thread is
++    // polling. Only that owner can signal completion of an in-flight poll.
++    Sys_EnterCriticalSection(CRITSECT_NETTHREAD_OVERRIDE);
++    if (!g_networkOverrideThread || g_networkOverrideThread == Sys_GetCurrentThreadId())
++    {
++        g_networkOverrideThread = 0;
++        Sys_SetEvent(&serverNetworkCompletedEvent);
++    }
++    Sys_LeaveCriticalSection(CRITSECT_NETTHREAD_OVERRIDE);
+ }
+ 
+ void __cdecl Sys_ResetEvent(void **event)
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -983,7 +983,7 @@
+ #ifdef BO1_LOCAL_MODULES
+         // Only admission is gated. Existing netchannels, split seats and
+         // host traffic must continue even after a match stops advertising.
+-        if (from.type == NA_IP && !NexoLan::accepting())
++        if (from.type == NA_IP && !NexoLan::acceptsPlayer(from.ip))
+         {
+             Com_Printf(15, "LAN join refused: match in progress\n");
+             NET_OutOfBandPrint(NS_SERVER, from, "error\nThis match has already started. Joining in progress is disabled.");

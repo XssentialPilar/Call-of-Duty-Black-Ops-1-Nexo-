@@ -110,19 +110,28 @@ def direct(binary, env, kind, count=1):
         processes.append(proc)
         return proc
 
-    def forward(sender, receiver):
+    def read_code(sender, shared=False):
         lines = queue.Queue()
         threading.Thread(target=lambda: lines.put(sender.stdout.readline()), daemon=True).start()
         code = lines.get(timeout=35)
-        if not re.fullmatch(r"nexo://(?:zm|mp)/(?:pass|join|retry|accept)/[A-Za-z0-9_-]{30,980}\n", code):
+        action = "room" if shared else "(?:pass|join|retry|accept)"
+        if not re.fullmatch(r"nexo://(?:zm|mp)/" + action + r"/[A-Za-z0-9_-]{30,980}\n", code):
             raise RuntimeError("Failed to exchange ICE descriptions")
-        receiver.stdin.write(code)
+        return code
+
+    def forward(sender, receiver):
+        receiver.stdin.write(read_code(sender))
         receiver.stdin.flush()
 
     try:
         host = launch("host", count)
+        link = read_code(host, shared=True) if "shared" in kind else None
         for idx in range(1, count+1):
             guest = launch("guest", idx)
+            if link:
+                guest.stdin.write(link)
+                guest.stdin.flush()
+                continue
             forward(guest, host)
             forward(host, guest)
             if kind in ("ice-stun", "ice-deny"):
@@ -131,7 +140,7 @@ def direct(binary, env, kind, count=1):
             forward(guest, host)
         result = []
         for p in processes:
-            report = p.communicate(timeout=35)[0]
+            report = p.communicate(timeout=70 if "delayed" in kind else 35)[0]
             if p.returncode:
                 raise RuntimeError(f"ICE {p.args[1]} failed")
             result.append(json.loads(report))
@@ -141,6 +150,9 @@ def direct(binary, env, kind, count=1):
             print("PASS invitation mode, recipient, one correction, blocked until new lobby", flush=True)
         else:
             print(f"PASS {kind} guests={count} direct ICE + J-PAKE + DTLS, private roster and 48 fragmented echoes", flush=True)
+        if "shared" in kind:
+            ready = [v["verified_ms"] for v in result[1:]]
+            print(f"{kind} paste to verified roster {min(ready)}..{max(ready)} ms", flush=True)
         return {"host": result[0], "guests": result[1:], "password": kind}
     finally:
         for p in processes:
@@ -155,6 +167,7 @@ def main():
     parser.add_argument("--vcvars", type=Path)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--stun", action="store_true", help="Also gather candidates via Cloudflare STUN")
+    parser.add_argument("--delayed", action="store_true", help="Hold the shared host offline through the first 30 seconds")
     args = parser.parse_args()
     results = {}
     with tempfile.TemporaryDirectory(prefix="nexo-secure-") as out:
@@ -166,7 +179,14 @@ def main():
             results[mode] = [direct(binary, env, k) for k in ("ice-open", "ice-long", "ice-gaps")]
             direct(binary, env, "ice-deny")
             results[mode].append(direct(binary, env, "ice-long", 3))
+            results[mode].append(direct(binary, env, "ice-shared-long", 3))
+            results[mode].append(direct(binary, env, "ice-shared-gaps-long"))
+            if args.delayed:
+                results[mode].append(direct(binary, env, "ice-shared-delayed"))
+            if mode == "MP":
+                results[mode].append(direct(binary, env, "ice-shared", 17))
             if args.stun:
+                results[mode].append(direct(binary, env, "ice-shared-stun", 2))
                 results[mode].append(direct(binary, env, "ice-stun"))
             for kind, size in (("open", 1), ("long", 3)):
                 result = session(binary, env, kind, size)

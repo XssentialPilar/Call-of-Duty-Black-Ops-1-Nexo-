@@ -39,6 +39,7 @@ static void splitLayout(LobbyCopy &copy,bool lan)
         if (Named(name,"ticker") || Named(name,"tickerHeaderText") || Named(name,"tickerBackground")) continue;
         if (text && (Named(text->text,"@PLATFORM_PARTY_INVITE") || Named(text->text,"@PLATFORM_BACK"))) {
             const bool back=Named(text->text,"@PLATFORM_BACK");
+            if(!back && lan && NexoLan::Ice::sharedHost())continue;
             auto *font=UI_GetFontHandle(&scrPlaceFull,0,text->textscale);
             const char *msg=UI_SafeTranslateString(text->text+1);
             r.w=font?float(UI_TextWidth(msg,0,font,text->textscale))+10.f:60.f;

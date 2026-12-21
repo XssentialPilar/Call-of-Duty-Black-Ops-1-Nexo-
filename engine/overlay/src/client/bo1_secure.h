@@ -2,7 +2,7 @@
 #include "bo1_lan_protocol.h"
 
 namespace NexoLan {
-enum class SecureState { Off, Discovering, Password, Deriving, Handshake, Ready, Failed };
+enum class SecureState { Off, Discovering, Password, Deriving, Handshake, Ready, Failed, Ended };
 
 // Empty host password selects an open, encrypted (unauthenticated) session.
 // Passwords are UTF-8 byte strings, up to 1 MiB, with no truncation.

@@ -9,8 +9,8 @@ using System.Linq;
 [assembly:AssemblyTitle("Nexo BO1")]
 [assembly:AssemblyDescription("Nexo BO1")]
 [assembly:AssemblyProduct("Nexo BO1")]
-[assembly:AssemblyVersion("1.2.9.0")]
-[assembly:AssemblyFileVersion("1.2.9.0")]
+[assembly:AssemblyVersion("1.3.0.0")]
+[assembly:AssemblyFileVersion("1.3.0.0")]
 namespace Nexo {
 internal sealed partial class Ventana : PanelForm {
     readonly ComboBox choice=new ComboBox(), language=new ComboBox();

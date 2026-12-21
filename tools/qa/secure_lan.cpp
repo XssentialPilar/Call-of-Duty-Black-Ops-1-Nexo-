@@ -75,7 +75,10 @@ bool pairIce(bool hostRole,bool stun,bool deny){
         while(Ice::phase()==Ice::Phase::Gathering && GetTickCount()-since<30000)Sleep(2);
     };
     auto output=[&]{
-        require(Ice::exportCode(out),"export invitation stage");
+        char saved[Ice::maxCode]{};
+        require(Ice::exportCode(saved) && Ice::exportCode(out) && !std::strcmp(saved,out) &&
+                !std::strcmp(Ice::visibleCode(),out),"same displayed and copied code");
+        SecureZeroMemory(saved,sizeof saved);
         std::puts(out);std::fflush(stdout);
     };
     char original[Ice::maxCode]{};
@@ -107,7 +110,10 @@ bool pairIce(bool hostRole,bool stun,bool deny){
                 return false;
             }
         }
-        require(Ice::connect(in),"decrypt host invitation");
+        require(!Ice::importCode(false,false,"nexo://mp/join/a nexo://mp/join/b") &&
+                Ice::phase()==Ice::Phase::Pass,"reject multiple codes without charging a retry");
+        const std::string wrapped=" <"+std::string(in,80)+"\r\n"+std::string(in+80)+"> ";
+        require(Ice::importCode(false,false,wrapped.c_str()),"decrypt wrapped host invitation");
         wait();
         output();
         require(Ice::connect(),"start guest");
@@ -132,7 +138,8 @@ bool pairIce(bool hostRole,bool stun,bool deny){
         char saved=in[30];in[30]=saved=='A'?'B':'A';
         require(!Ice::connect(in),"reject mismatched answer");
         in[30]=saved;
-        require(Ice::connect(in),"accept once");
+        require(Ice::importCode(true,false,in),"accept once");
+        require(!Ice::visibleCode(),"consumed link no longer visible");
         require(!Ice::connect(in),"one use");
     }
     DWORD now=GetTickCount();
@@ -142,24 +149,69 @@ bool pairIce(bool hostRole,bool stun,bool deny){
     if(hostRole)require(!Ice::begin(true,false,original),"accepted key cannot join twice");
     return true;
 }
-void exercise(bool hostRole,bool longPassword,int guestCount,const char *destination,bool ice,bool stun,bool gaps,bool deny){
+DWORD shareRoom(bool hostRole,bool stun,unsigned waitMs){
+    DWORD pasted=0;
+    char code[Ice::maxCode]{};
+    if(hostRole){
+        require(Ice::createRoom(stun),"create lobby without a guest");
+        DWORD since=GetTickCount();
+        while(!Ice::roomCode() && GetTickCount()-since<30000)Sleep(2);
+        require(Ice::roomCode() && Ice::remaining() && Ice::remaining()<=60,"default link");
+        strcpy_s(code,Ice::roomCode());
+        require(Ice::setUnlimited(true) && Ice::unlimited() && !std::strcmp(code,Ice::roomCode()),"keep same URL");
+        require(Ice::setUnlimited(false) && Ice::remaining() && !std::strcmp(code,Ice::roomCode()),"restart clock");
+        require(Ice::renewRoom() && std::strcmp(code,Ice::roomCode()) && Ice::setUnlimited(true),"new URL");
+        std::puts(Ice::roomCode());std::fflush(stdout);
+        // Withhold host service without simulating an ICE or DTLS success.
+        if(waitMs)Sleep(waitMs);
+    }else{
+        require(std::fgets(code,sizeof code,stdin)!=nullptr,"read room link");
+        Ice::JoinClock clock{};
+        pasted=GetTickCount();
+        clock.start(pasted);
+        require(Ice::joinRoom(code,stun),"join by room link");
+        SecureZeroMemory(code,sizeof code);
+        for(;;){
+            const unsigned now=GetTickCount();
+            if(!clock.remaining(now)){
+                require(clock.retry(now) && Ice::retryRoomRoute(clock.remaining(now)),"automatic route retry");
+                continue;
+            }
+            const auto state=Ice::phase();
+            if(state==Ice::Phase::Connected)break;
+            require(state!=Ice::Phase::Failed || !clock.remaining(GetTickCount()),"shared route failed early");
+            Sleep(2);
+        }
+        require(clock.retrying==(waitMs>Ice::roomCheckMs),"expected join attempt");
+        require(Ice::keep() && Ice::sharedGuest() && Ice::count()==1,"shared route");
+        require(!Ice::retryRoomRoute(Ice::roomRetryWindowMs),"no retry after admission");
+    }
+    SecureZeroMemory(code,sizeof code);
+    return pasted;
+}
+void exercise(bool hostRole,bool longPassword,int guestCount,const char *destination,bool ice,bool stun,bool gaps,bool deny,bool room,unsigned waitMs){
     const std::string synthetic=longPassword?std::string(1024*1024,'A'):std::string{};
     WSADATA wsa{};
     require(!WSAStartup(MAKEWORD(2,2),&wsa),"Winsock");
     Endpoint here{},peer{};
     char hostText[32]{};
+    DWORD pasted=0,routeMs=0,verifiedMs=0;
     if(ice){
         if(hostRole){require(prepare(),"host adapter");setListed(false);}
         else refresh();
         const int links=hostRole?guestCount:1;
         require(links>0 && links<seats,"guest count");
-        for(int i=0;i<links;++i)if(!pairIce(hostRole,stun,deny)){
+        if(room){
+            pasted=shareRoom(hostRole,stun,waitMs);
+            if(!hostRole)routeMs=GetTickCount()-pasted;
+        }
+        else for(int i=0;i<links;++i)if(!pairIce(hostRole,stun,deny)){
             require(deny,"expected block test");
             Ice::reset();stop();WSACleanup();
             std::puts("{\"blocked\":true}");
             return;
         }
-        require(Ice::count()==links,"all direct links connected");
+        if(!room)require(Ice::count()==links,"all direct links connected");
         here.ip=INADDR_LOOPBACK;peer=Ice::host;
     }else if(hostRole){
         require(prepare(),"active local adapter");
@@ -211,6 +263,7 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
                 "room loading bit");
     }
     std::set<unsigned> finished;
+    unsigned routes[seats]{};
     bool requested=false,submitted=false;
     unsigned replies=0, offers=0, exchanges=0, records=0;
     unsigned delayed=0, skipped=0;
@@ -220,6 +273,7 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
         require(send.run([&]{return secureSend(to,msg,payloadSize);}),"DTLS write");
     };
     while(GetTickCount()-beganAt<25000){
+        if(room && hostRole)Ice::service(seats-1);
         auto phase=tick.run([]{secureTick();return secureState();});
         require(phase!=SecureState::Failed,"secure state");
         if(phase==SecureState::Password){
@@ -228,6 +282,13 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
             submitted=true;
         }
         if(!hostRole && !requested && secureReady(peer)){
+            if(room){
+                // A plaintext control from the selected address cannot close
+                // a live DTLS room or switch its state.
+                auto end=roomMessage(RoomType::Ended,1,zombies);
+                require(!secureReceive(peer,end.data(),int(end.size()),int(end.size())) &&
+                    secureReady(peer) && secureState()==SecureState::Ready,"reject bare close");
+            }
             require(submitted==longPassword && requestRoom(peer),"authenticated room request");
             requested=true;
         }
@@ -242,6 +303,7 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
             require(v.inProgress && v.session && v.server.players==1 && v.players[0].loading==longPassword &&
                 v.players[0].rank==roster.players[0].rank &&
                 !std::strcmp(v.players[0].name,"Host1"),"private roster");
+            if(room && !verifiedMs)verifiedMs=GetTickCount()-pasted;
             if(GetTickCount()-sentAt>=100){
                 sentAt=GetTickCount();
                 Bytes payload[payloadSize];
@@ -290,6 +352,14 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
             }
             // Only this local fixture drops incoming records. Its test messages
             // retry after 100 ms, unlike the game's time-sensitive UDP input.
+            if(room && gaps && !hostRole && !verifiedMs){
+                // Simulate a poor downstream path during admission as well:
+                // lose the first hello and the first encrypted roster reply.
+                if((n==sizeof(Hello) && offers==1) || (wire[0]==23 && records==1)){
+                    ++skipped;continue;
+                }
+                ++delayed;Sleep(80+(offers+exchanges+records)%41);
+            }
             if(gaps && !hostRole && wire[0]==23){
                 if(records%11==0){++skipped;continue;}
                 if(records%7==0){++delayed;Sleep(12+(records%19));}
@@ -299,25 +369,31 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
             require(secureReady(remote),"only deliver after handshake");
             if(roomPacket(reinterpret_cast<unsigned char*>(&from.sin_addr.s_addr),remote.port,wire,plain))continue;
             require(plain==int(payloadSize),"game packet size");
-            if(ice)require(getRoomInt(wire+4)==(hostRole?remote.ip-Ice::host.ip:unsigned(guestCount)),
+            if(room && hostRole){
+                unsigned id=getRoomInt(wire+4);
+                require(id>0 && id<=unsigned(guestCount),"guest number");
+                for(unsigned i=1;i<seats;i++)if(i!=id)require(routes[i]!=remote.ip,"shared route collision");
+                if(!routes[id])routes[id]=remote.ip;
+                require(routes[id]==remote.ip,"guest changed route");
+            }else if(ice)require(getRoomInt(wire+4)==(hostRole?remote.ip-Ice::host.ip:unsigned(guestCount)),
                            "message delivered to its own ICE guest");
             for(int j=ice?8:4;j<plain;++j)require(wire[j]==90,"game payload contents");
             const unsigned sequence=getRoomInt(wire);
-            // For gap tests the last reply can itself be dropped. Keep
-            // responding until the guest confirms receipt of all echoes.
-            if(hostRole && gaps && sequence==echoCount+1){
-                finished.insert(remote.ip);
+            // Do not close the host socket while the last reply is still in
+            // flight. Confirm delivery per UDP port (or per virtual ICE peer).
+            if(hostRole && sequence==echoCount+1){
+                finished.insert(ice?remote.ip:remote.port);
                 continue;
             }
             require(sequence && sequence<=echoCount,"echo sequence");
             if(hostRole){
                 transmit(remote,wire);
-                if(!gaps && sequence==echoCount)finished.insert(ice?remote.ip:remote.port);
             }else if(sequence==replies+1){
                 ++replies;
-                if(gaps && replies==echoCount){
+                if(replies==echoCount){
                     putRoomInt(wire,echoCount+1);
                     transmit(peer,wire);
+                    break;
                 }
                 sentAt=GetTickCount()-100;
             }
@@ -332,6 +408,10 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
     require(offers && exchanges>=2 && records>=echoCount,"missing control or application records");
     if(gaps && !hostRole)require(skipped>=4 && delayed>=5,"exercise loss and delay");
     std::printf("{\"skipped\":%u,\"delayed\":%u,",skipped,delayed);
+    if(room && !hostRole){
+        require(verifiedMs && verifiedMs>=routeMs,"timing includes route and verified roster");
+        std::printf("\"route_ms\":%lu,\"verified_ms\":%lu,",routeMs,verifiedMs);
+    }
     std::printf("\"hello_rx\":%u,\"pake_rx\":%u,\"app_rx\":%u,",offers,exchanges,records);
     std::printf("\"first_reply_ms\":%lu,\"elapsed_ms\":%lu,\"tick_max_us\":%.2f,"
         "\"receive_max_us\":%.2f,\"send_max_us\":%.2f,\"ticks\":%u,\"reads\":%u,\"writes\":%u}\n",
@@ -351,5 +431,6 @@ int main(int argc,char **argv){
     const bool ice=std::strstr(argv[2],"ice")!=nullptr;
     const int countOrGuestIndex=(host || ice)?std::atoi(argv[3]):0;
     qa::exercise(host,!!std::strstr(argv[2],"long"),countOrGuestIndex,argv[3],ice,
-                 !!std::strstr(argv[2],"stun"),!!std::strstr(argv[2],"gaps"),!!std::strstr(argv[2],"deny"));
+                 !!std::strstr(argv[2],"stun"),!!std::strstr(argv[2],"gaps"),!!std::strstr(argv[2],"deny"),
+                 !!std::strstr(argv[2],"shared"),std::strstr(argv[2],"delayed")?NexoLan::Ice::roomCheckMs+2000u:0u);
 }

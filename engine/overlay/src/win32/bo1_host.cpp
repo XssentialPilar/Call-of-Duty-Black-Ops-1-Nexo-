@@ -28,7 +28,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
     auto run=image ? reinterpret_cast<Entry>(GetProcAddress(image,"BO1_RunLocal")) : nullptr;
     using Version=unsigned (__cdecl *)();
     auto version=image ? reinterpret_cast<Version>(GetProcAddress(image,"BO1_RuntimeVersion")) : nullptr;
-    if (!run || !version || version()!=(mp?0x01020502u:0x01020501u)) {
+    if (!run || !version || version()!=(mp?0x01030002u:0x01030001u)) {
         if (!mp && !GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0))
             MessageBoxW(nullptr,L"No se pudo cargar el modo local. Verifica NexoBO1 y las dependencias con el instalador.",
                         L"Call of Duty: Black Ops",MB_OK|MB_ICONERROR);

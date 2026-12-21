@@ -11,6 +11,7 @@
 #ifdef BO1_LOCAL_MODULES
 #include "bo1_secure.h"
 #include "bo1_return.h"
+#include "bo1_guestid.h"
 #endif
 
 // Owned by win_net.cpp. Never replace or rebind the gameplay socket.
@@ -66,10 +67,14 @@ struct RoomProbe {
         // ICE can finish before the host has loaded the map. Keep the
         // normal retry interval and freshness rules for an existing roster.
         if(answered)return fresh(now);
+#ifdef BO1_LOCAL_MODULES
+        if(virtualPeer(peer.ip) && Ice::sharedGuest() && !gameTransportOwned())
+            return now-since<Ice::roomJoinMaxMs;
+#endif
         return now-since<(virtualPeer(peer.ip)?90000u:roomWaitMs);
     }
 };
-struct RoomQuestion { Endpoint from{},to{}; uint32_t ticket=0,received=0; };
+struct RoomQuestion { Endpoint from{},to{}; uint32_t ticket=0,received=0; char alias[maxName+1]{}; };
 struct RoomInbox {
     RoomQuestion questions[limit(false)]{};
     int count=0;
@@ -126,7 +131,12 @@ void pollRoom(uint32_t now){
             inbox.ready=false;
             probe.ticket=0;
         }
-        if(now-probe.sent>=(probe.answered?roomRefreshMs:roomRetryMs)){
+        unsigned next=probe.answered?roomRefreshMs:roomRetryMs;
+#ifdef BO1_LOCAL_MODULES
+        // Recover a lost first roster quickly, without increasing steady traffic.
+        if(!probe.answered && Ice::sharedGuest() && !gameTransportOwned() && now-probe.since<2000u)next=200;
+#endif
+        if(now-probe.sent>=next){
             probe.sent=now;
             if(!probe.ticket)probe.ticket=nextRoomId();
             inbox.expected=probe.peer;
@@ -134,7 +144,14 @@ void pollRoom(uint32_t now){
             transmit=true;
         }
     }
-    if(transmit)sendRoom(probe.peer,roomRequest(probe.peer,probe.ticket,zombies));
+    if(transmit){
+        auto request=roomRequest(probe.peer,probe.ticket,zombies);
+#ifdef BO1_LOCAL_MODULES
+        if(Ice::sharedGuest() && !gameTransportOwned() && validName(Lobby::nick))
+            std::memcpy(request.data()+24,Lobby::nick,std::strlen(Lobby::nick));
+#endif
+        sendRoom(probe.peer,request);
+    }
 }
 void answerRooms(const Server &server,const RoomInfo *room,uint32_t now){
     RoomQuestion requests[limit(false)];
@@ -157,10 +174,29 @@ void answerRooms(const Server &server,const RoomInfo *room,uint32_t now){
         if(!virtualPeer(q.from.ip) && q.to.port!=server.address.port)continue;
         view.server.address=q.to;
 #ifdef BO1_LOCAL_MODULES
+        if(Lobby::host() && Ice::sharedHost() && q.alias[0]){
+            bool known=false;
+            int free=-1;
+            for(int j=Lobby::last.server.players;j<seats;++j){
+                auto &v=Lobby::visitors[j];
+                if(v.endpoint==q.from){known=true;break;}
+                if(!v.present && free<0)free=j;
+            }
+            if(!known && free>=0){
+                RoomPlayer player{};
+                char numbered[maxName+1]{};
+                strcpy_s(player.name,GuestId::assigned(q.alias,free,numbered));
+                Lobby::remember(free,q.from,player);
+            }
+        }
         Lobby::heard(q.from,now);
 #endif
         RoomPacket reply{};
-        if(!accepting())reply=roomMessage(RoomType::Closed,q.ticket,zombies);
+        if(!accepting()
+#ifdef BO1_LOCAL_MODULES
+           && !Ice::inParty(q.from.ip)
+#endif
+        )reply=roomMessage(RoomType::Closed,q.ticket,zombies);
         else if(!room || !roomResponse(view,q.ticket,zombies,reply))continue;
         sendRoom(q.from,reply);
     }
@@ -303,13 +339,18 @@ bool roomPacket(const unsigned char *ip,unsigned port,const unsigned char *data,
     const uint32_t now=GetTickCount();
     if(hosting()){
         Endpoint to{};
-        if(!readRoomRequest(data,size,zombies,to) || !localTarget(to,from))return true;
+        char alias[maxName+1]{};
+        if(!readRoomRequest(data,size,zombies,to,virtualPeer(from.ip)?alias:nullptr) || !localTarget(to,from))return true;
         std::lock_guard<std::mutex> guard(roomLock);
         if(!hosting())return true;
         // At most one answer per endpoint per server poll, bounded even
         // when multiple controllers and clients share a single address.
         for(int i=0;i<inbox.count;++i)if(inbox.questions[i].from==from)return true;
-        if(inbox.count<limit(false))inbox.questions[inbox.count++]={from,to,getRoomInt(data+12),now};
+        if(inbox.count<limit(false)){
+            auto &question=inbox.questions[inbox.count++];
+            question={from,to,getRoomInt(data+12),now};
+            strcpy_s(question.alias,alias);
+        }
     }else{
         std::lock_guard<std::mutex> guard(roomLock);
         if(inbox.ticket && inbox.expected==from &&
@@ -326,11 +367,11 @@ void cancelRoom(){
     std::lock_guard<std::mutex> guard(roomLock);
     inbox={};
 }
-bool requestRoom(Endpoint peer){
+static bool probeRoom(Endpoint peer){
 #ifdef BO1_LOCAL_MODULES
     if(!secureReady(peer))return false;
 #endif
-    if(!listening || !peer.port || peer.port>65535 || !nearby(peer.ip))return false;
+    if(!peer.port || peer.port>65535 || !nearby(peer.ip))return false;
     const uint32_t now=GetTickCount();
     if(probe.peer==peer && probe.active(now))return true;
     cancelRoom();
@@ -339,6 +380,18 @@ bool requestRoom(Endpoint peer){
     probe.sent=now-roomRetryMs;
     pollRoom(now);
     return true;
+}
+bool requestRoom(Endpoint peer){
+    return listening && probeRoom(peer);
+}
+// A lost final snapshot must not strand an active player. Poll only the
+// authenticated game peer, without opening a discovery socket. join() clears
+// the old browser ticket, so a late pre-game reply cannot end this match.
+bool pollHostReturn(Endpoint peer){
+    if(listening || hosting() || !probeRoom(peer))return false;
+    pollRoom(GetTickCount());
+    const auto *room=roomInfo(peer);
+    return room && room->inLobby;
 }
 const RoomInfo *roomInfo(Endpoint peer){
     return peer==probe.peer && !probe.closed && probe.fresh(GetTickCount()) ? &probe.view : nullptr;
@@ -354,6 +407,14 @@ void setJoinInProgress(bool enabled){lateJoin.store(enabled);}
 void markInProgress(){if(hosting())runningMatch.store(true);}
 bool inProgress(){return runningMatch.load();}
 bool accepting(){return !hosting() || !inProgress() || lateJoin.load();}
+bool acceptsPlayer(const unsigned char *ip){
+    if(accepting())return true;
+#ifdef BO1_LOCAL_MODULES
+    return ip && Ice::inParty(uint32_t(ip[0])<<24 | uint32_t(ip[1])<<16 | uint32_t(ip[2])<<8 | ip[3]);
+#else
+    return false;
+#endif
+}
 bool allow(const unsigned char *ip) {
     if(!hosting())return true;
     return nearby(uint32_t(ip[0])<<24 | uint32_t(ip[1])<<16 | uint32_t(ip[2])<<8 | ip[3]);

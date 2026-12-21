@@ -1,6 +1,6 @@
 [Nexo BO1](../README.md) / Developer guide
 
-# Build Nexo BO1 1.2.9
+# Build Nexo BO1 1.3.0
 
 The release uses a **pinned upstream tree plus Nexo's changes**. The preparation step retrieves [OpenBLOPS-NX at f4231e4](https://github.com/HDErick/OpenBLOPS-NX/tree/f4231e41fcef1cb565462d90a49d83ef75195a62), applies the subsystem patches in filename order and copies the added source files. This keeps both the precise base and the local changes identifiable.
 
@@ -19,7 +19,7 @@ The release was built on Windows with Visual Studio 2026, MSVC 19.51, Windows SD
 
 ## Compile the modules
 
-From the root of the 1.2.9 source tree, run these commands in PowerShell.
+From the root of the 1.3.0 source tree, run these commands in PowerShell.
 
 ```powershell
 $Out = 'C:\NexoBuild'
@@ -91,7 +91,7 @@ Steam libraries use a separate `NexoBO1.exe`. Elsewhere the launcher preserves t
 
 ## Installer localization
 
-Update the installer, launcher and both engine modules together. The launcher checks the release and mode exported by each engine before passing control to it. The packager derives the installer filename from the manifest and checks the file and product versions of the launcher, installer and test harness. See [LAN validation](validation-1.2.9.md) and [earlier local checks](validation-1.1.0.md).
+Update the installer, launcher and both engine modules together. The launcher checks BO1_RuntimeVersion before handing off to either engine. For 1.3.0 the Story module returns `0x01030001` and Multiplayer returns `0x01030002`. The packager derives the installer filename from the manifest and checks the file and product versions of the launcher, installer and test harness. See [LAN validation](validation-1.3.0.md) and [earlier local checks](validation-1.1.0.md).
 
 - [Languages and messages](../installer/Localization.cs) map the current Windows user's UI language to a bundled catalog. The language selector keeps the override in memory. Workers report message keys and arguments so changing language can redraw the active status without running the operation again.
 - [Main window](../installer/Ventana.cs) and [dialogs](../installer/Dialogs.cs) share the same language. The file picker, prompts and actions all use bundled strings. Windows and DirectX own any external permission and setup dialogs.
@@ -171,7 +171,7 @@ The renderer integrates the embedded image in premultiplied alpha at the target 
 
 Build `tools/tests/player_badges.cpp` as C++17 with assertions enabled. Run it to check row alignment, separation, diagonal edges, transparency and padded texture rows. In both Zombies and Multiplayer QA runs, compare the reported `target` and `texture` sizes for each seat. A single mip level indicates the exact-size path. The PNG previews illustrate the source artwork. Use the in-game captures to inspect runtime filtering.
 
-Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](validation-1.2.9.md) for expected behavior.
+Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](validation-1.3.0.md) for expected behavior.
 
 The harness also checks locale matching, interface changes during a simulated busy state, nested errors and manual file selection. It captures the main window, file picker and both confirmations in all 14 languages. Treat the resulting screenshots as private until you check the paths and drive names.
 

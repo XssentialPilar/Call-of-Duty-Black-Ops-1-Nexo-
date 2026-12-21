@@ -42,7 +42,8 @@ static void guestLobby(const char *a,bool pad){
     const char *help[]={canJoin?(es?"Entrar en la partida.":"Join the match."):
         waiting?(es?"El anfitrion inicia la partida.":"The host starts the next match."):
         full?(es?"No quedan plazas libres.":"No open slots."):
-        !secure || closed?(es?"Volver a la lista de partidas.":"Return to the match list."):
+        closed?(es?"Ingreso en curso desactivado.":"Joining in progress is disabled."):
+        !secure?(es?"Sin respuesta del anfitrion.":"No response from the host."):
         (es?"Consultando al anfitrion.":"Checking with the host."),
         es?"Editar tus clases.":"Edit your classes.",es?"Elegir tus rachas.":"Choose your killstreaks.",
         es?"Mostrar tu nivel, insignia o ambos.":"Show your level, icon or both."};

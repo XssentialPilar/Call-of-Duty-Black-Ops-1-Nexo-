@@ -21,6 +21,7 @@ namespace bank {
  X(GetNumJoystickAxes) X(GetNumJoystickButtons) X(GetNumJoystickHats) X(SetGamepadMapping) \
  X(GamepadHasSensor) X(SetGamepadSensorEnabled) X(GetGamepadSensorData) X(SetHint) X(InitSubSystem) X(QuitSubSystem) X(AddGamepadMappingsFromFile) \
  X(SetJoystickEventsEnabled) X(SetGamepadEventsEnabled) X(UpdateGamepads) X(GetGamepads) X(free) \
+ X(GetGamepadJoystick) X(GetJoystickName) X(GetRealGamepadType) X(GetGamepadSteamHandle) \
  X(OpenGamepad) X(CloseGamepad) X(GamepadConnected) X(GetGamepadSerial) X(GetGamepadPath) \
  X(GetGamepadVendor) X(GetGamepadProduct) X(GetGamepadName) X(GetGamepadType) X(GetGamepadButton) X(GetGamepadAxis) X(RumbleGamepad) X(SetGamepadLED) X(GetGamepadProperties) X(GetBooleanProperty)
 #define PAD_MEMBER(n) decltype(&SDL_##n) n{};
@@ -30,7 +31,7 @@ struct Device {
     SDL_Gamepad *handle;
     SDL_JoystickID id;
     unsigned identity;
-    Family family;
+    PadModel model;
     DWORD stop;
     bool intent;
     bool active;
@@ -69,12 +70,17 @@ static bool init() {
 #undef PAD_API
     // SDL logical south/east/west/north must retain physical positions.
     api.SetHint("SDL_GAMECONTROLLER_USE_BUTTON_LABELS","0");
+    // Keep Xbox on SDL's Windows Raw Input/XInput backend. Correlation
+    // provides the real device information without opening a second pad.
+    api.SetHint(SDL_HINT_JOYSTICK_RAWINPUT_CORRELATE_XINPUT,"1");
+    api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_JOY_CONS,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH2,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_COMBINE_JOY_CONS,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK,"1");
+    api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM_HORI,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS3,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS3_SIXAXIS_DRIVER,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4,"1");
@@ -118,11 +124,16 @@ static void attach(SDL_JoystickID id) {
     }
     if(idx<0) {api.CloseGamepad(h);return;}
     auto &dev=pad[idx];
-    dev={h,id,identity,model(v,p,api.GetGamepadType(h),api.GetGamepadName(h)),0,false,true};
+    // Resolve the model once per attachment. Never keep SDL-owned names
+    // or query the driver from the renderer.
+    auto *joystick=api.GetGamepadJoystick(h);
+    const auto profile=identify(v,p,api.GetRealGamepadType(h),api.GetGamepadType(h),
+        joystick?api.GetJoystickName(joystick):nullptr,api.GetGamepadName(h),api.GetGamepadSteamHandle(h)!=0);
+    dev={h,id,identity,profile,0,false,true};
     dev.gyroAvailable=api.GamepadHasSensor(h,SDL_SENSOR_GYRO);
-    dev.rgb=(dev.family==DS4 || dev.family==DualSense) && api.GetBooleanProperty(
+    dev.rgb=(dev.model.family==DS4 || dev.model.family==DualSense) && api.GetBooleanProperty(
         api.GetGamepadProperties(h),SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN,false);
-    if(dev.family==DualSense && v==0x054c && (p==0x0ce6 || p==0x0df2))
+    if(dev.model.family==DualSense && v==0x054c && (p==0x0ce6 || p==0x0df2))
         dev.sendEffect=reinterpret_cast<decltype(&SDL_SendGamepadEffect)>(GetProcAddress(lib,"SDL_SendGamepadEffect"));
     dev.colour=~0u;
 }
@@ -180,7 +191,10 @@ static void update(DWORD now) {
     for(auto &d:pad) {
         if(d.handle && !api.GamepadConnected(d.handle)) {
             api.CloseGamepad(d.handle);
-            d.handle=nullptr;d.intent=false;d.stop=0;d.held=0;d.active=false;
+            // Keep only the reconnect key, never a previous pad's prompts,
+            // sensor availability, vibration schedule or trigger state.
+            const auto identity=d.identity;
+            d={};d.identity=identity;
             nextScan=0;
         }
         if(!d.handle) full=false;
@@ -232,17 +246,17 @@ static DWORD read(int i,XINPUT_STATE *state) {
             SDL_GAMEPAD_BUTTON_LEFT_PADDLE2,SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2};
         constexpr WORD alias[]={XINPUT_GAMEPAD_A,XINPUT_GAMEPAD_B,XINPUT_GAMEPAD_X,XINPUT_GAMEPAD_Y,0,0,0,0,0,0,
             XINPUT_GAMEPAD_LEFT_THUMB,XINPUT_GAMEPAD_RIGHT_THUMB};
-        for(int j=0;j<rearKeys(d.family);++j)
+        for(int j=0;j<rearKeys(d.model.family);++j)
             if(api.GetGamepadButton(h,paddles[j]))g.wButtons|=alias[rearAlias[j]];
         // SDL maps the two pad clicks to touchpad (left) and misc2 (right).
         // Never fire an action from finger contact. Steam/QAM stay with the OS.
-        if(twinPads(d.family)){
+        if(twinPads(d.model.family)){
             if(api.GetGamepadButton(h,SDL_GAMEPAD_BUTTON_TOUCHPAD))g.wButtons|=XINPUT_GAMEPAD_LEFT_THUMB;
             if(api.GetGamepadButton(h,SDL_GAMEPAD_BUTTON_MISC2))g.wButtons|=XINPUT_GAMEPAD_RIGHT_THUMB;
         }
         // Share/Create and View are SDL Back. PlayStation also supports a
         // physical click of the pad, never finger motion or a mere touch.
-        if((d.family==DS4 || d.family==DualSense) && api.GetGamepadButton(h,SDL_GAMEPAD_BUTTON_TOUCHPAD))
+        if((d.model.family==DS4 || d.model.family==DualSense) && api.GetGamepadButton(h,SDL_GAMEPAD_BUTTON_TOUCHPAD))
             g.wButtons|=XINPUT_GAMEPAD_BACK;
         auto axis=[h](SDL_GamepadAxis a) {return api.GetGamepadAxis(h,a);};
         auto invert=[](int y) {return SHORT(y==-32768 ? 32767 : -y);};
@@ -282,38 +296,14 @@ bool toggleMotion(int p){
 }
 bool intent(int p) { return unsigned(p)<4 && bank::pad[p].intent; }
 const char *modelName(int p) {
-    if(unsigned(p)>=4) return "Keyboard";
-    auto &d=bank::pad[p];
-    if(!d.handle) return "Controller";
-    auto &api=bank::api;
-    auto product=api.GetGamepadProduct(d.handle);
-    const auto vendor=api.GetGamepadVendor(d.handle);
-    if(vendor==0x045e) switch(product){
-        case 0x0b12: case 0x0b13: return "Xbox Series";
-        case 0x02d1: case 0x02dd: case 0x02ea: case 0x02fd: case 0x0b20: return "Xbox One";
-        case 0x028e: case 0x02a1: return "Xbox 360";
-    }
-    if(vendor==0x054c) switch(product) {
-        case 0x09cc:return "DualShock 4 V2";
-        case 0x0ba0:return "DS4 Adapter";
-        case 0x0df2:return "DualSense Edge";
-    }
-    if(d.family>=SwitchPro && d.family<FamilyCount){
-        constexpr const char *names[]={"Switch Pro","Joy-Con Pair","Switch 2 Pro","Joy-Con 2 Pair","Wii U Pro","Wii U GamePad",
-            "Steam Deck","Steam Controller","Steam Controller 2"};
-        return names[d.family-SwitchPro];
-    }
-    if(d.family==DS4) return "DualShock 4";
-    if(d.family==DualSense) return "DualSense";
-    if(d.family==DS3) return vendor==0x054c?"PS3":"Classic PS";
-    auto type=api.GetGamepadType(d.handle);
-    if(type==SDL_GAMEPAD_TYPE_XBOXONE) {
-        auto *s=api.GetGamepadName(d.handle);
-        return s && strstr(s,"Series")?"Xbox Series":"Xbox One";
-    }
-    return type==SDL_GAMEPAD_TYPE_XBOX360?"Xbox 360":"Controller";
+    if(unsigned(p)>=4)return "Keyboard";
+    const auto &d=bank::pad[p];
+    return d.handle?d.model.name:"Controller";
 }
-Family detected(int p) {return unsigned(p)<4 ? bank::pad[p].family : Xbox;}
+int detectedLayout(int p){
+    return unsigned(p)<4 && bank::pad[p].handle?bank::pad[p].model.page:0;
+}
+Family detected(int p) {return unsigned(p)<4 ? bank::pad[p].model.family : Xbox;}
 // SDL owns the HID transport. One colour per physical device, even when
 // the active viewport changes several times between two input updates.
 void light(int p,int seat,int health,bool damage,bool paused,bool foreground,DWORD now){
@@ -433,7 +423,7 @@ bool testDevices(int port,bool down,bool start,int testButton) {
                 for(int j=0;j<4;++j)if(i!=j && (samples[j][0] || samples[j][1]))return false;
                 mix.tick(300+right.duration,send);
                 if(samples[i][0] || samples[i][1])return false;
-                if(pad[i].family==DS4 || pad[i].family==DualSense){
+                if(pad[i].model.family==DS4 || pad[i].model.family==DualSense){
                     const DWORD t=GetTickCount();
                     auto verify=[&](int ms,int hp,bool hit,bool paused,bool visible,unsigned rgb){
                         light(i,i,hp,hit,paused,visible,t+ms);

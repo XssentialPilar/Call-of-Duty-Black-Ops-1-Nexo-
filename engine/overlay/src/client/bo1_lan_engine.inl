@@ -5,6 +5,7 @@
 // The game server still owns admission, protocol compatibility and snapshots.
 #include <client/bo1_lan.h>
 #include <client/bo1_return.h>
+#include <client/bo1_p2p.h>
 #include <client/bo1_guestid.h>
 #include <client/bo1_secure.h>
 #include <client/bo1_survivors.h>
@@ -89,10 +90,23 @@ int expected(){
 int originalCapacity(){return hosting()?original:0;}
 void Lobby::leave(){
     if(!waiting() || gameTransportOwned())return;
+    // Only an explicit exit from the retained lobby ends the invitation.
+    // Ending a map keeps these DTLS sessions intact for the next round.
+    if(host() && Ice::sharedHost()){
+        const auto end=roomMessage(RoomType::Ended,1,zombies);
+        // Also notify verified players who are still entering their name.
+        for(unsigned i=1;i<seats;++i){
+            const Endpoint dest{Ice::host.ip+i,Ice::host.port};
+            if(secureReady(dest))secureSend(dest,end.data(),end.size());
+        }
+    }else if(guest() && Ice::sharedGuest() && secureReady(peer)){
+        const auto left=roomMessage(RoomType::Left,1,zombies);
+        secureSend(peer,left.data(),left.size());
+    }
     secureStop();stop();reset();
     reportTransport("lobby left");
 }
-static bool played=false;
+static bool played=false,returnQueued=false;
 static unsigned probeTick=0;
 static void releaseHost(){
     char stamp[25]{};
@@ -135,6 +149,7 @@ void finish(){
         // still need DTLS for SV_FinalMessage and the disconnect packets.
         if(!closing){
             closing=true;
+            Ice::clearParty();
             setListed(false);
             setJoinInProgress(false);
             markInProgress();
@@ -146,6 +161,10 @@ void finish(){
 }
 void start(const char *map,int localSeats){
     if(!CL_SplitScreenCanStartMap(map))return;
+    Ice::clearParty();
+    if(Ice::sharedHost() && Lobby::host()){
+        for(const auto &v:Lobby::visitors)if(v.present && secureReady(v.endpoint))Ice::includePlayer(v.endpoint);
+    }
     Lobby::reset();
     gameOwner.store(GameOwner::Host);
     closing=false;
@@ -175,7 +194,7 @@ void join(Endpoint peer,const char *map,const char *name){
     if(!nearby(peer.ip) || !peer.port || peer.port>65535)return;
     char dest[32];
     peer.format(dest);
-    played=false;Lobby::reset();
+    played=returnQueued=false;probeTick=GetTickCount();Lobby::reset();
     gameOwner.store(GameOwner::Guest);
     reportTransport("guest acquired");
     stop();
@@ -210,22 +229,46 @@ bool takeGameJoin(const char *address,const char *ticket){
     reportTransport("guest launch");
     return true;
 }
+bool retainOnHostDisconnect(){
+    if(gameOwner.load()!=GameOwner::Guest || !joined || pendingJoin[0] ||
+       !guestChannelMatches(0) || !secureReady(destination))return false;
+    // A normal host shutdown can arrive before the first active snapshot.
+    returnQueued=true;
+    return true;
+}
 static void retireGuest(){
     // connect first tears down the frontend. Once the command has run,
     // wait for the real remote channel to end, even in a menu or on timeout.
     if(pendingJoin[0] && GetTickCount()-queued<90000)return;
-    if(CL_GetLocalClientConnectionState(0)==CA_ACTIVE && guestChannelMatches(0) && !Com_IsMenuLevel(nullptr)){
-        const int slot=CL_GetLocalClientConnection(0)->clientNum;
-        if(slot>=0 && slot<seats){
+    const auto state=CL_GetLocalClientConnectionState(0);
+    if(state>=CA_CONNECTING && !clientConnections)return;
+    if(state>=CA_CONNECTING && guestChannelMatches(0)){
+        const auto *clc=CL_GetLocalClientConnection(0);
+        const int slot=clc->clientNum;
+        if(state==CA_ACTIVE && !Com_IsMenuLevel(nullptr) && slot>=0 && slot<seats){
             played=true;
             Lobby::seat=slot;
         }
+        // Cover slow loads too. Silence alone never ends a map. Require the
+        // host's current, authenticated Lobby reply before leaving gameplay.
+        const auto now=GetTickCount();
+        if(!returnQueued && now-queued>=900 && unsigned(cls.realtime)-unsigned(clc->lastPacketTime)>=900 &&
+           now-probeTick>=100){
+            probeTick=now;
+            if(pollHostReturn(destination)){
+                reportTransport("guest confirmed host return");
+                // Disconnect unwinds nonlocally. Execute it only after the
+                // directory frame has released its reentry guard.
+                returnQueued=true;
+                Cbuf_AddText(0,"disconnect\n");
+            }
+        }
+        return;
     }
-    if(CL_GetLocalClientConnectionState(0)>=CA_CONNECTING && (!clientConnections || guestChannelMatches(0)))return;
     // Native reconnect uses this string verbatim. It cannot reopen a LAN
     // match without repeating discovery and authentication.
     if(guestDestination(cls.servername))cls.servername[0]=0;
-    if(played && secureReady(destination)){
+    if((played || returnQueued) && secureReady(destination)){
         Lobby::side.store(Lobby::Side::Guest);
         Lobby::peer=destination;
         I_strncpyz(Lobby::nick,partyNames.text[0],sizeof Lobby::nick);
@@ -239,6 +282,10 @@ static void retireGuest(){
     reportTransport("guest released");
 }
 void frame(){
+    if(Ice::sharedHost()){
+        const auto locals=(std::max)(1,Lobby::last.server.players);
+        Ice::service(accepting()?seats-locals:0);
+    }
     secureTick();
     if(Lobby::guest()){
         const auto peer=Lobby::peer;

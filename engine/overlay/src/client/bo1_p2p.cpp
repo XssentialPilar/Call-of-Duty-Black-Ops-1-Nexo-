@@ -1,4 +1,4 @@
-// Each invitation represents a single guest PC. Only ICE carries UDP bytes.
+// Each PC has a separate ICE route, even with a shared room invitation.
 // Neither STUN nor an invitation code is a substitute for the DTLS handshake.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -144,6 +144,8 @@ struct LinkIce {
     std::atomic<bool> gathered{false};
     bool hosting=false,started=false,stun=false,established=false;
     uint32_t created=GetTickCount(),checking=0,serial=0;
+    unsigned checkLimit=roomCheckMs;
+    bool checkFailed=false; // Latched on the menu thread, never by a transport callback.
     Secret secret{};
     Byte id[12]{};
     char remote[JUICE_MAX_SDP_STRING_LEN]{};
@@ -191,15 +193,16 @@ struct LinkIce {
 };
 std::mutex routes;
 std::unique_ptr<LinkIce> pending;
-std::unique_ptr<LinkIce> peers[16];
+std::unique_ptr<LinkIce> peers[seats];
+std::atomic<bool> roomHost{false},roomGuest{false};
 std::atomic<unsigned> liveMask{0};
 unsigned roundRobin=0;
 int slot(uint32_t ip){return int(ip-host.ip);}
 LinkIce *route(Endpoint ep){
-    return virtualPeer(ep.ip) && ep.port==host.port ? peers[slot(ep.ip)].get() : nullptr;
+    return virtualPeer(ep.ip) && slot(ep.ip)<seats && ep.port==host.port ? peers[slot(ep.ip)].get() : nullptr;
 }
 }
-bool active(){return liveMask.load()!=0;}
+bool active(){return roomHost.load() || liveMask.load()!=0;}
 bool live(uint32_t ip){return virtualPeer(ip) && (liveMask.load()&(1u<<slot(ip)))!=0;}
 int count(){
     std::lock_guard<std::mutex> guard(routes);
@@ -220,16 +223,26 @@ struct Exchange {
     Grant *grant=nullptr;
     unsigned failures=0;
     bool opened=false,receipt=false;
+    // Only while a shared join is pending. Never re-read the OS clipboard.
+    char sharedCode[maxCode]{};
+    char displayed[maxCode]{};
+    Phase displayedStage=Phase::Idle;
+    void clearDisplay(){
+        SecureZeroMemory(displayed,sizeof displayed);
+        displayedStage=Phase::Idle;
+    }
     ~Exchange(){
+        SecureZeroMemory(sharedCode,sizeof sharedCode);
+        clearDisplay();
         SecureZeroMemory(tokens,sizeof tokens);
         SecureZeroMemory(reply.data(),reply.size());
     }
 };
 std::unique_ptr<Exchange> exchange;
-bool gather(LinkIce &p){
+bool gather(LinkIce &p,bool mux=false,const char *user=nullptr,const char *pwd=nullptr,const char *remote=nullptr){
     juice_set_log_level(JUICE_LOG_LEVEL_NONE);
     juice_config_t config{};
-    config.concurrency_mode=JUICE_CONCURRENCY_MODE_POLL;
+    config.concurrency_mode=mux?JUICE_CONCURRENCY_MODE_MUX:JUICE_CONCURRENCY_MODE_POLL;
     if(p.stun){config.stun_server_host="stun.cloudflare.com";config.stun_server_port=3478;}
     config.user_ptr=&p;
     config.cb_state_changed=[](juice_agent_t*,juice_state_t s,void *u){static_cast<LinkIce*>(u)->state=s;};
@@ -238,10 +251,15 @@ bool gather(LinkIce &p){
         static_cast<LinkIce*>(u)->packet(reinterpret_cast<const Byte*>(buf),n);
     };
     p.agent=juice_create(&config);
-    return p.agent && juice_gather_candidates(p.agent)==JUICE_ERR_SUCCESS;
+    if(!p.agent)return false;
+    if(user && juice_set_local_ice_attributes(p.agent,user,pwd)!=JUICE_ERR_SUCCESS)return false;
+    if(remote && juice_set_remote_description(p.agent,remote)!=JUICE_ERR_SUCCESS)return false;
+    return juice_gather_candidates(p.agent)==JUICE_ERR_SUCCESS;
 }
 }
+#include "bo1_shared_room.inl"
 void cancel(){
+    if(pending)roomGuest=false;
     if(exchange && exchange->grant){
         auto &g=*exchange->grant;
         if(g.state==Grant::Preparing)g={};
@@ -251,13 +269,14 @@ void cancel(){
     pending.reset();
 }
 void reset(){
+    stopSharedRoom();
     cancel();
     admissions={};
-    std::unique_ptr<LinkIce> retired[16];
+    std::unique_ptr<LinkIce> retired[seats];
     {
         std::lock_guard<std::mutex> guard(routes);
         liveMask=0;
-        for(int i=0;i<16;++i)retired[i]=std::move(peers[i]);
+        for(int i=0;i<seats;++i)retired[i]=std::move(peers[i]);
     }
 }
 bool begin(bool asHost,bool stun,const char *input){
@@ -288,15 +307,29 @@ bool begin(bool asHost,bool stun,const char *input){
     }
     pending=std::move(p);exchange=std::move(x);return true;
 }
+unsigned checkRemainingMs(){
+    if(!pending || !pending->started || pending->checkFailed)return 0;
+    const unsigned limit=sharedGuest()?pending->checkLimit:45000u;
+    const unsigned elapsed=GetTickCount()-pending->checking;
+    return elapsed<limit?limit-elapsed:0;
+}
 Phase phase(){
     if(!pending)return Phase::Idle;
     auto &p=*pending;auto &x=*exchange;
-    if(p.connected())return Phase::Connected;
-    if(p.started)
-        return p.state==JUICE_STATE_FAILED || GetTickCount()-p.checking>=45000?Phase::Failed:Phase::Checking;
+    if(p.started){
+        // A late callback must never resurrect a failed or cancelled attempt.
+        if(p.checkFailed || p.state==JUICE_STATE_FAILED || !checkRemainingMs()){
+            p.checkFailed=true;
+            return Phase::Failed;
+        }
+        return p.connected()?Phase::Connected:Phase::Checking;
+    }
     if(p.hosting){
         auto &g=*x.grant;
-        if(g.state!=Grant::Preparing && !g.current(GetTickCount64()))return Phase::Blocked;
+        if(g.state!=Grant::Preparing && !g.current(GetTickCount64())){
+            if(x.displayed[0])x.clearDisplay();
+            return Phase::Blocked;
+        }
     }else if(!x.opened){
         if(x.receipt)return Phase::Receipt;
         if(x.failures>=2)return Phase::Blocked;
@@ -319,7 +352,7 @@ unsigned attempt(){
     if(exchange->grant)return exchange->grant->state==Grant::Correction?2:1;
     return exchange->failures+unsigned(!exchange->receipt);
 }
-bool exportCode(char (&out)[maxCode]){
+static bool generateCode(char (&out)[maxCode]){
     const auto stage=phase();
     if(!pending)return false;
     auto &p=*pending;auto &x=*exchange;
@@ -347,8 +380,28 @@ bool exportCode(char (&out)[maxCode]){
     Byte wire[sizeof ticket.payload+28]{};
     return response(true,x.reply,wire,ticket.payload,len) && linkText("accept",wire,len+28,out);
 }
+// Sealing uses fresh randomness. Keep exactly one presentation per stage:
+// viewing, copying and retrying must all refer to the same bytes and deadline.
+const char *visibleCode(){
+    if(!exchange)return nullptr;
+    auto &x=*exchange;
+    const auto stage=phase();
+    if(stage!=x.displayedStage && x.displayed[0])x.clearDisplay();
+    if(stage!=Phase::Pass && stage!=Phase::Code && stage!=Phase::Receipt)return nullptr;
+    if(x.displayedStage!=stage){
+        if(!generateCode(x.displayed)){x.clearDisplay();return nullptr;}
+        x.displayedStage=stage;
+    }
+    return x.displayed;
+}
+bool exportCode(char (&out)[maxCode]){
+    const auto *s=visibleCode();
+    if(!s){SecureZeroMemory(out,sizeof out);return false;}
+    strcpy_s(out,s);
+    return true;
+}
 void receiptSent(){
-    if(exchange)exchange->receipt=false;
+    if(exchange){exchange->receipt=false;exchange->clearDisplay();}
 }
 bool connect(const char *input){
     const auto stage=phase();
@@ -372,6 +425,7 @@ bool connect(const char *input){
             return false;
         }
         std::memcpy(x.reply.data(),ticket.payload+length-16,16);
+        x.clearDisplay();
         x.opened=true;p.created=GetTickCount();
         x.credential.reset();
         if(!gather(p)){p.state=JUICE_STATE_FAILED;return false;}
@@ -391,6 +445,7 @@ bool connect(const char *input){
            !decode(ticket.payload,n-28,false,p.id,p.secret,p.remote) ||
            !x.grant->redeem(GetTickCount64()))return false;
     }else if(input)return false;
+    x.clearDisplay();
     p.started=true;p.checking=GetTickCount();
     if(juice_set_remote_description(p.agent,p.remote)!=JUICE_ERR_SUCCESS){
         p.state=JUICE_STATE_FAILED;return false;
@@ -445,30 +500,31 @@ bool send(Endpoint ep,const Byte *data,size_t n){
 int receive(Endpoint &from,Byte *data,int capacity){
     if(!active() || !data || capacity<1)return 0;
     std::lock_guard<std::mutex> guard(routes);
-    for(unsigned k=0;k<16;++k){
-        auto i=(roundRobin+k)%16;
+    for(unsigned k=0;k<seats;++k){
+        auto i=(roundRobin+k)%seats;
         auto *p=peers[i].get();
-        if(!p || !p->connected())continue;
+        // A callback may complete between service() and this poll. Leave its
+        // first datagram queued until the main thread admits the route.
+        if(!p || !(liveMask.load()&(1u<<i)) || !p->connected())continue;
         std::lock_guard<std::mutex> lock(p->lock);
         if(!p->used)continue;
         auto &packet=p->ring[p->head];
         const int length=packet.size;
         if(length<=capacity)std::memcpy(data,packet.storage(),length);
-        p->head=(p->head+1)%64;--p->used;roundRobin=(i+1)%16;
+        p->head=(p->head+1)%64;--p->used;roundRobin=(i+1)%seats;
         if(length<=capacity){from={host.ip+i,host.port};return length;}
     }
     return 0;
 }
-bool copy(){
-    char code[maxCode]{};
-    Wipe wipe{code,sizeof code};
-    const bool first=exchange && exchange->grant && exchange->grant->state==Grant::Preparing;
-    if(!exportCode(code))return false;
+static bool copyLink(const char *code){
+    if(!code || !*code)return false;
     auto owner=GetActiveWindow();
-    if(!owner || !OpenClipboard(owner)){
-        if(first)exchange->grant->state=Grant::Preparing;
-        return false;
+    if(!owner){
+        DWORD pid=0;
+        owner=GetForegroundWindow();
+        if(!owner || !GetWindowThreadProcessId(owner,&pid) || pid!=GetCurrentProcessId())return false;
     }
+    if(!OpenClipboard(owner))return false;
     bool ok=false;
     auto memory=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,(std::strlen(code)+1)*sizeof(wchar_t));
     if(memory){
@@ -491,11 +547,15 @@ bool copy(){
         if(!ok)GlobalFree(memory);
     }
     CloseClipboard();
-    if(!ok && first)exchange->grant->state=Grant::Preparing;
+    return ok;
+}
+bool copyRoom(){return copyLink(roomCode());}
+bool copy(){
+    const bool ok=copyLink(visibleCode());
     if(ok && phase()==Phase::Receipt)receiptSent();
     return ok;
 }
-bool paste(bool asHost,bool stun){
+static bool pasteLink(bool asHost,bool stun,bool shared){
     if(!OpenClipboard(nullptr))return false;
     char code[maxCode]{};
     Wipe wipe{code,sizeof code};
@@ -511,14 +571,53 @@ bool paste(bool asHost,bool stun){
         }
     }
     CloseClipboard();
-    if(!valid || !*code)return false;
-    // Chat clients sometimes wrap pasted links in whitespace.
-    auto end=std::strlen(code);
-    while(end && std::strchr(" \t\r\n",code[end-1]))code[--end]=0;
-    const auto start=std::strspn(code," \t\r\n");
-    if(!end || start>=end)return false;
-    if(start)std::memmove(code,code+start,end-start+1);
+    return valid && (shared?joinRoom(code,stun):importCode(asHost,stun,code));
+}
+bool pasteRoom(bool stun){return pasteLink(false,stun,true);}
+bool paste(bool asHost,bool stun){return pasteLink(asHost,stun,false);
+}
+static bool normalize(const char *text,char (&code)[maxCode]){
+    if(!text)return false;
+    // Messaging applications can wrap long URLs across lines or enclose one
+    // link in <...> or backticks. Never extract arbitrary text or multiple URLs.
+    size_t n=0;
+    for(size_t i=0;i<maxCode;++i){
+        if(!text[i])break;
+        if(i+1==maxCode)return false;
+        if(std::strchr(" \t\r\n",text[i]))continue;
+        code[n++]=text[i];
+    }
+    if(n>2 && ((code[0]=='<' && code[n-1]=='>') || (code[0]=='`' && code[n-1]=='`'))){
+        std::memmove(code,code+1,n-2);n-=2;code[n]=0;
+    }
+    if(!n || std::strncmp(code,"nexo://",7) || std::strstr(code+7,"://"))return false;
+    return true;
+}
+bool joinRoom(const char *text,bool stun){
+    char code[maxCode]{};
+    Wipe wipe{code,sizeof code};
+    return normalize(text,code) && connectSharedRoom(code,stun);
+}
+bool retryRoomRoute(unsigned remainingMs){
+    if(!remainingMs || remainingMs>roomRetryWindowMs || !sharedGuest() || active() ||
+       !pending || !exchange || !exchange->sharedCode[0])return false;
+    char code[maxCode]{};
+    Wipe wipe{code,sizeof code};
+    strcpy_s(code,exchange->sharedCode);
+    const bool stun=pending->stun;
+    // Destroy the old agent (including callbacks) before using fresh ICE
+    // credentials. The host still checks the original invitation and expiry.
+    cancel();
+    if(!connectSharedRoom(code,stun))return false;
+    pending->checkLimit=remainingMs;
+    return true;
+}
+bool importCode(bool asHost,bool stun,const char *text){
+    if(pending && pending->hosting!=asHost)return false;
+    char code[maxCode]{};
+    Wipe wipe{code,sizeof code};
+    if(!normalize(text,code))return false;
     if(!pending)return asHost && begin(true,stun,code);
-    return pending->hosting==asHost && connect(code);
+    return connect(code);
 }
 }

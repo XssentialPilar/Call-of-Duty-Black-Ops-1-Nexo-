@@ -1,14 +1,20 @@
 // In the BO1 frontend. Use the lobby's centred 480-line grid and game assets.
+namespace Online {
+enum class Notice { None, NoReply, Ended, CheckPassword, Full, JoiningClosed };
+static void resumeLink(bool host,Notice why);
+}
 namespace Party {
-enum class Page { Closed, Local, Home, Find, Direct, Name, Settings, Inspect, Ready, HostKey, GuestKey, InputName, InputKey };
+enum class Page { Closed, Local, Home, Find, Direct, Name, Settings, Inspect, Ready, HostKey, GuestKey, InputName, InputKey, Link };
 enum class Action { Create, Listed, Manual, Guest };
 static Page page=Page::Closed;
 static Action action=Action::Create;
 static int focus=0,top=0,guest=0;
-static uint32_t readySession=0;
 static NexoLan::Server readyServer{};
 static LanSecret typing;
-static bool requestedRoom=false;
+static NexoLan::Ice::JoinClock joiningRoom;
+static unsigned lastRoomReply=0;
+static bool submittedKey=false;
+static bool requestedRoom=false,hiddenLink=false,linkReady=false,initialLink=false;
 static bool password(){return page==Page::HostKey || page==Page::GuestKey || page==Page::InputKey;}
 static bool spanish(){return Dvar_GetInt("loc_language")==5;}
 #ifndef KISAK_SP
@@ -58,7 +64,14 @@ static void close(bool keepChannel=false){
     if(inputOpen()){finishInput(false);return;}
     Osk::edit={};
     if(!keepChannel && NexoLan::Lobby::guest())NexoLan::Lobby::leave();
-    if(!keepChannel && (page==Page::Inspect || page==Page::Ready || page==Page::GuestKey
+    else if(!keepChannel && NexoLan::Ice::sharedGuest() &&
+            (page==Page::Name || page==Page::Inspect || page==Page::GuestKey)){
+        if(NexoLan::secureReady(selected)){
+            const auto left=NexoLan::roomMessage(NexoLan::RoomType::Left,1,NexoLan::zombies);
+            NexoLan::secureSend(selected,left.data(),left.size());
+        }
+        NexoLan::secureStop();
+    }else if(!keepChannel && (page==Page::Inspect || page==Page::Ready || page==Page::GuestKey
 #ifndef KISAK_SP
         || returnToGuest
 #endif
@@ -68,7 +81,6 @@ static void close(bool keepChannel=false){
     namePort=-1;
     hovered=-1;
     page=Page::Closed;
-    readySession=0;
     readyServer={};
     NexoLan::closeList();
     message[0]=draft[0]=manual[0]=0;
@@ -89,6 +101,7 @@ static void enter(Page next){
         UI_GetInfo(0)->uiDC.isCursorVisible=0;
     }
     Osk::edit={};page=next;hovered=-1;focus=top=0;selected={};manual[0]=message[0]=draft[0]=0;
+    if(next==Page::Ready)lastRoomReply=GetTickCount();
     if(next==Page::Find)NexoLan::refresh();
     else if(!NexoLan::Lobby::guest())NexoLan::closeList();
 }
@@ -118,7 +131,7 @@ static bool showing(){
         if(inputParent && Menu_GetFocused(&UI_GetInfo(0)->uiDC)==inputParent)return true;
         finishInput(false);return false;
     }
-    if(page==Page::Settings || page==Page::HostKey || (page==Page::Name && action==Action::Guest)){
+    if(page==Page::Link || page==Page::Settings || page==Page::HostKey || (page==Page::Name && action==Action::Guest)){
         if(visible() && room.lan)return true;
         close();return false;
     }
@@ -130,12 +143,13 @@ static bool showing(){
 }
 static void error(const char *msg){I_strncpyz(message,msg,sizeof message);}
 static const NexoLan::RoomInfo *currentRoom(){
+    if(!NexoLan::Lobby::guest() || !(selected==NexoLan::Lobby::peer) || !NexoLan::secureReady(selected))return nullptr;
     const auto *live=NexoLan::roomInfo(selected);
-    if(NexoLan::Lobby::guest() && selected==NexoLan::Lobby::peer && NexoLan::secureReady(selected)){
-        if(live){readyServer=live->server;readySession=live->session;}
-        return live;
-    }
-    return live && live->session==readySession && live->server.sameMatch(readyServer)?live:nullptr;
+    if(!live || (readyServer.name[0] && std::strcmp(live->server.name,readyServer.name)))return nullptr;
+    // The map and room ID change on each restart, the authenticated party
+    // label remains fixed for the lifetime of this host's secure session.
+    readyServer=live->server;
+    return live;
 }
 // Both advertised and direct joins, including a return from gameplay,
 // require an explicit selection on a fresh, authenticated room view.
@@ -156,7 +170,17 @@ static void connectGuest(){
     Menus_CloseAll(0,&UI_GetInfo(0)->uiDC);
     NexoLan::join(peer,level,alias);
 }
+static void leaveLink(Online::Notice why){
+    const bool host=NexoLan::Ice::sharedHost();
+    close();
+    if(host)NexoLan::Ice::reset();
+    requestedRoom=submittedKey=false;
+    Online::resumeLink(host,why);
+}
 static void abortGuest(const char *reason){
+    if(NexoLan::Ice::sharedGuest()){
+        leaveLink(!*reason?Online::Notice::None:Online::Notice::NoReply);return;
+    }
     error(reason);
     const bool retry=NexoLan::virtualPeer(selected.ip) && NexoLan::Ice::count()==1;
     typing.clear();NexoLan::cancelRoom();NexoLan::secureStop(retry);
@@ -165,8 +189,40 @@ static void abortGuest(const char *reason){
 }
 static void pollGuest(){
     using namespace NexoLan;
-    if(page!=Page::Inspect)return;
+    const bool shared=Ice::sharedGuest();
     const auto state=secureState();
+    if(shared){
+        using Online::Notice;
+        if(state==SecureState::Ended){leaveLink(Notice::Ended);return;}
+        if(state==SecureState::Failed || state==SecureState::Off){
+            leaveLink(submittedKey && page==Page::Inspect && !requestedRoom?
+                Notice::CheckPassword:Notice::NoReply);return;
+        }
+        if(page==Page::Ready){
+            // Only fresh, validated replies count. Reissuing a query cannot
+            // reset the deadline. Give map transitions a longer grace period.
+            if(const auto *live=currentRoom())lastRoomReply=live->server.seen;
+            else if(roomClosed(selected))lastRoomReply=GetTickCount();
+            else if(GetTickCount()-lastRoomReply>=Ice::roomCheckMs)leaveLink(Notice::NoReply);
+            return;
+        }
+        const unsigned now=GetTickCount();
+        if(!joiningRoom.remaining(now)){
+            if(!joiningRoom.retry(now)){leaveLink(Notice::NoReply);return;}
+            // Keep authenticated channels intact. Reissue only the outstanding
+            // query, never a password or an already completed admission.
+            if(state==SecureState::Discovering && !secureBegin(selected)){
+                leaveLink(Notice::NoReply);return;
+            }
+            if(requestedRoom && roomPending(selected)){cancelRoom();requestedRoom=false;}
+        }
+        if(page==Page::Name){
+            if(state==SecureState::Password || state==SecureState::Ready)joiningRoom.waitForInput(now);
+            return;
+        }
+        if(state==SecureState::Password)joiningRoom.waitForInput(now);
+    }
+    if(page!=Page::Inspect)return;
     if(state==SecureState::Password){
         typing.clear();page=Page::GuestKey;Osk::reset();return;
     }
@@ -181,6 +237,7 @@ static void pollGuest(){
     if(roomPending(selected))return;
     const auto *live=roomInfo(selected);
     if(roomClosed(selected)){
+        if(shared){leaveLink(Online::Notice::JoiningClosed);return;}
         abortGuest(spanish()?"Partida en curso. Ingreso cerrado.":"Joining in progress is disabled.");return;
     }
     if(!live){abortGuest("No room response. Try again.");return;}
@@ -188,9 +245,20 @@ static void pollGuest(){
         abortGuest("Match changed. Choose again.");return;
     }
     if(live->server.players>=NexoLan::seats){
+        if(shared){leaveLink(Online::Notice::Full);return;}
         abortGuest("Match full.");return;
     }
-    readySession=live->session;readyServer=live->server;
+    // Keep polling the authenticated host even if the player stays in the
+    // editor for the entire round. This does not allocate a gameplay seat.
+    Lobby::peer=selected;
+    Lobby::side.store(Lobby::Side::Guest);
+    readyServer=live->server;
+    lastRoomReply=live->server.seen;
+    if(shared && N4_BackgroundTest()){
+        const unsigned now=GetTickCount();
+        BO1_Trace(va("Shared room verified network_ms=%u total_ms=%u",
+            (joiningRoom.retrying?Ice::roomCheckMs:0u)+joiningRoom.elapsed(now),now-joiningRoom.origin));
+    }
     page=Page::Ready;focus=0;hovered=-1;message[0]=0;
     if(N4_BackgroundTest())BO1_Trace(va("LAN guest ready players=%d phase=%s route=%s",readyServer.players,
         live->inLobby?"lobby":live->inProgress?"playing":"waiting",action==Action::Manual?"direct":"list"));
@@ -216,8 +284,12 @@ static void create(){
     auto *dc=&UI_GetInfo(0)->uiDC;
     auto *parent=Menu_GetFocused(dc);
     if(!parent)return;
-    if(*Dvar_GetString("g_password")){error("Clear the server password in Online before hosting a LAN match.");return;}
+    if(*Dvar_GetString("g_password")){error(spanish()?"Borra la clave de servidor anterior.":"Clear the previous server password first.");return;}
     if(!NexoLan::Lobby::host() && !NexoLan::prepare()){error(NexoLan::status());return;}
+    const bool opening=NexoLan::Ice::sharedHost() && !NexoLan::Lobby::host();
+    if(opening && !NexoLan::secureHost("")){
+        NexoLan::secureStop();error("Unable to secure lobby.");return;
+    }
     char alias[sizeof draft];
     strcpy_s(alias,draft);
     close();
@@ -236,12 +308,33 @@ static void create(){
     if(!OpenSplitLobby(dc,true)){NexoLan::Ice::reset();NexoLan::stop();enter(Page::Home);error("Could not open the match lobby.");return;}
     begin();room.lan=true;strcpy_s(room.aliases.text[0],alias);
 #endif
+    if(opening){
+        NexoLan::Lobby::reset();
+        NexoLan::setListed(false);
+        NexoLan::activate();
+        NexoLan::Lobby::side.store(NexoLan::Lobby::Side::Host);
+        linkReady=hiddenLink=false;
+        initialLink=true;
+        updateSharedRoster();
+    }
 }
 static void confirm(){
     using namespace NexoLan;
     Osk::edit.visible=false;
     if(page==Page::InputKey){finishInput(true);return;}
     if(page==Page::HostKey){
+        if(NexoLan::Ice::sharedHost()){
+            if(NexoLan::Ice::count() || waitingPlayers()){
+                error(spanish()?"Ya hay una conexion. La clave no cambio.":"A player connected. Password unchanged.");
+                typing.clear();page=Page::Settings;focus=2;return;
+            }
+            if(!NexoLan::secureHost(typing.get())){
+                error("Unable to secure lobby.");return;
+            }
+            NexoLan::Lobby::locked=typing.used!=0;
+            typing.clear();hostSecret.clear();
+            page=Page::Settings;focus=2;hovered=-1;return;
+        }
         NexoLan::Lobby::leave();
         hostSecret.clear();hostSecret.bytes.swap(typing.bytes);
         hostSecret.used=typing.used;typing.used=0;
@@ -250,7 +343,8 @@ static void confirm(){
     if(page==Page::GuestKey){
         if(!typing.used){error(spanish()?"Escribe la clave.":"Enter the password.");return;}
         if(!secureSubmit(typing.get())){abortGuest("Unable to submit password.");return;}
-        typing.clear();page=Page::Inspect;hovered=-1;return;
+        if(Ice::sharedGuest())joiningRoom.resume(GetTickCount());
+        submittedKey=true;typing.clear();page=Page::Inspect;hovered=-1;return;
     }
     if(page==Page::Direct){
         Endpoint addr{};
@@ -284,8 +378,15 @@ static void confirm(){
         if(live->players>=NexoLan::seats){error("Match full. Go back to the list.");return;}
     }
     if(!nearby(selected.ip)){error("Host is no longer on this network.");return;}
-    if(!secureBegin(selected,action==Action::Listed ? chosen.name : nullptr)){error("Could not start a secure connection.");return;}
-    requestedRoom=false;
+    if(Ice::sharedGuest()){
+        // Route verification began in parallel with name entry. Do not
+        // restart DTLS or send the guest name until they explicitly confirm.
+        joiningRoom.resume(GetTickCount());
+        I_strncpyz(Lobby::nick,draft,sizeof Lobby::nick);
+    }else if(!secureBegin(selected,action==Action::Listed ? chosen.name : nullptr)){
+        error("Could not start a secure connection.");return;
+    }
+    submittedKey=requestedRoom=false;
     page=Page::Inspect;hovered=-1;message[0]=0;
 }
 static void back(){
@@ -293,12 +394,15 @@ static void back(){
     Osk::edit.visible=false;
     if(editing() && Osk::edit.list!=Osk::List::None){Osk::menu(Osk::List::None);return;}
     if(inputOpen()){finishInput(false);return;}
+    if((page==Page::Name && action!=Action::Guest && NexoLan::Ice::sharedHost()) ||
+       (NexoLan::Ice::sharedGuest() && (page==Page::Name || page==Page::Ready ||
+        page==Page::GuestKey || page==Page::Inspect))){leaveLink(Online::Notice::None);return;}
     if(page==Page::Ready && NexoLan::Lobby::guest()){close();return;}
     switch(page){
         case Page::HostKey:typing.clear();page=Page::Settings;focus=2;break;
         case Page::GuestKey:case Page::Inspect:case Page::Ready:
             abortGuest("");break;
-        case Page::Settings:close();break;
+        case Page::Link:case Page::Settings:close();break;
         case Page::Name:
             draft[0]=0;
             if(action==Action::Guest){
@@ -384,6 +488,28 @@ static int actions(){
 static constexpr int settingsRows=NexoLan::zombies?4:3;
 static constexpr float settingsTop=-80.f,settingsStep=21.f;
 static float actionY(int i){return first+i*LobbyMetrics::actionStep+(i>=2?11.f:0.f);}
+static void links(){
+    if(!NexoLan::Ice::sharedHost() || !NexoLan::Lobby::host())return;
+    enter(Page::Link);initialLink=false;
+    sound(Cue::Click);
+}
+static void linkAction(int action){
+    namespace ice=NexoLan::Ice;
+    const bool es=spanish();
+    const bool live=ice::roomCode()!=nullptr;
+    if(action!=2 && !live){error(es?"Enlace no disponible.":"Link not available.");return;}
+    if(action==0)error(ice::copyRoom()?(es?"Copiado. Envialo a tu grupo.":"Copied. Send it to your group."):
+            (es?"Portapapeles ocupado. Volve a intentar.":"Clipboard busy. Try again."));
+    if(action==1)ice::setUnlimited(!ice::unlimited());
+    if(action==2){
+        if(ice::renewRoom()){
+            hiddenLink=false;linkReady=true;focus=0;
+            error(es?"Enlace nuevo. Copialo para compartir.":"New link ready. Copy it to share.");
+        }else error(es?"No se pudo generar el enlace.":"Unable to generate link.");
+    }
+    if(action==3)hiddenLink=!hiddenLink;
+    sound(Cue::Click);
+}
 static void settings(bool wait){
     enter(Page::Settings);
     focus=wait && NexoLan::zombies ? 3:0;
@@ -396,6 +522,15 @@ static bool footerClick(bool &info){
     const float px=float(ScrPlace_ApplyXinverse(&scrPlaceFull,x/scale,2));
     const float py=float(ScrPlace_ApplyYinverse(&scrPlaceFull,y/scale,2));
     if(py<191 || py>218)return false;
+    if(NexoLan::Ice::sharedHost()){
+#ifdef KISAK_SP
+        const float end=zmRight();
+#else
+        const float end=splitRightEdge();
+#endif
+        const float labelX=linkFooterX(end,NexoLan::zombies);
+        if(px>=labelX-6 && px<=labelX+92){info=true;return true;}
+    }
 #ifdef KISAK_SP
     if(px>=zmRight()-90 && px<=zmRight()){info=true;return true;}
     const float start=zmSeam();
@@ -406,9 +541,15 @@ static bool footerClick(bool &info){
 }
 static int hitTest(int x,int y){
     float s=float(ScrPlace_HiResGetScale());
-    auto place=editing()?NexoFit::canvas(scrPlaceFull):scrPlaceFull;
+    auto place=editing() || page==Page::Link?NexoFit::canvas(scrPlaceFull):scrPlaceFull;
     float px=float(ScrPlace_ApplyXinverse(&place,x/s,2));
     float py=float(ScrPlace_ApplyYinverse(&place,y/s,2));
+    if(page==Page::Link){
+        if(px< -245 || px>245)return -1;
+        if(py>=2 && py<94)return int((py-2)/23);
+        if(py>=131 && py<162)return px< -115?backBtn:px>115?okBtn:-1;
+        return -1;
+    }
     if(editing()){
         if(py>=189 && py<=218){
             if(px>=-275 && px<-184)return okBtn;
@@ -495,6 +636,12 @@ static bool key(int k,int down){
     const bool dn=k==K_DOWNARROW || k==K_APAD_DOWN || k==K_DPAD_DOWN || k==K_MWHEELDOWN;
     const bool prev=k==K_LEFTARROW || k==K_DPAD_LEFT || k==K_APAD_LEFT;
     const bool next=k==K_RIGHTARROW || k==K_DPAD_RIGHT || k==K_APAD_RIGHT;
+    if(page==Page::Link){
+        if(up || dn)navigate(focus,(focus+(up?3:1))%4);
+        else if(k==K_F2 || k==K_BUTTON_Y)linkAction(3);
+        else if(pick || ok || (focus==1 && (prev || next)))linkAction(focus);
+        return true;
+    }
 #ifndef KISAK_SP
     if(page==Page::Ready && focus==3 && (prev || next)){
         navigate(rankStyle,(rankStyle+(prev?2:1))%3);return true;
@@ -504,10 +651,14 @@ static bool key(int k,int down){
         if(up || dn)navigate(focus,(focus+(up?settingsRows-1:1))%settingsRows);
         else if(hit==okBtn || k==K_BUTTON_START){sound(Cue::Click);close();}
         else if(prev || next || pick || ok){
-            if(!focus){if(!NexoLan::Ice::active())room.listed=!room.listed;}
+            if(!focus){
+                if(NexoLan::Ice::sharedHost() && (pick || ok)){links();return true;}
+                if(!NexoLan::Ice::active())room.listed=!room.listed;
+            }
             else if(focus==1)room.joinInProgress=!room.joinInProgress;
             else if(focus==2){
-                if(NexoLan::Ice::active() && NexoLan::Lobby::host())return true;
+                if(NexoLan::Ice::active() && NexoLan::Lobby::host() &&
+                   (!NexoLan::Ice::sharedHost() || NexoLan::Ice::count()))return true;
                 typing.clear();
                 if(hostSecret.used && !typing.append(hostSecret.get(),hostSecret.used)){
                     error("Unable to allocate input.");return true;
@@ -699,7 +850,7 @@ static void optionsPanel(const char *a,const char *b){
         const bool hot=focus==i;
         box(-160,y,320,settingsStep-2,hot?1.f:.24f,hot?1.f:0.f);
         text(-150,y+17,labels[i],184,.31f,hot);
-        const char *value=i==0 && NexoLan::Ice::active()?"P2P":i==0?(room.listed?(es?"ABIERTA":"OPEN"):(es?"SOLO IP":"UNLISTED")):
+        const char *value=i==0 && NexoLan::Ice::sharedHost()?(es?"ENLACE":"ROOM LINK"):i==0 && NexoLan::Ice::active()?"P2P":i==0?(room.listed?(es?"ABIERTA":"OPEN"):(es?"SOLO IP":"UNLISTED")):
             i==1?(room.joinInProgress?(es?"SI":"YES"):"NO"):
             i==2?((hostSecret.used || retainedPassword())?(es?"ACTIVA":"SET"):(es?"NINGUNA":"NONE")):
             (room.waitPlayers>1?va("%d",room.waitPlayers):(es?"NO":"OFF"));
@@ -707,38 +858,54 @@ static void optionsPanel(const char *a,const char *b){
         text(150,y+17,option,110,.31f,hot,0,true);
     }
     const char *help=focus==3?(es?"Espera hasta 90 s. Incluye jugadores locales.":"Wait up to 90 seconds, including local players."):
-        focus==2 && NexoLan::Ice::active() && NexoLan::Lobby::host()?
+        focus==2 && NexoLan::Ice::active() && NexoLan::Lobby::host() && (!NexoLan::Ice::sharedHost() || NexoLan::Ice::count())?
             (es?"Crea otra sala para cambiar la clave.":"Create a new room to change this password."):
         focus==2?(es?"Clave opcional. Deja el campo en blanco para quitarla.":"Optional. Confirm a blank password to remove it."):
         focus==1?(room.joinInProgress?
             (es?"Se puede entrar con la partida en curso.":"Allow new players after the match starts."):
-            (es?"Al empezar se cierran los ingresos, incluso por IP.":"Block new players after the start, including by IP.")):
+            (es?"Al empezar se cierran los ingresos.":"Block new players after the start.")):
+        NexoLan::Ice::sharedHost()?(es?"Abri el enlace para copiarlo, renovarlo o quitar el limite.":"Open the link to copy it, renew it or remove the time limit."):
         NexoLan::Ice::active()?(es?"Solo PC vinculadas por invitacion.":"Only paired PCs can join."):
         room.listed?(es?"La partida aparece en la lista LAN.":"Show this match in Find Match on the local network."):
                     (es?"La partida solo se encuentra por IP.":"Hide from Find Match. Join by IP only.");
     text(-160,19,help,320,.27f);
     char ip[32];NexoLan::address(ip,Dvar_GetInt("net_port"));
     box(-160,24,320,1,.2f,1);
-    write(-160,46,NexoLan::Ice::active()?"ICE   /   DTLS 1.2":*ip?ip:"No local network",.335f,false,true);
-    text(-160,65,(NexoLan::Ice::active() || *ip)?(es?"Inicia la partida para recibir jugadores.":"Start Match to accept players."):
+    write(-160,46,NexoLan::Ice::active()?(es?"SALA PRIVADA":"PRIVATE ROOM"):*ip?ip:"No local network",.335f,false,true);
+    text(-160,65,NexoLan::Ice::sharedHost()?(es?"Copia el enlace de sala para invitar.":"Copy the room link to invite players."):(NexoLan::Ice::active() || *ip)?(es?"Inicia la partida para recibir jugadores.":"Start Match to accept players."):
         (es?"Conecta Ethernet o Wi-Fi para empezar.":"Connect Ethernet or Wi-Fi to start."),320,.273f);
     text(-160,100,va("%s  %s",a,es?"Cambiar":"Change"),166,.30f);
     box(49,83,111,25,.38f);
     text(58,101,va("%s  %s",b,es?"Listo":"Done"),94,.30f);
 }
+#include "bo1_link_panel.inl"
 #include "bo1_lan_keyboard_draw.inl"
 static void draw(){
     if(!showing())return;
-    if(page==Page::Inspect){pollGuest();if(page==Page::Closed)return;}
+    if(page==Page::Inspect || (NexoLan::Ice::sharedGuest() &&
+       (page==Page::Name || page==Page::GuestKey || page==Page::Ready))){
+        pollGuest();if(page==Page::Closed)return;
+    }
     char a[12]="Enter",b[12]="Esc",x[12]="F5",y[12]="Tab";
     const int port=bo1pad::host();
     if(port>=0){label(port,0,a);label(port,1,b);label(port,2,x);label(port,3,y);}
     backdrop();
+    if(page==Page::Link){PanelCanvas fit;linkPanel(a,b);return;}
     if(page==Page::Settings){optionsPanel(a,b);return;}
     if(page==Page::Inspect){
         box(-172,-36,344,72,.67f);
-        text(-147,-5,spanish()?"CONECTANDO":"CONNECTING",294,.48f,false,6);
-        text(-147,17,NexoLan::Ice::active() && NexoLan::secureState()==NexoLan::SecureState::Discovering?(spanish()?"Esperando al anfitrion...":"Waiting for the host to start..."):"DTLS 1.2    /    AES-128-GCM",294,.28f);
+        const bool es=spanish();
+        const bool shared=NexoLan::Ice::sharedGuest();
+        text(-147,-5,shared && joiningRoom.retrying?(es?"REINTENTANDO":"RETRYING"):
+            (es?"UNIRSE A LA SALA":"JOIN ROOM"),238,.48f,false,6);
+        if(shared){
+            const auto t=(joiningRoom.remaining(GetTickCount())+999u)/1000u;
+            text(147,-5,va("%u:%02u",t/60,t%60),50,.3f,false,0,true);
+        }
+        text(-147,17,requestedRoom?(es?"Consultando la sala...":"Checking the lobby..."):
+            NexoLan::secureState()==NexoLan::SecureState::Discovering?
+            (es?"Esperando respuesta del anfitrion...":"Waiting for the host to respond..."):
+            (es?"Verificando la conexion...":"Verifying the connection..."),294,.30f);
         text(-270,210,va("%s   Back",b),90,.31f);return;
     }
     if(page==Page::Ready)guestLobby(a,port>=0);

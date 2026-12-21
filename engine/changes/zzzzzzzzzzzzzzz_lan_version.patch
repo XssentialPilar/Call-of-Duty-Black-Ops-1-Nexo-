@@ -5,10 +5,10 @@
  {
  #ifdef KISAK_MP
 -    return 0x01010002u;
-+    return 0x01020502u;
++    return 0x01030002u;
  #else
 -    return 0x01010001u;
-+    return 0x01020501u;
++    return 0x01030001u;
  #endif
  }
  extern "C" __declspec(dllexport) int __cdecl BO1_RunLocal(HINSTANCE instance, char *command, int show)

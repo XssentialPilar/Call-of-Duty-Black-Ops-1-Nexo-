@@ -1,4 +1,5 @@
 #include "../../engine/overlay/src/client/bo1_lan_protocol.h"
+#include "../../engine/overlay/src/client/bo1_p2p.h"
 #include <cassert>
 #include <cstring>
 #include <cstdio>
@@ -93,6 +94,36 @@ static void checkRoomTransport(NexoLan::Server hostRow){
     assert(!roomClosed(peer) && !roomPending(peer) && !roomInfo(peer));
     closeList();
     assert(!requestRoom(peer));
+    // Simulate lost end-of-map datagrams. A closed room, active host,
+    // unrelated port or old correlation ID must not force a return.
+    assert(!pollHostReturn(peer));
+    pending=receive();
+    ticket=getRoomInt(pending.data()+12);
+    assert(roomResponse(decoded,ticket,zombies,packet));
+    assert(roomPacket(bytes,peer.port,packet.data(),int(packet.size())));
+    assert(!pollHostReturn(peer));
+    probe.sent=GetTickCount()-roomRefreshMs;
+    assert(!pollHostReturn(peer));
+    pending=receive();
+    const auto next=getRoomInt(pending.data()+12);
+    assert(next!=ticket);
+    packet=roomMessage(RoomType::Closed,next,zombies);
+    assert(roomPacket(bytes,peer.port,packet.data(),int(packet.size())));
+    assert(!pollHostReturn(peer));
+    probe.sent=GetTickCount()-roomRefreshMs;
+    assert(!pollHostReturn(peer));
+    pending=receive();
+    decoded.inProgress=false;
+    decoded.inLobby=true;
+    assert(roomResponse(decoded,ticket,zombies,packet));
+    assert(roomPacket(bytes,peer.port,packet.data(),int(packet.size())) && !pollHostReturn(peer));
+    assert(roomResponse(decoded,getRoomInt(pending.data()+12),zombies,packet));
+    assert(roomPacket(bytes,self.port,packet.data(),int(packet.size())) && !pollHostReturn(peer));
+    assert(roomPacket(bytes,peer.port,packet.data(),int(packet.size())) && pollHostReturn(peer));
+    assert(!listening && channel==INVALID_SOCKET);
+    cancelRoom();
+    assert(roomPacket(bytes,peer.port,packet.data(),int(packet.size())) && !inbox.ready);
+    std::puts("Only a fresh host lobby reply triggers return OK");
     closesocket(other);
     std::puts("Private room unicast, closed admission, refresh, stale reply and legacy timeout OK");
 }
@@ -135,6 +166,27 @@ static void checkPrivateHost(){
 #endif
 using namespace NexoLan;
 int main() {
+    Ice::JoinClock timer{};
+    const unsigned start=0xfffff000u; // Tick count wraps during the join.
+    timer.start(start);
+    assert(timer.remaining(start)==30000u);
+    timer.waitForInput(start+3000u);
+    timer.waitForInput(start+5000u);
+    assert(timer.remaining(start+95000u)==27000u);
+    timer.resume(start+95000u);
+    timer.resume(start+96000u);
+    assert(timer.elapsed(start+100000u)==8000u);
+    assert(timer.remaining(start+121999u)==1u && timer.remaining(start+122000u)==0u);
+    assert(!timer.retry(start+121999u));
+    assert(timer.retry(start+122000u) && timer.retrying);
+    assert(timer.remaining(start+122000u)==90000u);
+    assert(!timer.retry(start+125000u));
+    assert(timer.remaining(start+211999u)==1u);
+    assert(timer.remaining(start+212000u)==0u && !timer.retry(start+212000u));
+    timer.start(10u);
+    assert(!timer.retrying);
+    assert(timer.remaining(11u)==29999u);
+    std::puts("Shared join deadline, input pauses, retry and tick wrap OK");
 #if defined(_WIN32) && defined(NEXO_LAN_NATIVE_TEST)
     checkPrivateHost();
 #endif
@@ -184,7 +236,7 @@ int main() {
     reassigned.index=17;
     assert(!(reassigned==pointToPoint));
     for(bool zm:{false,true}) {
-        const int maximum=zm?4:16;
+        const int maximum=zm?4:18;
         Server s={{0xc0a80101,3078},"Host-1","mp_nuked","tdm",1};
         if(zm){std::strcpy(s.map,"zombie_theater");std::strcpy(s.mode,"zom");}
         Server row{};
@@ -323,6 +375,14 @@ int main() {
         view.players[0].rank=0;
         std::strcpy(view.players[0].name,"Bad;name");
         assert(!roomResponse(view,123,zm,details));
+        // An end-of-session control is never a roster reply or a query.
+        for(auto kind:{RoomType::Ended,RoomType::Left}){
+            auto end=roomMessage(kind,123,zm);
+            Endpoint dest{};
+            assert(roomHeader(end.data(),end.size(),zm) && badReply(end));
+            assert(!readRoomRequest(end.data(),end.size(),zm,dest));
+            assert(!roomHeader(end.data(),end.size(),!zm));
+        }
         details=roomMessage(RoomType::Closed,123,zm);
         assert(readRoomResponse(details.data(),details.size(),zm,s.address,123,received,closed) && closed);
         details[16]=1;

@@ -6,8 +6,8 @@ static std::string handle,saved;
 static int index=0;
 static itemDef_s *origin=nullptr;
 static bool forwarding=false;
-static constexpr int rows=6;
-static float y(int i){return -126.f+34.f*i+(i>=3?10.f:0.f);}
+static constexpr int rows=5;
+static float y(int i){return -112.f+35.f*i+(i>=2?37.f:0.f);}
 static const char *valueName(){
     return N4_BackgroundTest()?va("PublicProfileTest%u",GetCurrentProcessId()):"PublicProfile";
 }
@@ -52,14 +52,14 @@ static bool begin(itemDef_s *item){
     if(Menu_GetFocused(dc)!=item->parent || Party::showing())return false;
     if(active())return true;
     saved=load();handle=saved;
-    origin=item;parent=item->parent;entry=true;index=handle.empty()?0:2;hover=-1;status="";
+    origin=item;parent=item->parent;entry=true;index=0;hover=-1;status="";
     if(auto *cl=CL_GetLocalClientGlobals(0)){
         std::memset(cl->mouseDx,0,sizeof cl->mouseDx);std::memset(cl->mouseDy,0,sizeof cl->mouseDy);
     }
     sound(Cue::Click);
     return true;
 }
-static void proceed(bool guest,bool local){
+static void proceed(bool guest){
     auto *dc=&UI_GetInfo(0)->uiDC;
     if(!parent || !origin || Menu_GetFocused(dc)!=parent || !Menus_MenuIsInStack(dc,parent)){close();return;}
     bool present=false;
@@ -75,7 +75,6 @@ static void proceed(bool guest,bool local){
     profile=slug;nexoGuest=guest;
     auto *item=origin;
     close();
-    if(local){Party::enter(Party::Page::Home);return;}
     // Run the game's original event. Do not duplicate its TV animation,
     // MP startup flags, sounds or the remaining entries of the submenu.
     forwarding=true;
@@ -86,8 +85,8 @@ static int target(float px,float py){
     if(px< -280 || px>280)return -1;
     if(py>=186 && py<=215){
         if(px< -201)return 110;
-        if(px>=-182 && px< -31)return 111;
-        if(px>=-16 && px<109)return 112;
+        if(index==2 && (!handle.empty() || !saved.empty()) && px>=-182 && px< -31)return 111;
+        if(index==2 && px>=-16 && px<109)return 112;
         if(px>=125)return 113;
     }
     for(int i=0;i<rows;i++)if(py>=y(i) && py<y(i)+31)return i;
@@ -106,42 +105,40 @@ static void key(int k,int down,int target){
     else if(target!=113 && k!=K_ENTER && k!=K_KP_ENTER && k!=K_BUTTON_A)return;
     sound(Cue::Click);
     switch(index){
-        case 0:status=NexoOnline::launch()?tr("Continue in Plutonium.","Continua en Plutonium."):
+        case 0:case 1:
+            entry=false;standalone=true;selectTab(1);
+            if(index==1)Pair::start(false);
+            break;
+        case 2:proceed(false);break;
+        case 3:proceed(true);break;
+        case 4:status=NexoOnline::launch()?tr("Continue in Plutonium.","Continua en Plutonium."):
             tr("Install the official Plutonium launcher first.","Instala el lanzador oficial de Plutonium.");break;
-        case 1:edit();break;
-        case 2:proceed(false,false);break;
-        case 3:proceed(true,false);break;
-        case 4:proceed(true,true);break;
-        case 5:entry=false;standalone=true;selectTab(1);break;
     }
 }
 static void draw(){
     text(-272,-170,"ONLINE",272,.58f,false,6);
-    text(272,-176,NexoLan::zombies?"NEXO    /    ZOMBIES":"NEXO    /    MULTIPLAYER",245,.29f,false,0,true,.82f);
-    text(-271,-149,tr("SELECT PROFILE","SELECCIONAR PERFIL"),476,.28f,false,0,false,.8f);
-    const char *labels[]={tr("SIGN IN WITH PLUTONIUM","INICIAR SESION EN PLUTONIUM"),
-        tr("PUBLIC PROFILE","PERFIL PUBLICO"),tr("CONTINUE WITH PROFILE","CONTINUAR CON PERFIL"),
-        tr("BROWSE AS NEXO GUEST","EXPLORAR COMO INVITADO NEXO"),
-        tr("PLAY NEXO LAN","JUGAR EN LAN NEXO"),tr("HOST MATCH","CREAR PARTIDA")};
-    const char *values[]={tr("Official launcher","Lanzador oficial"),handle.empty()?tr("Enter name","Escribir nombre"):handle.c_str(),
-        tr("Server browser","Servidores"),tr("Public directory","Directorio publico"),tr("Local network","Red local"),"NEXO   /   OpenBLOPS"};
+    text(272,-175,NexoLan::zombies?"ZOMBIES":"MULTIPLAYER",245,.30f,false,0,true,.86f);
+    text(-270,-120,tr("PRIVATE MATCH","PARTIDA PRIVADA"),530,.276f,false,0,false,.86f);
+    text(-270,-13,"PLUTONIUM   /   T5",530,.276f,false,0,false,.86f);
+    const char *labels[]={tr("HOST MATCH","CREAR PARTIDA"),tr("JOIN BY LINK","UNIRSE POR ENLACE"),
+        tr("PUBLIC PROFILE","PERFIL PUBLICO"),tr("BROWSE AS GUEST","EXPLORAR COMO INVITADO"),
+        tr("OPEN PLUTONIUM","ABRIR PLUTONIUM")};
+    const char *values[]={"NEXO   /   OpenBLOPS","NEXO",handle.empty()?tr("Enter name","Escribir nombre"):handle.c_str(),
+        tr("Servers","Servidores"),tr("Official launcher","Lanzador oficial")};
     for(int i=0;i<rows;++i){
         const bool hot=index==i;
-        box(-279,y(i),558,31,hot?.97f:i%2?.26f:.38f,hot?1.f:0.f);
-        text(-268,y(i)+21,labels[i],330,.342f,hot);
-        text(268,y(i)+21,values[i],184,.305f,hot,0,true,hot?1.f:.89f);
+        box(-279,y(i),558,31,hot?.97f:.36f,hot?1.f:0.f);
+        text(-268,y(i)+21,labels[i],310,.35f,hot);
+        text(268,y(i)+21,values[i],210,.31f,hot,0,true,hot?1.f:.84f);
     }
     const char *hints[]={
-        tr("Sign in and manage your private account in the official launcher.","Inicia sesion y gestiona tu cuenta en el lanzador oficial."),
-        tr("Use the public name from your Plutonium profile.","Usa el nombre publico de tu perfil de Plutonium."),
-        tr("Browse public data. Playing on T5 still requires a Plutonium account.","Explora datos publicos. Para jugar en T5 necesitas una cuenta de Plutonium."),
-        tr("Browse without a saved name. T5 handles sign-in when you play.","Explora sin usar un perfil. T5 gestiona el acceso para jugar."),
-        tr("No account required. Each NEXO guest gets a different number.","Sin cuenta. Cada invitado NEXO recibe un numero distinto."),
-        tr("Create a Nexo or OpenBLOPS match without a Plutonium account.","Crea una partida de Nexo u OpenBLOPS sin cuenta de Plutonium.")};
-    text(-270,103,hints[index],541,.317f);
+        tr("Create a private lobby and invite your friends.","Crea una sala privada e invita a tus amigos."),
+        tr("Copy the host's link, then paste it to join.","Copia el enlace del anfitrion y pegalo para entrar."),
+        tr("Browse with your public Plutonium name.","Explora con tu nombre publico de Plutonium."),
+        tr("Browse servers without a profile. Playing on T5 requires an account.","Explora sin perfil. Para jugar en T5 necesitas una cuenta."),
+        tr("Sign in and manage your account in the official launcher.","Inicia sesion y gestiona tu cuenta en el lanzador oficial.")};
     box(-279,119,558,1,.22f,1);
-    text(-270,144,*status?status:tr("Nexo can remember your public name on this PC.","Nexo puede recordar tu nombre publico en este equipo."),535,.28f);
-    text(-270,165,tr("Your password stays in Plutonium.","Tu clave permanece en Plutonium."),530,.273f,false,0,false,.77f);
+    text(-268,149,*status?status:hints[index],536,.315f);
     char a[12]="Enter",b[12]="Esc",x[12]="F5",yKey[12]="F2";
     const int p=bo1pad::host();
     if(p>=0){label(p,0,a);label(p,1,b);label(p,2,x);label(p,3,yKey);}
@@ -150,8 +147,8 @@ static void draw(){
         text(start+6,205,va("%s  %s",symbol,caption),w-12,.28f);
     };
     button(110,-280,79,b,tr("Back","Volver"));
-    button(111,-182,151,x,!saved.empty() && (handle.empty() || saved==handle)?tr("Forget name","Olvidar nombre"):tr("Save name","Guardar nombre"));
-    button(112,-16,125,yKey,tr("Edit name","Editar nombre"));
+    if(index==2 && (!handle.empty() || !saved.empty()))button(111,-182,151,x,!saved.empty() && (handle.empty() || saved==handle)?tr("Forget name","Olvidar nombre"):tr("Save name","Guardar nombre"));
+    if(index==2)button(112,-16,125,yKey,tr("Edit name","Editar nombre"));
     button(113,125,155,a,tr("Select","Elegir"));
 }
 }

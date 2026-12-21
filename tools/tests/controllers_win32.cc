@@ -20,20 +20,30 @@ int main(){
     assert(init());
     assert(motionAxis(0,.03f)==0 && motionAxis(0,-.03f)==0 && motionAxis(0,1.f)>0 && motionAxis(0,-1.f)<0);
     assert(motionAxis(0,10)==32767 && motionAxis(0,-10)==-32768);
-    assert(model(0,0,SDL_GAMEPAD_TYPE_UNKNOWN,"Wii U GamePad")==WiiUGamePad);
+    constexpr auto unknown=SDL_GAMEPAD_TYPE_UNKNOWN;
+    assert(identify(0,0,unknown,unknown,"Wii U GamePad",nullptr).family==WiiUGamePad);
+    assert(identify(0x057e,0x0330,unknown,unknown,"Wii Remote",nullptr).family==Xbox);
+    assert(identify(0x057e,0x0330,unknown,unknown,"Wii U Pro Controller",nullptr).family==WiiUPro);
+    assert(identify(0,0,SDL_GAMEPAD_TYPE_PS5,SDL_GAMEPAD_TYPE_XBOX360,"Wireless Controller","Steam Deck").family==DualSense);
+    assert(identify(0x054c,0x0df2,unknown,SDL_GAMEPAD_TYPE_XBOX360,"Wireless Controller","Xbox").page==7);
+    assert(identify(0x057e,0x2067,unknown,unknown,nullptr,nullptr).page==11);
+    assert(!std::strcmp(identify(0x057e,0x2066,unknown,unknown,nullptr,nullptr).name,"Joy-Con 2 R"));
+    assert(!std::strcmp(identify(0x045e,0x028e,unknown,unknown,"Steam Virtual Gamepad",nullptr).name,"Steam Input"));
+    assert(!std::strcmp(identify(0x045e,0x028e,unknown,unknown,nullptr,nullptr,true).name,"Steam Input"));
+    assert(!std::strcmp(identify(0,0,unknown,unknown,nullptr,nullptr).name,"Controller"));
+    assert(identify(0x045e,0x0b22,unknown,unknown,nullptr,nullptr).page==1);
     assert(motionState(0)==-1 && !toggleMotion(0));
 #define LOAD(n) auto n=reinterpret_cast<decltype(&SDL_##n)>(GetProcAddress(lib,"SDL_" #n));assert(n)
     LOAD(AttachVirtualJoystick);LOAD(OpenJoystick);LOAD(SetJoystickVirtualButton);
     LOAD(SendJoystickVirtualSensorData);
     LOAD(SetJoystickVirtualAxis);LOAD(CloseJoystick);LOAD(DetachVirtualJoystick);
-    struct Specs {WORD vendor,product; Family type;};
-    constexpr Specs specs[]={{0x057e,0x2009,SwitchPro},{0x057e,0x2008,JoyCon},
-        {0x057e,0x2069,SwitchPro2},{0x057e,0x2068,JoyCon2},{0x0079,0x1800,WiiUPro},
-        {0x28de,0x1205,SteamDeck},{0x28de,0x1102,SteamController},{0x28de,0x1302,SteamController2}};
-    assert(model(0x057e,0x0330,SDL_GAMEPAD_TYPE_UNKNOWN,"Wii Remote")==Xbox);
-    assert(model(0x057e,0x0330,SDL_GAMEPAD_TYPE_UNKNOWN,"Wii U Pro Controller")==WiiUPro);
-    assert(model(0x045e,0x028e,SDL_GAMEPAD_TYPE_XBOX360,"Steam Virtual Gamepad")==Xbox);
-    for(int batch=0;batch<8;batch+=4){
+    struct Specs {WORD vendor,product; Family type;int page;};
+    constexpr Specs specs[]={{0x057e,0x2009,SwitchPro,8},{0x057e,0x2008,JoyCon,9},
+        {0x057e,0x2069,SwitchPro2,10},{0x057e,0x2068,JoyCon2,11},{0x0079,0x1800,WiiUPro,12},
+        {0x28de,0x1205,SteamDeck,14},{0x28de,0x1102,SteamController,15},{0x28de,0x1302,SteamController2,16},
+        {0x045e,0x028e,Xbox,0},{0x045e,0x02dd,Xbox,1},{0x045e,0x0b13,Xbox,2},{0x054c,0x0268,DS3,3},
+        {0x054c,0x05c4,DS4,4},{0x054c,0x09cc,DS4,5},{0x054c,0x0ce6,DualSense,6},{0x054c,0x0df2,DualSense,7}};
+    for(int batch=0;batch<16;batch+=4){
         SDL_Joystick *joy[4]{};
         for(int i=0;i<4;++i){
             auto s=specs[batch+i];
@@ -42,7 +52,7 @@ int main(){
             d.vendor_id=s.vendor;d.product_id=s.product;
             auto id=AttachVirtualJoystick(&d);assert(id);
             joy[i]=OpenJoystick(id);assert(joy[i]);attach(id);
-            assert(pad[i].id==id && detected(i)==s.type);
+            assert(pad[i].id==id && detected(i)==s.type && detectedLayout(i)==s.page);
         }
         for(int i=0;i<4;++i){
             auto check=[i](unsigned expected){
@@ -63,7 +73,7 @@ int main(){
                 SDL_GAMEPAD_BUTTON_LEFT_PADDLE2,SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2};
             const int bits[]={64,128,4096,8192};
             for(int k=0;k<4;++k)button(rear[k],k<rearKeys(detected(i))?bits[k]:0);
-            button(SDL_GAMEPAD_BUTTON_TOUCHPAD,twinPads(detected(i))?64:0);
+            button(SDL_GAMEPAD_BUTTON_TOUCHPAD,twinPads(detected(i))?64:(detected(i)==DS4 || detected(i)==DualSense)?32:0);
             button(SDL_GAMEPAD_BUTTON_MISC2,twinPads(detected(i))?128:0);
             button(SDL_GAMEPAD_BUTTON_MISC1,0);
             for(int k=0;k<6;++k)assert(SetJoystickVirtualAxis(joy[i],k,32767));
@@ -87,7 +97,7 @@ int main(){
     adapter.SetSensorsEnabled=[](void*,bool){return true;};
     const auto id=AttachVirtualJoystick(&adapter);assert(id);
     auto *j=OpenJoystick(id);assert(j);attach(id);
-    assert(detected(0)==WiiUGamePad && motionState(0)==0);
+    assert(detected(0)==WiiUGamePad && detectedLayout(0)==13 && motionState(0)==0);
     assert(toggleMotion(0) && motionState(0)==1 && motionState(1)==-1);
     const float rate[]={.9f,-.8f,0};
     assert(SetJoystickVirtualAxis(j,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,-32768));
@@ -100,8 +110,10 @@ int main(){
     assert(!bank::read(0,&state) && g.sThumbRX>10000 && g.sThumbRY>10000);
     assert(toggleMotion(0) && motionState(0)==0);
     assert(!bank::read(0,&state) && g.sThumbRX==0 && g.sThumbRY==0);
-    api.CloseGamepad(pad[0].handle);CloseJoystick(j);pad[0]={};
+    CloseJoystick(j);
     assert(DetachVirtualJoystick(id));
+    bank::update(GetTickCount());
+    assert(!pad[0].handle && detected(0)==Xbox && motionState(0)==-1 && detectedLayout(0)==0);
     puts("Wii U GamePad adapter + optional SDL gyro OK");
     closeDevices(false);
 }

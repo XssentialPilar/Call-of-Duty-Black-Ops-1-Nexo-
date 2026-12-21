@@ -1,4 +1,4 @@
-# Seguridad de LAN Party en Nexo BO1 1.2.9
+# Seguridad de LAN Party en Nexo BO1 1.3.0
 
 ## Qué cambia para jugar
 
@@ -49,7 +49,7 @@ La comprobación del perfil funciona aun con el diagnóstico desactivado. El ada
 
 El anfitrión procesa hasta 64 solicitudes de saludo por segundo y mantiene hasta seis negociaciones pendientes. El límite de espera de una oferta inicial es de 6 segundos. Una vez creada la conexión, J-PAKE y DTLS comparten un límite de 15 segundos. El transporte descarta la sesión tras 120 segundos sin recibir datos válidos.
 
-La consulta de sala tiene una espera inicial de 1,6 segundos y reintentos cada 400 ms. La lista se actualiza cada segundo y los datos caducan a los 5,5 segundos. La sala admite hasta 4 jugadores en ZM y 16 en MP. El bit 7 del rango indica que el jugador todavía carga el mapa. Los niveles de MP van del 1 al 50. El cero indica que falta el rango y se usa en ZM.
+La consulta de sala tiene una espera inicial de 1,6 segundos y reintentos cada 400 ms. La lista se actualiza cada segundo y los datos caducan a los 5,5 segundos. La sala admite hasta 4 jugadores en ZM y 18 en MP. El bit 7 del rango indica que el jugador todavía carga el mapa. Los niveles de MP van del 1 al 50. El cero indica que falta el rango y se usa en ZM.
 
 El [bucle del motor](../engine/overlay/src/client/bo1_lan_engine.inl) llama a `secureTick`. El transporte admite por proceso hasta dos tareas de intercambio y dos de derivación de contraseña simultáneas en el grupo de hilos de Windows. El adaptador registra bloqueos `SRWLOCK` y variables de condición de Win32 antes de inicializar PSA, según el [contrato de sincronización de TF-PSA-Crypto](https://github.com/Mbed-TLS/TF-PSA-Crypto/blob/tf-psa-crypto-1.1.2/include/mbedtls/threading.h).
 
@@ -57,6 +57,6 @@ La [integración de WinSock](../engine/changes/zzzzzzzzzzzzzzzzzz_dtls_socket.pa
 
 ## Cómo comprobarlo
 
-Usá la [guía de compilación](build.md#testing) para reconstruir el SDK completo y ejecutar la prueba Win32. La [validación de esta publicación](validation-1.2.9.md) distingue entre los ensayos dentro del juego y las pruebas del transporte con procesos locales. Para verificar una red física hay que repetir la partida en dos equipos distintos.
+Usá la [guía de compilación](build.md#testing) para reconstruir el SDK completo y ejecutar la prueba Win32. La [validación de esta publicación](validation-1.3.0.md) distingue entre los ensayos dentro del juego y las pruebas del transporte con procesos locales. Para verificar una red física hay que repetir la partida en dos equipos distintos.
 
-[Volver a la guía en español](guia-1.2.9.md)
+[Volver a la guía en español](guia-1.3.0.md)

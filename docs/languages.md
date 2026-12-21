@@ -33,7 +33,7 @@ Your choice lasts until you close the installer. It leaves Windows, in-game menu
 
 ## Screenshots
 
-Select an image to open the 1.2.9 installer in a lossless 792 × 530 capture. The captures show the installer on a test PC before an update. The available actions depend on your installation and backups.
+Select an image to open the 1.3.0 installer in a lossless 792 × 530 capture. The captures show the installer on a test PC before an update. The available actions depend on your installation and backups.
 
 | | |
 | --- | --- |

@@ -55,15 +55,18 @@ static void roster() {
             text=connected(room.ports[i]) ? room.display(i)
                                           : UI_SafeTranslateString("OPENBLOPS_LOCAL_RECONNECT");
         } else if(i<total){
-            snprintf(line,sizeof line,"%s   (LAN)",visitor(i-room.count));
-            text=line;
+            if(NexoLan::Ice::sharedHost())text=visitor(i-room.count);
+            else{
+                snprintf(line,sizeof line,"%s   (%s)",visitor(i-room.count),NexoLan::Ice::active()?"P2P":"LAN");
+                text=line;
+            }
         } else {
             while(open<4 && (room.seat(open)>=0 || !connected(open))) ++open;
             if(open<4) {
                 label(open++,0,icon);
                 snprintf(line,sizeof line,"Press %s To Play",icon);
                 text=line;
-            } else if(i==total) text=UI_SafeTranslateString("OPENBLOPS_LOCAL_CONNECT");
+            } else if(i==total && !NexoLan::Ice::sharedHost()) text=UI_SafeTranslateString("OPENBLOPS_LOCAL_CONNECT");
             else break;
         }
         // Alternate warm, translucent grey strips on both occupied and open rows.
@@ -72,7 +75,11 @@ static void roster() {
         UI_FillRect(&scrPlaceFull,x,y,listWidth,rowHeight,2,2,i%2 ? pale : deep);
         drawSeatBadge(i,x,centerY);
         const float baseline=nameY(centerY,nameScale,true);
-        if(room.lan && !i && connected(room.ports[0])){
+        if(NexoLan::Ice::sharedHost() && ((!i && connected(room.ports[0])) || (i>=room.count && i<total))){
+            const bool es=Dvar_GetInt("loc_language")==5;
+            zmText(x+nameInset,baseline,text,nameScale,nameWidth-65);
+            zmText(x+listWidth-7,baseline,i?(es?"EN SALA":"IN LOBBY"):(es?"ANFITRION":"HOST"),.238f,61,true);
+        }else if(room.lan && !i && connected(room.ports[0])){
             float scale=nameScale;
             auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale);
             const int width=font?UI_TextWidth(text,256,font,scale):0;
@@ -85,7 +92,7 @@ static void roster() {
     if(room.needPad)write(x,rowY(top,5),"Connect players before starting",.28f,false,true);
     snprintf(line,sizeof line,"%d/4 %s",total,UI_SafeTranslateString("OPENBLOPS_LOCAL_PLAYERS"));
     if(room.lan){
-        zmText(x+listWidth,137,NexoLan::Ice::active()?va("P2P   /   %d PC",NexoLan::Ice::count()):room.listed?"PARTY PRIVACY: OPEN":"PARTY PRIVACY: UNLISTED",.295f,235,true);
+        if(!NexoLan::Ice::sharedHost())zmText(x+listWidth,133,NexoLan::Ice::active()?va("P2P   /   %d PC",partyComputers()):room.listed?"PARTY PRIVACY: OPEN":"PARTY PRIVACY: UNLISTED",.295f,235,true);
         zmText(x+listWidth,159,line,.65f,235,true,6,false,.42f);
     }else zmText(x+listWidth,158,line,.262f,235,true);
 }
@@ -138,10 +145,19 @@ static void zmControls() {
     zmFrame(zmRight());
     if(room.lan){
         lanFooter(zmLeft,zmRight(),true);
+        if(NexoLan::Ice::sharedHost()){
+            const bool es=Dvar_GetInt("loc_language")==5;
+            write(zmLeft+4,179,"NEXO",.25f,false,true);
+            zmText(zmLeft+66,179,va("%d PC",partyComputers()),.25f,60);
+            const bool ready=room.count+waitingPlayers()>=2;
+            zmText(zmLeft+153,179,ready?(es?"Lista para iniciar":"Ready to start"):
+                (es?"Falta otro jugador":"Waiting for one more player"),.26f,zmRight()-zmLeft-160);
+        }else{
         write(zmLeft+4,179,"COD",.25f,false,true);
         zmText(zmLeft+26,179,"Zombies! Play back to back with friends in co-op to survive endless waves of the undead. Good luck.",.253f,zmRight()-zmLeft-35);
+        }
     }
-    zmText(zmLeft-9,-170,options?"AI SURVIVORS":solo?"SOLO":room.lan?"PRIVATE MATCH":"SPLIT SCREEN",room.lan?.71f:.65f,room.lan?187.f:171.f,true,6);
+    zmText(zmLeft-9,-170,options?"AI SURVIVORS":solo?"SOLO":NexoLan::Ice::sharedHost()?"NEXO P2P":room.lan?"PRIVATE MATCH":"SPLIT SCREEN",room.lan?.71f:.65f,room.lan?187.f:171.f,true,6);
     char icon[12]{};
     int port=room.ports[0];
     if(port>=0)label(port,0,icon);

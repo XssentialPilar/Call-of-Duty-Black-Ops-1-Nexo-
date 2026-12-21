@@ -23,14 +23,8 @@ static int guideIndex=0,guidePort=-1,guideSource=-1;
 static int frontFor(int port) {
     if(unsigned(port)>=4)return 0;
     if(promptPrefs().page[port]>=0)return promptPrefs().page[port];
-    const Family type=family(port);
-    const char *model=modelName(port);
-    if(type>=SwitchPro && type<FamilyCount)return 8+int(type-SwitchPro);
-    if(type==DS3)return 3;
-    if(type==DS4)return Named(model,"DualShock 4 V2")?5:4;
-    if(type==DualSense)return Named(model,"DualSense Edge")?7:6;
-    if(Named(model,"Xbox Series"))return 2;
-    return Named(model,"Xbox One")?1:0;
+    const int page=detectedLayout(port);
+    return page>=0 && page<pageCount?page:0;
 }
 // A click on Settings can switch the input to mouse before we draw.
 // Remember only a still-connected controller. Never reassign a locked seat.
@@ -65,10 +59,18 @@ static void frontPicture(int index,float x,float y,float width){
     UI_DrawHandlePic(&scrPlaceFull,x-width*.5f,y-height*.5f,width,height,2,2,fg,chart);
 }
 static const char *frontTitle(int index,int port) {
-    if(port>=0 && index==frontFor(port)){
+    if(port>=0 && promptPrefs().page[port]<0 && index==frontFor(port)){
         const auto *name=modelName(port);
         if(Named(name,"DS4 Adapter"))return "DUALSHOCK 4  /  USB";
         if(Named(name,"Classic PS"))return "CLASSIC PS";
+        if(Named(name,"Steam Input"))return "STEAM INPUT";
+        if(Named(name,"Xbox compatible"))return "XBOX COMPATIBLE";
+        if(Named(name,"Xbox Elite 2"))return "XBOX ELITE SERIES 2";
+        if(Named(name,"Xbox Elite"))return "XBOX ELITE";
+        if(Named(name,"Xbox Adaptive"))return "XBOX ADAPTIVE";
+        if(Named(name,"Xbox One S"))return "XBOX ONE S";
+        if(Named(name,"Joy-Con L") || Named(name,"Joy-Con R") ||
+           Named(name,"Joy-Con 2 L") || Named(name,"Joy-Con 2 R"))return "PAIR BOTH JOY-CON";
         if(Named(name,"Controller") && index==0)return "STANDARD LAYOUT";
     }
     return fronts[index].title;
@@ -243,6 +245,10 @@ static void drawGuide(){
     }
     box(-276,131,552,1,.48f,.6f);
     write(-268,-164,"CONTROLLER LAYOUT",.47f);
+    if(source>=0){
+        const char *state=guideIndex!=guideSource?"PREVIEW":promptPrefs().page[source]<0?"AUTO":"MANUAL";
+        frontCaption(0,-165,va("PAD %d   /   %s",source+1,state),.255f);
+    }
     frontCaption(266,-164,frontTitle(guideIndex,source),.36f,true);
     if(guideMore && guideModel>=SwitchPro){
         constexpr const char *extras[][8]={
