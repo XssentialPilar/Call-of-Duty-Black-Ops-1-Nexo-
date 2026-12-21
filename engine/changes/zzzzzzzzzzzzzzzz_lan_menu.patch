@@ -1,0 +1,441 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -400,16 +400,8 @@
+ namespace NexoLan {
+ bool panel(){return bo1pad::Party::page!=bo1pad::Party::Page::Closed;}
+ bool modal(){
+-    if(panel() || (bo1pad::room.active && bo1pad::room.lan))return true;
+-#ifdef KISAK_SP
+-    // The Zombies television is a UI3D surface. Keep its native wheel,
+-    // keyboard and pad navigation without feeding look input to the chair.
+-    if(cls.uiStarted && Key_IsCatcherActive(0,16)){
+-        auto *menu=Menu_GetFocused(&UI_GetInfo(0)->uiDC);
+-        return menu && Named(menu->window.name,"main_online");
+-    }
+-#endif
+-    return false;
++    // The TV is a look-controlled 3D menu. Only our panels and LAN lobby own the view.
++    return panel() || (bo1pad::room.active && bo1pad::room.lan);
+ }
+ }
+ #ifndef KISAK_SP
+@@ -642,7 +634,7 @@
+ #endif
+         zombieSelection = false;
+ #ifdef BO1_LOCAL_MODULES
+-        bo1pad::room.active=false;
++        bo1pad::hostSecret.clear();bo1pad::room.active=false;
+         if(NexoLan::panel())bo1pad::Party::close();
+ 
+ #endif
+@@ -663,6 +655,7 @@
+     if (localClientNum || !item || !Named(event, "action")) return false;
+ #ifdef BO1_LOCAL_MODULES
+     if (Named(item->window.name,lanButton)) {
++        bo1pad::Party::sound(bo1pad::Party::Cue::Click);
+         bo1pad::Party::enter(bo1pad::Party::Page::Home);
+         return true;
+     }
+@@ -725,6 +718,7 @@
+         if (item == &row.button.item)
+         {
+ #ifdef BO1_LOCAL_MODULES
++            bo1pad::Party::sound(bo1pad::Party::Cue::Click);
+             bo1pad::Party::enter(bo1pad::Party::Page::Local);
+ #else
+             OpenSplitLobby(dc);
+@@ -845,7 +839,7 @@
+     dc->prevCursor.y=dc->cursor.y=240;
+     dc->isCursorVisible=0;
+     zombieSelection=false;
+-    bo1pad::room.active=false;
++    bo1pad::hostSecret.clear();bo1pad::room.active=false;
+     if(NexoLan::panel())bo1pad::Party::close();
+     Menu_ClearFocus(0,dc,root);
+     Menu_SetCursorItem(dc->contextIndex,root,-1);
+@@ -1148,10 +1142,24 @@
+     static DWORD when=0;
+     const DWORD now=GetTickCount();
+ #ifdef BO1_LOCAL_MODULES
++    // A waiting game can close all frontend menus in pollGuest() on
++    // the very frame its encrypted reply arrives. No menu remains for
++    // case 72 to observe, so resume QA on the confirmed game connection.
++    if(step==72 && Named(scenario,"lan") && !Com_IsMenuLevel(nullptr) &&
++       !NexoLan::panel() && NexoLan::alias(0) && CL_GetLocalClientConnectionState(0)==CA_ACTIVE){
++        if(std::getenv("NEXO_QA_LATE"))N4_TestFailure("LAN guest skipped lobby");
++        BO1_Trace("LAN waiting match accepted");
++        step=96;
++    }
+     if(step==96 && Named(scenario,"lan")){
+         if(clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE &&
+            !Com_IsMenuLevel(nullptr)){
+             static unsigned live=now;
++            static bool reported=false;
++            if(!reported && NexoLan::hosting() && NexoLan::inProgress()){
++                BO1_Trace(NexoLan::accepting()?"LAN playing accepting joins":"LAN playing refusing joins");
++                reported=true;
++            }
+             static unsigned frames=0,snapshots=0,sampled=0;
+             static bool checkedActive=false;
+             if(!checkedActive && clients[0].snap.ps.pm_type==0 && clients[0].snap.ps.stats[0]>0){
+@@ -1174,7 +1182,7 @@
+             static unsigned nextPress=0;
+             if(now-live>850 && now>=nextPress && menu && (Named(name,"team_marinesopfor") ||
+                !std::strncmp(name,"class",5) || !std::strncmp(name,"changeclass",11))){
+-                nextPress=now+750;
++                nextPress=now+(Named(name,"team_marinesopfor")?2600:750);
+                 if(Named(name,"team_marinesopfor")){
+                     for(int i=0;i<menu->itemCount;++i)
+                         if(Named(menu->items[i]->window.name,"auto_assign")){
+@@ -1182,6 +1190,8 @@
+                             break;
+                         }
+                 }else{
++                    // A mouse may leave the initial class list without focus.
++                    UI_KeyEvent(0,K_DOWNARROW,1);UI_KeyEvent(0,K_DOWNARROW,0);
+                     UI_KeyEvent(0,K_ENTER,1);UI_KeyEvent(0,K_ENTER,0);
+                 }
+             }
+@@ -1216,6 +1226,94 @@
+             CL_SplitGuestMenuFrame();
+             menu=Menu_GetFocused(dc);
+             name=menu && menu->window.name ? menu->window.name : "";
++        }
++        // Independent local MP selection. Leave J1 untouched until J2 has
++        // joined a team, selected a class and received live server snapshots.
++        if(Named(scenario,"splitpads") && std::getenv("NEXO_QA_SIMULTANEO")){
++            static int phase=0, firstTick[2]{};
++            static DWORD since=now;
++            static bool held=false;
++            const DWORD elapsed=now-since;
++            if(elapsed>(phase?18000u:65000u))N4_TestFailure(va("MP simultaneous timeout phase=%d",phase));
++            if(!clients || !clientConnections || cl_maxLocalClients<2 || Com_IsMenuLevel(nullptr))return;
++            for(int i=0;i<2;++i)
++                if(CL_GetLocalClientConnectionState(i)!=CA_ACTIVE || !clients[i].snap.valid)return;
++            auto focus=[](int i){return CL_SplitMenuFocus(i);};
++            auto team=[&](int i){return Named(focus(i),"team_marinesopfor");};
++            auto pickClass=[&](int i){
++                const char *m=focus(i);
++                return m && (!std::strncmp(m,"class",5) || !std::strncmp(m,"changeclass",11));
++            };
++            auto alive=[](int i){
++                const auto &ps=clients[i].snap.ps;
++                return ps.clientNum==clientConnections[i].clientNum && ps.pm_type==0 && ps.stats[0]>0;
++            };
++            auto advance=[&](const char *tag){
++                BO1_Trace(va("MP simultaneous %s j1=%s j2=%s p1=%d p2=%d t1=%d t2=%d",
++                    tag,focus(0),focus(1),int(alive(0)),int(alive(1)),clients[0].snap.serverTime,clients[1].snap.serverTime));
++                if(!std::strncmp(tag,"simul_",6))BO1_CaptureMenu(tag);
++                ++phase;since=now;
++            };
++            auto guest=[](bool down){
++                if(!bo1pad::testDevices(N4_Port(1),down))N4_TestFailure("MP simultaneous SDL guest A");
++            };
++            auto host=[](){UI_KeyEvent(0,K_BUTTON_A,1);UI_KeyEvent(0,K_BUTTON_A,0);};
++            if(!phase){
++                if(N4_Count()!=2 || !CL_IsSplitGuest(1) || N4_Port(0)==N4_Port(1) ||
++                   !bo1pad::virtualInput(N4_Port(0)) || !bo1pad::virtualInput(N4_Port(1)) ||
++                   clientConnections[0].clientNum==clientConnections[1].clientNum ||
++                   !Named(Dvar_GetString("mapname"),"mp_nuked") || !Named(Dvar_GetString("g_gametype"),"tdm"))
++                    N4_TestFailure("MP simultaneous requires two virtual pads on Nuketown TDM");
++                static DWORD bothSince=0;
++                if(!team(0) || !team(1))bothSince=0;
++                else if(!bothSince)bothSince=now;
++                else if(now-bothSince>=450)advance("simul_teams");
++                return;
++            }
++            if(phase<=5 && !team(0))N4_TestFailure("J2 changed the host team menu");
++            if(held){
++                if(elapsed>=140){guest(false);held=false;}
++                return;
++            }
++            if(elapsed<600)return;
++            switch(phase){
++            case 1:
++                if(!team(1))N4_TestFailure("J2 team menu closed without input");
++                advance("J2 team A");guest(true);held=true;break;
++            case 2:
++                if(pickClass(1))advance("simul_class2");
++                break;
++            case 3:
++                if(!pickClass(1))N4_TestFailure("J2 class menu closed without input");
++                advance("J2 class A");guest(true);held=true;break;
++            case 4:
++                if(alive(1) && !team(1) && !pickClass(1)){
++                    firstTick[1]=clients[1].snap.serverTime;
++                    advance("simul_play2");
++                }
++                break;
++            case 5:
++                if(alive(1) && clients[1].snap.serverTime>firstTick[1]){
++                    advance("J1 team A");host();
++                }
++                break;
++            case 6:
++                if(pickClass(0))advance("simul_class1");
++                break;
++            case 7:
++                if(!pickClass(0))N4_TestFailure("J1 class menu closed without input");
++                advance("J1 class A");host();break;
++            case 8:
++                if(alive(0) && alive(1) && !team(0) && !team(1) && !pickClass(0) && !pickClass(1)){
++                    for(int i=0;i<2;++i)firstTick[i]=clients[i].snap.serverTime;
++                    advance("simul_play12");
++                }
++                break;
++            case 9:
++                for(int i=0;i<2;++i)if(!alive(i) || clients[i].snap.serverTime<=firstTick[i])return;
++                advance("PASS");Cbuf_AddText(0,"quit\n");step=102;break;
++            }
++            return;
+         }
+ #endif
+ #if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
+@@ -1968,13 +2066,25 @@
+         auto press=[](int k){UI_KeyEvent(0,k,1);UI_KeyEvent(0,k,0);};
+         auto type=[](const char *s){for(;*s;s++)CL_CharEvent(0,*s);};
+         const bool joining=std::getenv("NEXO_QA_LAN_JOIN")!=nullptr;
++#ifdef KISAK_SP
++        auto checkTV=[](){
++            auto *c=CL_GetLocalClientGlobals(0);
++            if(!c || NexoLan::modal() || !UI_MenuIsUI3D(0)){N4_TestFailure("TV look gate");return;}
++            const int slot=c->mouseIndex,dx=c->mouseDx[slot],dy=c->mouseDy[slot];
++            CL_MouseEvent(640,360,17,-13);
++            if(c->mouseDx[slot]!=dx+17 || c->mouseDy[slot]!=dy-13)N4_TestFailure("TV look input lost");
++            c->mouseDx[slot]=dx;c->mouseDy[slot]=dy;
++            BO1_Trace("LAN TV look free");
++        };
++#endif
+         auto checkMouse=[](){
+             if(!NexoLan::modal())N4_TestFailure("LAN modal gate");
+             auto *c=CL_GetLocalClientGlobals(0);
+             if(!c){N4_TestFailure("LAN missing input");return;}
+             float before[3];memcpy(before,c->viewangles,sizeof before);
+             c->mouseDx[0]=45;c->mouseDy[1]=-24;
+-            CL_MouseEvent(640,360,155,-79);
++            // Exercise mouse deltas outside the interactive rows of the current panel.
++            CL_MouseEvent(50,110,155,-79);
+             IN_CenterView();
+             usercmd_s cmd{};
+             CL_CreateCmd(&cmd,0);
+@@ -1987,7 +2097,7 @@
+         case 1:
+             if(!Named(name,NexoLan::zombies?"main_online":"main_text"))return;
+ #ifdef KISAK_SP
+-            checkMouse();
++            checkTV();
+ #endif
+             BO1_CaptureMenu("lan_root");step=30;return;
+         case 30:
+@@ -2015,7 +2125,26 @@
+         case 2:
+             if(!Party::showing())N4_TestFailure("No LAN menu");
+             checkMouse();BO1_CaptureMenu("lan_home");step=22;return;
+-        case 22:
++        case 22:{
++#ifdef KISAK_SP
++            press(K_ESCAPE);checkTV();press(K_ENTER);
++            if(!Party::showing())N4_TestFailure("TV LAN reopen");
++            checkMouse();
++#endif
++            const unsigned count=Party::moveCount;
++            const float scale=float(ScrPlace_HiResGetScale());
++            int x=int(ScrPlace_ApplyX(&scrPlaceFull,Party::left+45,2)*scale);
++            int y=int(ScrPlace_ApplyY(&scrPlaceFull,Party::actionY(1)+7,2)*scale);
++            CL_MouseEvent(x,y,13,-6);
++            CL_MouseEvent(x+1,y,1,0);
++            if(Party::focus!=1 || Party::moveCount!=count+1)N4_TestFailure("LAN hover sound count");
++            press(K_UPARROW);press(K_DPAD_DOWN);press(K_MWHEELUP);press(K_LEFTARROW);
++            if(Party::focus!=0 || Party::moveCount!=count+4)N4_TestFailure("LAN selection sound count");
++            BO1_Trace("LAN navigation hover keyboard pad wheel OK");
++            if(!SND_FindAlias("uin_navigation_over") || !SND_FindAlias("uin_navigation_click") ||
++               !SND_FindAlias("uin_navigation_backout") || !SND_FindAlias("uin_text_type_zork"))
++                N4_TestFailure("Missing BO1 menu sound");
++        }
+ #ifdef KISAK_MP
+             if(std::getenv("NEXO_QA_EDITORS")){
+                 press(K_DOWNARROW);press(K_DOWNARROW);press(K_ENTER);step=40;return;
+@@ -2078,11 +2207,16 @@
+             if(Party::page!=Party::Page::Name)N4_TestFailure("No LAN name page");
+             press(K_ENTER);
+             if(Party::page!=Party::Page::Name || !Party::message[0])N4_TestFailure("Blank LAN name");
++            Party::typedCount=0;
+             press(K_BUTTON_A);
++            if(Party::typedCount!=1)N4_TestFailure("LAN virtual key sound");
+             if(std::strcmp(Party::draft,"A"))N4_TestFailure("LAN controller typing");
+             press(K_BUTTON_X);
+             type("  ^");if(*Party::draft)N4_TestFailure("Invalid LAN name");
++            if(Party::typedCount!=2)N4_TestFailure("LAN delete or rejected key sound");
+             type("Nexo-Host_1234567890z");
++            if(Party::typedCount!=22)N4_TestFailure("LAN keyboard sound limit");
++            BO1_Trace("LAN terminal keyboard accepted keys only");
+             if(std::strcmp(Party::draft,"Nexo-Host_1234567890"))N4_TestFailure("LAN name limit");
+             if(joining){
+                 for(int i=0;i<20;i++)press(K_BACKSPACE);
+@@ -2094,10 +2228,67 @@
+         case 32:
+             BO1_CaptureMenu("lan_name");step=26;return;
+         case 26:
++            if(joining && std::getenv("NEXO_QA_LATE")){
++                // The runner signals once the host has reached its first spawn.
++                if(GetFileAttributesA("qa-host-playing") == INVALID_FILE_ATTRIBUTES)return;
++                BO1_Trace("LAN late client submitting name");
++            }
+             BO1_Trace("LAN name required and capped at 20");
+             press(K_ENTER);
+             if(Party::page==Party::Page::Name)N4_TestFailure("Name not accepted");
+-            step=joining?96:5;return;
++            step=joining?72:5;return;
++        case 72:
++            if(Party::page==Party::Page::Inspect)return;
++            if(Party::page==Party::Page::GuestKey){
++                if(!std::getenv("NEXO_QA_PASSWORD"))N4_TestFailure("Unexpected password prompt");
++                type(std::getenv("NEXO_QA_WRONG_KEY")?"invalid":"QA-LAN-Long-Password-Only-For-This-Test!");
++                press(K_ENTER);
++                BO1_Trace("LAN guest password submitted");
++                return;
++            }
++            if(Party::page==Party::Page::Name){
++                if(std::getenv("NEXO_QA_DENY_LATE") && std::strstr(Party::message,"disabled")){
++                    BO1_Trace("LAN late refused OK");
++                    step=96;Cbuf_AddText(0,"quit\n");return;
++                }
++                if(std::getenv("NEXO_QA_WRONG_KEY") && !NexoLan::secureActive()){
++                    BO1_Trace("LAN wrong key refused OK");
++                    step=96;Cbuf_AddText(0,"quit\n");return;
++                }
++                BO1_Trace(Party::message);N4_TestFailure("LAN inspection failed");return;
++            }
++            if(Party::page==Party::Page::Closed){
++                if(std::getenv("NEXO_QA_LATE"))N4_TestFailure("LAN guest skipped lobby");
++                step=96;return;
++            }
++            if(Party::page!=Party::Page::Ready || !Party::currentRoom() || !Party::currentRoom()->server.players)
++                N4_TestFailure("LAN guest roster");
++            if(std::getenv("NEXO_QA_DENY_LATE"))N4_TestFailure("LAN guest admitted");
++            checkMouse();BO1_CaptureMenu("lan_guest_lobby");step=73;return;
++        case 73:
++#ifndef KISAK_SP
++            press(K_DOWNARROW);press(K_ENTER);step=74;return;
++        case 74:
++            if(!Named(name,"cac_main"))return;
++            press(K_ESCAPE);step=75;return;
++        case 75:
++            if(Party::page!=Party::Page::Ready || Party::focus!=1)return;
++            press(K_DOWNARROW);press(K_ENTER);step=76;return;
++        case 76:
++            if(!Named(name,"menu_xboxlive_killstreaks"))return;
++            press(K_ESCAPE);step=77;return;
++        case 77:
++            if(Party::page!=Party::Page::Ready || Party::focus!=2)return;
++            press(K_DOWNARROW);press(K_RIGHTARROW);
++            if(Party::rankStyle!=1)N4_TestFailure("LAN guest rank style");
++            BO1_Trace("LAN guest classes streaks rank OK");
++            press(K_DOWNARROW);
++#endif
++            if(!Party::currentRoom() || Party::focus!=0)N4_TestFailure("LAN guest lost room");
++            press(K_ENTER);
++            if(Party::page!=Party::Page::Closed)N4_TestFailure("LAN guest join");
++            BO1_Trace("LAN guest confirmed join");
++            step=96;return;
+         case 5:
+             if(!visible() || !room.lan){BO1_CaptureMenu("lan_error");N4_TestFailure("No LAN lobby");}
+ #ifdef KISAK_SP
+@@ -2144,8 +2335,37 @@
+         case 52:
+             press(K_LEFTARROW);
+             if(!room.listed)N4_TestFailure("LAN open switch");
+-#ifdef KISAK_SP
+             press(K_DOWNARROW);
++            if(Party::focus!=1 || !room.joinInProgress)N4_TestFailure("LAN admission default");
++            press(K_LEFTARROW);
++            if(room.joinInProgress || !room.listed)N4_TestFailure("LAN admission disable");
++            if(!std::getenv("NEXO_QA_DENY_LATE")){
++                press(K_RIGHTARROW);
++                if(!room.joinInProgress)N4_TestFailure("LAN admission enable");
++            }
++            BO1_Trace(room.joinInProgress?"LAN admission enabled":"LAN admission disabled");
++            press(K_DOWNARROW);
++            if(std::getenv("NEXO_QA_PASSWORD")){
++                press(K_ENTER);
++                if(Party::page!=Party::Page::HostKey)N4_TestFailure("LAN password entry");
++                if(!Party::appendWide(L"\u00f1\U0001f4ab",4) || Party::typing.used!=6)
++                    N4_TestFailure("LAN UTF8 password encoding");
++                press(K_BACKSPACE);press(K_BACKSPACE);
++                if(Party::typing.used || Party::appendWide(L"A",1))
++                    N4_TestFailure("LAN UTF8 password erase");
++                type("QA-LAN-Long-Password-Only-For-This-Test!");
++                step=78;return;
++        case 78:
++                BO1_CaptureMenu("lan_password");step=79;return;
++        case 79:
++                press(K_ENTER);
++                if(Party::page!=Party::Page::Settings || Party::focus!=2 || hostSecret.used<=20)
++                    N4_TestFailure("LAN password setup");
++                BO1_Trace("LAN password enabled");
++            }
++#ifdef KISAK_SP
++            press(K_DOWNARROW);
++            if(std::getenv("NEXO_QA_LATE"))press(K_LEFTARROW);
+             if(std::getenv("NEXO_QA_LAN_SPLIT")){
+                 press(K_RIGHTARROW);press(K_RIGHTARROW);
+                 if(room.waitPlayers!=4 || room.count!=3 || room.focus)N4_TestFailure("LAN mixed roster setup");
+@@ -2594,7 +2814,7 @@
+                 Dvar_SetIntByName("nexo_bots_friendly", full ? 8 : 0);
+                 Dvar_SetIntByName("nexo_bots_enemy", full ? 9 : 0);
+                 Dvar_SetIntByName("nexo_bots_total",0);
+-                Dvar_SetIntByName("nexo_bots_together",1);
++                Dvar_SetIntByName("nexo_bots_together",std::getenv("NEXO_QA_SIMULTANEO")?0:1);
+                 Dvar_SetStringByName("nexo_bots_difficulty",const_cast<char *>("normal"));
+             }
+             auto press=[](int k){ UI_KeyEvent(0,k,1);UI_KeyEvent(0,k,0); };
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -3979,7 +3979,7 @@
+ #ifdef BO1_LOCAL_MODULES
+         if (!localClientNum && bo1pad::key(key,down)) return;
+ #ifdef KISAK_SP
+-        if(!localClientNum && NexoLan::modal() && menu->ui3dWindowId>=0){
++        if(!localClientNum && menu->ui3dWindowId>=0 && menu->window.name && !I_stricmp(menu->window.name,"main_online")){
+             if(key==K_MWHEELUP)key=K_UPARROW;
+             if(key==K_MWHEELDOWN)key=K_DOWNARROW;
+         }
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -10060,6 +10060,10 @@
+             else
+ #endif
+                 item = menu->items[ib];
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++            if(!localClientNum && NexoLan::panel() && menu->window.name && !I_stricmp(menu->window.name,"main_online"))
++                continue;
++#endif
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
+             if(!localClientNum && NexoLan::panel() && menu->window.name && !I_stricmp(menu->window.name,"main_text")){
+                 const auto &bounds=item->window.rectClient;
+--- a/src/sound/snd_local.cpp
++++ b/src/sound/snd_local.cpp
+@@ -1,4 +1,8 @@
+ #include "snd_local.h"
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_local.h>
++#include <win32/native4_qa.h>
++#endif
+ #include "snd_log.h"
+ 
+ #include <cstring>
+@@ -48,6 +52,14 @@
+         nanassertvec3(position);
+         
+         pId = SND_PlaySoundAlias(list, attenuation, entHandle, position, 0, fadeTimeMs, direction, playback, &ocache);
++#ifdef BO1_LOCAL_MODULES
++        static const bool traceUI=N4_BackgroundTest() && std::getenv("NEXO_QA_LAN");
++        if(traceUI && list->name && !strncmp(list->name,"uin_",4)){
++            char report[160]{};
++            snprintf(report,sizeof report,"QA UI playback %s id=%d",list->name,pId);
++            BO1_Trace(report);
++        }
++#endif
+         if ( notify )
+             SND_AddLengthNotify(pId, (const char*)entHandle.field.entIndex, SND_LENGTH_NOTIFY_SCRIPT);
+     }

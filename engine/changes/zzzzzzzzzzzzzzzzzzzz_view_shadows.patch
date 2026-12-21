@@ -1,0 +1,399 @@
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -67,6 +67,7 @@
+ #include "r_draw_shadowablelight.h"
+ #include <DynEntity/DynEntity_client.h>
+ #include "r_primarylights.h"
++#include "bo1_view_shadows.h"
+ 
+ GfxScene scene;
+ GfxViewParms lockPvsViewParms;
+@@ -1982,7 +1983,10 @@
+     modelSurf = sceneEnt->cull.skinnedSurfs.firstSurf;
+     if ( !modelSurf )
+         return drawSurf;
+-    obj = Com_GetClientDObj(sceneEnt->entnum, sceneEnt->info.pose->localClientNum);
++    // A shared camera can draw a body from the host and a viewmodel
++    // with ENTITYNUM_NONE in the same pass. Use the object which produced
++    // these skinned surfaces, as the camera path does, not a slot lookup.
++    obj = sceneEnt->obj;
+     if ( !obj && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_scene.cpp", 1695, 0, "%s", "obj") )
+         __debugbreak();
+     modelCount = DObjGetNumModels(obj);
+@@ -3388,35 +3392,9 @@
+ 
+ static void R_UpdateCameraExposure(refdef_s *refdef, bool reset);
+ 
+-// Shadow maps and the emissive spotlight are frame-wide, not view-local.
+-// A camera-only guest must not rebuild or overwrite the host's pending data.
++static unsigned R_ShadowVolumeFlags(const float *position);
++
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+-struct SharedGuestShadowState
+-{
+-    unsigned int hasShadowMap[8];
+-    unsigned int spotShadowCount;
+-    unsigned int emissiveSpotLightCount;
+-};
+-
+-static void R_SharedGuestShadowState(SharedGuestShadowState *saved, bool restore)
+-{
+-    if (restore)
+-    {
+-        memcpy(frontEndDataOut->shadowableLightHasShadowMap, saved->hasShadowMap, sizeof(saved->hasShadowMap));
+-        frontEndDataOut->spotShadowCount = saved->spotShadowCount;
+-        frontEndDataOut->emissiveSpotLightCount = saved->emissiveSpotLightCount;
+-    }
+-    else
+-    {
+-        memcpy(saved->hasShadowMap, frontEndDataOut->shadowableLightHasShadowMap, sizeof(saved->hasShadowMap));
+-        saved->spotShadowCount = frontEndDataOut->spotShadowCount;
+-        saved->emissiveSpotLightCount = frontEndDataOut->emissiveSpotLightCount;
+-        memset(frontEndDataOut->shadowableLightHasShadowMap, 0, sizeof(saved->hasShadowMap));
+-        frontEndDataOut->spotShadowCount = 0;
+-        frontEndDataOut->emissiveSpotLightCount = 0;
+-    }
+-}
+-
+ void R_RenderSharedGuestView(refdef_s *refdef, int frameTime, int guestEntity)
+ {
+ #ifdef KISAK_NX
+@@ -3539,14 +3517,18 @@
+     R_SetViewParmsForScene(refdef, view);
+     R_SetSceneParms(refdef, &parms);
+     R_CorrectLodScale(refdef);
++    // The native shadow lists address LOD by output index. The shared
++    // scene, in contrast, always updates the local-client-zero entry.
++    rg.correctedLodParms[frontEndDataOut->viewInfoCount] = rg.correctedLodParms[refdef->localClientNum];
+     // The camera uses the same scene time as the host. Its origin/axes come
+     // from the guest snapshot, while entity models still belong to the host.
+     R_WorldLod_FrameUpdate(scene.def.floatTime, view->origin, refdef->localClientNum);
+-    SharedGuestShadowState hostShadows;
+-    R_SharedGuestShadowState(&hostShadows, false);
++    const unsigned volume = R_ShadowVolumeFlags(refdef->vieworg);
++    if (reset) R_ClearShadowedPrimaryLightHistory(N4_Slot());
++    SplitShadows::beginGuest(*frontEndDataOut, rgp.world->primaryLightCount, N4_Slot(), !(volume & 0x4000000));
+     R_GenerateSortedDrawSurfs(&parms, view, view, frameTime, refdef, false, true);
+     R_WaitFrontendWorkerCmds();
+-    R_SharedGuestShadowState(&hostShadows, true);
++    SplitShadows::endGuest(*frontEndDataOut);
+     R_WorldLod_SelectRenderView(previousLodView);
+     scene.dpvs.sceneDObjIndex[1023] = hostViewmodelIndex;
+     if (modelCount)
+@@ -3571,19 +3553,13 @@
+ }
+ #endif
+ 
+-void __cdecl R_CheckShadowMapVolumes(const float *position)
++static unsigned R_ShadowVolumeFlags(const float *position)
+ {
+     unsigned int j; // [esp+0h] [ebp-18h]
+     unsigned int control; // [esp+4h] [ebp-14h]
+     unsigned int i; // [esp+Ch] [ebp-Ch]
+     unsigned int planeIndex; // [esp+10h] [ebp-8h]
+ 
+-    if ( sm_sunShadowSmall->current.enabled )
+-        Dvar_SetBoolIfChanged((dvar_s *)sm_sunShadowSmallEnable, 1);
+-    else
+-        Dvar_SetBoolIfChanged((dvar_s *)sm_sunShadowSmallEnable, 0);
+-    Dvar_SetBoolIfChanged((dvar_s *)sm_sunEnable, 1);
+-    Dvar_SetBoolIfChanged((dvar_s *)sm_spotEnable, 1);
+     if ( rgp.world->shadowMapVolumeCount )
+     {
+         i = 0;
+@@ -3594,15 +3570,7 @@
+             for ( j = 0; ; ++j )
+             {
+                 if ( j >= (unsigned int)BYTE2(control) + 1 )
+-                {
+-                    if ((control & 0x1000000) != 0)
+-                        Dvar_SetBoolIfChanged((dvar_s *)sm_sunEnable, 0);
+-                    if ((control & 0x2000000) != 0)
+-                        Dvar_SetBoolIfChanged((dvar_s *)sm_sunShadowSmallEnable, 1);
+-                    if ( (control & 0x4000000) != 0 )
+-                        Dvar_SetBoolIfChanged((dvar_s *)sm_spotEnable, 0);
+-                    return;
+-                }
++                    return control;
+                 if ( (float)((float)((float)(rgp.world->shadowMapVolumePlanes[planeIndex].plane[2] * position[2])
+                                                      + (float)((float)(rgp.world->shadowMapVolumePlanes[planeIndex].plane[1] * position[1])
+                                                                      + (float)(rgp.world->shadowMapVolumePlanes[planeIndex].plane[0] * *position)))
+@@ -3615,6 +3583,15 @@
+             break;
+         }
+     }
++    return 0;
++}
++
++void __cdecl R_CheckShadowMapVolumes(const float *position)
++{
++    const unsigned flags = R_ShadowVolumeFlags(position);
++    Dvar_SetBoolIfChanged((dvar_s *)sm_sunShadowSmallEnable, sm_sunShadowSmall->current.enabled || (flags & 0x2000000));
++    Dvar_SetBoolIfChanged((dvar_s *)sm_sunEnable, !(flags & 0x1000000));
++    Dvar_SetBoolIfChanged((dvar_s *)sm_spotEnable, !(flags & 0x4000000));
+ }
+ 
+ void __cdecl R_UpdateExposureValue(refdef_s *refdef)
+@@ -3789,12 +3766,12 @@
+ 
+ static void R_SelectViewShadowMaps(GfxViewInfo *viewInfo, bool sharedGuestView)
+ {
+-    if (sharedGuestView)
+-        return;
+     Com_Memset(frontEndDataOut->shadowableLightHasShadowMap, 0, 32);
+-    if (R_GetAllowShadowMaps())
++    if (R_GetAllowShadowMaps() && (!sharedGuestView || viewInfo->dynamicShadowType == SHADOW_MAP))
+         R_ChooseShadowedLights(viewInfo);
+-    R_UpdateDrawMethod(frontEndDataOut);
++    // Guest materials are selected at submission, while their own mask is bound.
++    if (!sharedGuestView)
++        R_UpdateDrawMethod(frontEndDataOut);
+ }
+ 
+ static void R_UpdateViewStreaming(const float *origin, int localClientNum,
+@@ -3887,7 +3864,9 @@
+     viewInfo = &frontEndDataOut->viewInfo[viewInfoIndex];
+     viewInfo->hasCmdBuf = viewInfoIndex == 0;
+ 
+-    if (!sharedGuestView && (!forMissileCamView || R_ExtraCam_UseShadowmap()))
++    if (!viewInfoIndex)
++        SplitShadows::frame(frontEndDataOut).ready = 0;
++    if ((!sharedGuestView || !SplitShadows::baseline()) && (!forMissileCamView || R_ExtraCam_UseShadowmap()))
+         dynamicShadowType = (ShadowType)R_DynamicShadowType();
+     else
+         dynamicShadowType = SHADOW_NONE;
+@@ -4041,7 +4020,7 @@
+         Sys_WaitWorkerCmdInternal(&fx_update_spotWorkerCmd);
+     }
+     
+-    if (!sharedGuestView)
++    if (!sharedGuestView || !SplitShadows::baseline())
+         R_AddEmissiveSpotLight(viewInfo);
+     R_WaitForFXUpdateWorkerCmds();
+ #ifdef BO1_LOCAL_MODULES
+@@ -4064,7 +4043,7 @@
+ #endif
+     if (forMissileCamView)
+         VisibleDLights = 0;
+-    else if (sharedGuestView)
++    else if (sharedGuestView && !frontEndDataOut->emissiveSpotLightCount)
+         VisibleDLights = R_SelectGuestOmniLights(viewInfo, viewParmsDraw->origin);
+     else
+         VisibleDLights = R_GetVisibleDLights(viewInfo->visibleLights);
+@@ -4108,7 +4087,7 @@
+             R_AddAllBspDrawSurfacesCamera(viewInfo->localClientNum, viewInfo->visibleLights, viewInfo->visibleLightCount);
+             if (rgp.world->sunPrimaryLightIndex)
+             {
+-                if (sm_sunEnable->current.enabled)
++                if (sharedGuestView ? !(R_ShadowVolumeFlags(viewParmsDpvs->origin) & 0x1000000) : sm_sunEnable->current.enabled)
+                 {
+                     if (sm_sunAlwaysCastsShadow->current.enabled)
+                         Com_BitSetAssert(scene.shadowableLightIsUsed, rgp.world->sunPrimaryLightIndex, 128);
+@@ -4212,7 +4191,7 @@
+     }
+     
+     R_SortAllStaticModelSurfacesCamera();
+-    if (!sharedGuestView)
++    if (!sharedGuestView || frontEndDataOut->emissiveSpotLightCount)
+     {
+         R_GetLightSurfs(viewInfo->visibleLights, viewInfo->visibleLightCount);
+         R_GetPointLightShadowSurfs(viewInfo, scene.visLightShadow, viewInfo->visibleLights, viewInfo->visibleLightCount);
+@@ -4328,7 +4307,7 @@
+             DrawLightDebug(viewInfo, &viewInfo->visibleLights[j], colorGreen);
+     }
+     pointLightCount = 0;
+-    if (!sharedGuestView && r_dlightLimit->current.integer
++    if ((!sharedGuestView || frontEndDataOut->emissiveSpotLightCount) && r_dlightLimit->current.integer
+         && gfxDrawMethod.drawScene == GFX_DRAW_SCENE_STANDARD && !forMissileCamView)
+     {
+         PROF_SCOPED("emit dlight surfs");
+@@ -5286,7 +5265,8 @@
+             {
+                 const auto &S = frontEndDataOut->shadowableLights[j];
+                 if (S.type == GFX_LIGHT_TYPE_SPOT
+-                    && S.spotShadowIndex != -1
++                    && S.spotShadowIndex < frontEndDataOut->spotShadowCount
++                    && frontEndDataOut->spotShadows[S.spotShadowIndex].shadowableLightIndex == j
+                     && L.def == S.def
+                     && L.origin[0] == S.origin[0]
+                     && L.origin[1] == S.origin[1]
+--- a/src/gfx_d3d/r_light.cpp
++++ b/src/gfx_d3d/r_light.cpp
+@@ -183,7 +183,7 @@
+     for ( lightIndex = 0; lightIndex < visibleCount; ++lightIndex )
+     {
+         memcpy(&visibleLights[lightIndex], addedLights[lightIndex], sizeof(GfxLight));
+-        scene.visLightShadow[lightIndex - 4].drawSurfCount = 0;
++        scene.visLight[lightIndex].drawSurfCount = 0;
+     }
+     for ( lightShadowIndex = 0; (unsigned int)lightShadowIndex < 2; ++lightShadowIndex )
+         scene.visLightShadow[lightShadowIndex].drawSurfCount = 0;
+@@ -481,7 +481,7 @@
+     surfCounts[1] = 0;
+     bspLightCallback.surfaceVisData = surfaceVisData;
+     R_BoxSurfaces(mins, maxs, &allowSurf_0[1], &bspLightCallback, &surfaces[1], 0x400u, &surfCounts[1], 1u);
+-    scene.visLightShadow[lightIndex - 4].drawSurfCount = 0;
++    scene.visLight[lightIndex].drawSurfCount = 0;
+     if ( surfCounts[1] )
+     {
+         scene.visLightShadow[lightIndex].drawSurfCount = surfCounts[1];
+@@ -1276,7 +1276,7 @@
+     for ( lightIndex = 0; lightIndex < visibleCount; ++lightIndex )
+     {
+         light = &visibleLights[lightIndex];
+-        lightDrawSurfCount = scene.visLightShadow[lightIndex - 4].drawSurfCount;
++        lightDrawSurfCount = scene.visLight[lightIndex].drawSurfCount;
+         R_ReverseSortDrawSurfs(scene.visLight[lightIndex].drawSurfs, lightDrawSurfCount);
+         partition = &partitions[partitionCount];
+         R_InitDrawSurfListInfo(&partition->info);
+--- a/src/gfx_d3d/r_primarylights.cpp
++++ b/src/gfx_d3d/r_primarylights.cpp
+@@ -1,4 +1,5 @@
+ #include "r_primarylights.h"
++#include "bo1_view_shadows.h"
+ #include <cgame_mp/cg_ents_mp.h>
+ #include <client/con_channels.h>
+ #include "r_dvars.h"
+@@ -63,7 +64,10 @@
+     unsigned int scanLimit; // [esp+88h] [ebp-24h]
+     unsigned int shadowableLightIsUsed[8]; // [esp+8Ch] [ebp-20h] BYREF
+ 
+-    shadowHistory = &s_shadowHistory[viewInfo->localClientNum];
++    const int seat = SplitShadows::guestSeat ? SplitShadows::guestSeat : viewInfo->localClientNum;
++    shadowHistory = &s_shadowHistory[seat];
++    if (viewInfo->sceneDef.time < shadowHistory->lastUpdateTime)
++        R_ClearShadowedPrimaryLightHistory(seat);
+     timeDelta = viewInfo->sceneDef.time - shadowHistory->lastUpdateTime;
+     if ( timeDelta )
+     {
+@@ -180,7 +184,7 @@
+         Com_BitSetAssert(frontEndDataOut->shadowableLightHasShadowMap, shadowableLightIndex, 32);
+         return candidateLightCount;
+     }
+-    else if ( frontEndDataOut->shadowableLights[shadowableLightIndex].canUseShadowMap && sm_spotEnable->current.enabled )
++    else if ( frontEndDataOut->shadowableLights[shadowableLightIndex].canUseShadowMap && (SplitShadows::guestSeat ? SplitShadows::guestSpots : sm_spotEnable->current.enabled) )
+     {
+         score = R_ShadowedSpotLightScore(
+                             &viewInfo->cullViewInfo.viewParms,
+--- a/src/gfx_d3d/rb_draw3d.cpp
++++ b/src/gfx_d3d/rb_draw3d.cpp
+@@ -14,6 +14,7 @@
+ #include "rb_showcollision.h"
+ #include "r_ui3d.h"
+ #include "rb_sunshadow.h"
++#include "bo1_view_shadows.h"
+ #include "rb_spotshadow.h"
+ #include "rb_depthprepass.h"
+ #include "r_draw_lit.h"
+@@ -624,6 +625,7 @@
+ #endif
+ 
+   data = backEndData;
++  SplitShadows::DrawScope shadows(data,viewInfo);
+   isMissileCam = viewInfo->isMissileCamera;
+   floatzRenderTarget = isMissileCam ? R_RENDERTARGET_FLOAT_Z_MISSILE_CAM : R_RENDERTARGET_FLOAT_Z;
+   resolveDistortion = 1;
+@@ -637,9 +639,14 @@
+   oldSceneViewport = viewInfo->sceneViewport;
+   if ( dynamicShadowType == SHADOW_MAP )
+   {
+-    if ( Com_BitCheckAssert(data->shadowableLightHasShadowMap, rgp.world->sunPrimaryLightIndex, 32) )
++    const bool sun = Com_BitCheckAssert(data->shadowableLightHasShadowMap, rgp.world->sunPrimaryLightIndex, 32);
++    if (sun)
+       RB_SunShadowMaps(data, viewInfo);
+-    RB_SpotShadowMaps(data, viewInfo);
++    if (data->spotShadowCount)
++      RB_SpotShadowMaps(data, viewInfo);
++#ifdef BO1_LOCAL_MODULES
++    SplitShadows::trace(data,viewInfo,sun,dx.sunShadowmapSize);
++#endif
+   }
+   needsDepthPrepass = !isMissileCam;
+   whichToClearForScene = 7;
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1155,6 +1155,17 @@
+         if(clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE &&
+            !Com_IsMenuLevel(nullptr)){
+             static unsigned live=now;
++#ifdef KISAK_MP
++            // Hidden LAN tests have no foreground input pump. Route actual
++            // native team and class prompts through each guest's UI context.
++            if (std::getenv("NEXO_QA_LAN_SPLIT") && !IN_IsForegroundWindow())
++                CL_SplitGuestMenuFrame();
++#endif
++            static bool timingReported=false;
++            if(!timingReported && std::getenv("NEXO_QA_TIMING")){
++                BO1_Trace(std::getenv("NEXO_QA_SHADOW_BASE") ? "Shadow mode=base" : "Shadow mode=enabled");
++                timingReported=true;
++            }
+             static bool reported=false;
+             if(!reported && NexoLan::hosting() && NexoLan::inProgress()){
+                 BO1_Trace(NexoLan::accepting()?"LAN playing accepting joins":"LAN playing refusing joins");
+@@ -1215,6 +1226,18 @@
+             }
+             static bool together=false;
+             if(!together && now-live>38000){
++#ifdef KISAK_MP
++                if (std::getenv("NEXO_QA_LAN_SPLIT")) {
++                    if (N4_Count()!=4) N4_TestFailure("MP LAN missing local seats");
++                    for(int i=0;i<4;++i) {
++                        const auto &snap=clients[i].snap;
++                        if(!snap.valid || snap.ps.pm_type!=0 || snap.ps.stats[0]<=0 ||
++                           snap.ps.clientNum!=clientConnections[i].clientNum)
++                            N4_TestFailure("MP LAN waiting for team or class");
++                    }
++                    BO1_Trace("MP LAN four independent spawns");
++                }
++#endif
+                 BO1_CaptureMenu("lan_together");together=true;
+             }
+             if(now-live>(std::getenv("NEXO_QA_LAN_LONG")?63000u:29000u)){
+@@ -1238,7 +1261,7 @@
+             static DWORD since=now;
+             static bool held=false;
+             const DWORD elapsed=now-since;
+-            if(elapsed>(phase?18000u:65000u))N4_TestFailure(va("MP simultaneous timeout phase=%d",phase));
++            if(elapsed>(phase==9 && std::getenv("NEXO_QA_TIMING") ? 45000u : phase?18000u:65000u))N4_TestFailure(va("MP simultaneous timeout phase=%d",phase));
+             if(!clients || !clientConnections || cl_maxLocalClients<2 || Com_IsMenuLevel(nullptr))return;
+             for(int i=0;i<2;++i)
+                 if(CL_GetLocalClientConnectionState(i)!=CA_ACTIVE || !clients[i].snap.valid)return;
+@@ -1315,6 +1338,22 @@
+                 break;
+             case 9:
+                 for(int i=0;i<2;++i)if(!alive(i) || clients[i].snap.serverTime<=firstTick[i])return;
++                if(std::getenv("NEXO_QA_TIMING")){
++                    static unsigned frames=0, snapshots=0, sampled=0, samples=0;
++                    static int previous=0;
++                    if(!sampled){
++                        sampled=now;
++                        BO1_Trace(std::getenv("NEXO_QA_SHADOW_BASE") ? "Shadow mode=base" : "Shadow mode=enabled");
++                    }
++                    ++frames;
++                    const int tick=clients[0].snap.serverTime;
++                    if(previous!=tick){previous=tick;++snapshots;}
++                    if(now-sampled<5000)return;
++                    BO1_Trace(va("LAN sample ms=%u frames=%u snapshots=%u",now-sampled,frames,snapshots));
++                    sampled=now;
++                    frames=snapshots=0;
++                    if(++samples<6)return;
++                }
+                 advance("PASS");Cbuf_AddText(0,"quit\n");step=102;break;
+             }
+             return;
+@@ -2318,6 +2357,15 @@
+ #else
+             Dvar_SetStringByName("ui_mapname",const_cast<char*>("mp_nuked"));
+             Dvar_SetStringByName("ui_gametype",const_cast<char*>("tdm"));
++            if(std::getenv("NEXO_QA_LAN_SPLIT")){
++                for(int p:{1,2,3}){
++                    room.sample(p,true,0);room.sample(p,true,1);room.sample(p,true,0);
++                    if(!Party::guests())N4_TestFailure("MP LAN guest entry");
++                    type(p==1?"Guest2":p==2?"Guest3":"Guest4");press(K_ENTER);
++                }
++                if(room.count!=4 || Party::showing())N4_TestFailure("MP LAN guest roster");
++                BO1_Trace("MP LAN four local players");
++            }
+ #endif
+             step=6;return;
+         case 6:

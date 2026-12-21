@@ -4,15 +4,28 @@ struct FrontView { Family family; int chart; const char *title; };
 static constexpr FrontView fronts[]={
     {Xbox,0,"XBOX 360"}, {Xbox,6,"XBOX ONE"}, {Xbox,7,"XBOX SERIES"},
     {DS3,1,"DUALSHOCK 3"}, {DS4,2,"DUALSHOCK 4"}, {DS4,8,"DUALSHOCK 4 V2"},
-    {DualSense,3,"DUALSENSE"}, {DualSense,5,"DUALSENSE EDGE"}
+    {DualSense,3,"DUALSENSE"}, {DualSense,5,"DUALSENSE EDGE"},
+    {SwitchPro,9,"SWITCH PRO"},
+    {JoyCon,10,"JOY-CON  /  PAIR"},
+    {SwitchPro2,11,"SWITCH 2 PRO"},
+    {JoyCon2,12,"JOY-CON 2  /  PAIR"},
+    {WiiUPro,13,"WII U PRO"},
+    {WiiUGamePad,14,"WII U GAMEPAD"},
+    {SteamDeck,15,"STEAM DECK"},
+    {SteamController,16,"STEAM CONTROLLER"},
+    {SteamController2,17,"STEAM CONTROLLER 2"}
 };
 static constexpr int pageCount=int(sizeof fronts/sizeof fronts[0]);
-static bool guideOpen=false;
+static_assert(pageCount==sizeof promptKeys/sizeof *promptKeys && pageCount==sizeof promptTypes/sizeof *promptTypes);
+static_assert([](){for(int i=0;i<pageCount;++i)if(fronts[i].family!=promptTypes[i])return false;return true;}());
+static bool guideOpen=false,guideMore=false,guideSaveError=false;
 static int guideIndex=0,guidePort=-1,guideSource=-1;
 static int frontFor(int port) {
-    if(port<0)return 0;
+    if(unsigned(port)>=4)return 0;
+    if(promptPrefs().page[port]>=0)return promptPrefs().page[port];
     const Family type=family(port);
     const char *model=modelName(port);
+    if(type>=SwitchPro && type<FamilyCount)return 8+int(type-SwitchPro);
     if(type==DS3)return 3;
     if(type==DS4)return Named(model,"DualShock 4 V2")?5:4;
     if(type==DualSense)return Named(model,"DualSense Edge")?7:6;
@@ -30,11 +43,18 @@ static int previewPort(int port) {
     return -1;
 }
 static void guidePageFor(int port) {
-    guidePort=port;
+    guidePort=port;guideMore=guideSaveError=false;
     guideIndex=guideSource=frontFor(port);
+}
+constexpr int firstPage[]={0,3,8,14};
+constexpr const char* padBrands[]={"XBOX","PLAYSTATION","NINTENDO","STEAM"};
+static int currentBrand(){
+    for(int i=3;i>0;--i)if(guideIndex>=firstPage[i])return i;
+    return 0;
 }
 static void nextGuidePage(int direction) {
     guideIndex=(guideIndex+direction+pageCount)%pageCount;
+    guideMore=guideSaveError=false;
 }
 static void frontPicture(int index,float x,float y,float width){
     auto *chart=chartTicket(sharedUiInfo.assets.whiteMaterial,fronts[index].chart);
@@ -82,11 +102,21 @@ static bool guideKey(int k,int down){
         int x,y;
         if(BO1_PointerAtClick(x,y)){
             float scale=float(ScrPlace_HiResGetScale());
-            float u=float(ScrPlace_ApplyXinverse(&scrPlaceFull,x/scale,2));
-            float v=float(ScrPlace_ApplyYinverse(&scrPlaceFull,y/scale,2));
+            const auto place=guideOpen?NexoFit::canvas(scrPlaceFull):scrPlaceFull;
+            float u=float(ScrPlace_ApplyXinverse(&place,x/scale,2));
+            float v=float(ScrPlace_ApplyYinverse(&place,y/scale,2));
             if(!guideOpen && u>6 && u<118 && v>-187 && v<-160)return openPadOptions();
-            toggle=u>122 && u<274 && v>-187 && v<-160;
-            if(guideOpen && v>135 && v<174){
+            toggle=!guideOpen && u>122 && u<274 && v>-187 && v<-160;
+            if(guideOpen && u>=-276 && u<276 && v>=-151 && v< -126){
+                guideIndex=firstPage[int((u+276)/138)];guideMore=guideSaveError=false;
+                return true;
+            }
+            if(guideOpen && v>=83 && v<=103 && u>=-124 && u<=124 && motionState(guidePort)>=0)k=K_F5;
+            else if(guideOpen && v>=163 && v<190 && u>=-276 && u<276){
+                if(u< -92)k=K_F2;
+                else if(u<92)k=K_F3;
+                else k=K_F4;
+            }else if(guideOpen && v>132 && v<163){
                 if(u<-120)k=K_LEFTARROW;
                 else if(u>120)k=K_RIGHTARROW;
                 else toggle=true;
@@ -99,6 +129,21 @@ static bool guideKey(int k,int down){
         guidePageFor(previewPort(host()));
         guideOpen=true;
     } else if(toggle || k==K_ESCAPE || k==K_BUTTON_B || k==K_MOUSE2)guideOpen=false;
+    else if(k==K_F5 || k==K_BUTTON_RSTICK){
+        if(down==1 && guidePort==previewPort(host()) && guideIndex==guideSource)toggleMotion(guidePort);
+    }
+    else if(k==K_F2 || k==K_BUTTON_X){
+        if(down==1 && fronts[guideIndex].family>=SwitchPro)guideMore=!guideMore;
+    }else if(k==K_F3 || k==K_F4 || k==K_BUTTON_LTRIG || k==K_BUTTON_RTRIG){
+        const int p=previewPort(host());
+        if(down==1 && p>=0 && p==guidePort && GPad_IsActive(p)){
+            const bool reset=k==K_F4 || k==K_BUTTON_RTRIG;
+            guideSaveError=!promptPrefs().save(p,reset?-1:guideIndex);
+            if(!guideSaveError)guidePageFor(p);
+        }
+    }
+    else if(k==K_BUTTON_LSHLDR || k==K_UPARROW || k==K_DPAD_UP || k==K_APAD_UP){guideIndex=firstPage[(currentBrand()+3)%4];guideMore=guideSaveError=false;}
+    else if(k==K_BUTTON_RSHLDR || k==K_DOWNARROW || k==K_DPAD_DOWN || k==K_APAD_DOWN || k==K_TAB){guideIndex=firstPage[(currentBrand()+1)%4];guideMore=guideSaveError=false;}
     else if(k==K_LEFTARROW || k==K_APAD_LEFT || k==K_DPAD_LEFT || k==K_MWHEELUP)nextGuidePage(-1);
     else if(k==K_RIGHTARROW || k==K_APAD_RIGHT || k==K_DPAD_RIGHT || k==K_MWHEELDOWN)nextGuidePage(1);
     return true;
@@ -154,7 +199,7 @@ static void inlineDiagram(int source){
                 write(x+65,104+21.f*j,desc[j],.27f);
             }
         }else{
-            constexpr int ids[2][8]={{8,6,10,4,12,13,14,15},{9,7,11,5,3,1,0,2}};
+            constexpr int ids[2][8]={{6,8,10,4,12,13,14,15},{7,9,11,5,3,1,0,2}};
             for(int j=0;j<8;++j){
                 const int key=ids[side][j];
                 const float y=57.f+j*17.f;
@@ -186,13 +231,58 @@ static void drawGuide(){
         return;
     }
     if(source!=guidePort || guideSource!=frontFor(source))guidePageFor(source);
+    PanelCanvas fitted;
     const Family guideModel=fronts[guideIndex].family;
     box(-289,-193,578,386,1.f,.045f);
-    box(-276,-144,552,1,.48f,.6f);
+    for(int i=0;i<4;++i){
+        const float x=-276.f+i*138.f;
+        const bool hot=currentBrand()==i;
+        box(x,-151,137,24,1.f,hot?.94f:.105f);
+        auto *font=UI_GetFontHandle(&scrPlaceFull,0,.295f);
+        if(font)write(x+68.5f-.5f*UI_TextWidth(padBrands[i],0,font,.295f),-134,padBrands[i],.295f,hot);
+    }
     box(-276,131,552,1,.48f,.6f);
-    write(-268,-158,"CONTROLLER LAYOUT",.47f);
-    frontCaption(266,-158,frontTitle(guideIndex,source),.36f,true);
-    frontPicture(guideIndex,0,-9,255);
+    write(-268,-164,"CONTROLLER LAYOUT",.47f);
+    frontCaption(266,-164,frontTitle(guideIndex,source),.36f,true);
+    if(guideMore && guideModel>=SwitchPro){
+        constexpr const char *extras[][8]={
+            {"Home","Capture","Left","Right","ZL","ZR","Plus","Minus"},
+            {"Left SL","Right SR","Left SR","Right SL","Home","Capture","Menu","Scores"},
+            {"GL","GR","GameChat","Home","Capture","Left","Right","Plus"},
+            {"Left SL","Right SR","Left SR","Right SL","GameChat","Home","Capture","Menu"},
+            {"Home","Power","Left","Right","ZL","ZR","Plus","Minus"},
+            {"Home","TV","Power","Left","Right","ZL","ZR","Plus"},
+            {"L4","R4","L5","R5","Left click","Right click","Quick access","Steam"},
+            {"Left grip","Right grip","Left pad","Right pad","Steam","Left trigger","Right trigger","Stick"},
+            {"L4","R4","L5","R5","Left click","Right click","Quick access","Steam"}
+        };
+        box(-130,-108,260,190,.95f,.09f);
+        frontCaption(0,-86,"HARDWARE KEYS",.30f);
+        for(int i=0;i<8;++i){
+            const float x=i%2?6.f:-120.f,y=-54+29.f*(i/2);
+            char icon[12];buttonLabel(guideModel,24+i,icon);
+            write(x,y,icon,.39f);write(x+25,y-2,extras[guideModel-SwitchPro][i],.264f);
+        }
+        frontCaption(0,65,twinPads(guideModel)?"PAD CLICKS  /  L3 + R3":joyPair(guideModel)?"USE BOTH JOY-CON":"SYSTEM KEYS DEPEND ON DRIVER",.228f);
+    }else frontPicture(guideIndex,0,-11,266);
+    if(guideIndex==guideSource && motionState(source)>=0){
+        char key[12]="F5";if(port>=0)label(port,11,key);
+        frontCaption(0,99,va("%s   GYRO ON LEFT TRIGGER   /   %s",key,motionState(source)?"ON":"OFF"),.25f);
+    }
+    if(guideModel>=SwitchPro){
+        const int count=rearKeys(guideModel);
+        if(count){
+            for(int j=0;j<count;++j){
+                const float x=(j-count*.5f)*125.f;
+                char icon[12];buttonLabel(guideModel,24+j,icon);
+                write(x,119,icon,.385f);
+                write(x+26,117,actionTitle(Key_GetBinding(0,buttons[rearAlias[j]],0)),.275f,false,true);
+            }
+        }else{
+            const char *hint=guideModel==WiiUGamePad ? "GAMEPAD ADAPTER REQUIRED" : "B  /  SELECT       A  /  BACK";
+            frontCaption(0,117,hint,.26f);
+        }
+    }
     if(fronts[guideIndex].chart==5){
         // The rear and Fn buttons belong to the hardware profile. They
         // aren't game bindings, so keep them out of the gameplay legend.
@@ -205,11 +295,11 @@ static void drawGuide(){
     static constexpr int order[]={6,8,10,4,12,13,14,15, 7,9,11,5,3,1,0,2};
     for(int i=0;i<16;i++){
         int j=order[i];
-        float y=-114.f+31.f*(i%8),x=i<8?-273.f:146.f;
+        float y=-98.f+26.f*(i%8),x=i<8?-273.f:149.f;
         char icon[12]{};
         buttonLabel(guideModel,j,icon);
-        write(x,y,icon,.45f);
-        write(x+30,y-2,actionTitle(Key_GetBinding(0,buttons[j],0)),.31f);
+        write(x,y,icon,.43f);
+        write(x+29,y-2,actionTitle(Key_GetBinding(0,buttons[j],0)),.31f);
     }
     char prev[48]="<   Previous",next[48]="Next   >";
     if(port>=0) {
@@ -217,10 +307,17 @@ static void drawGuide(){
         snprintf(prev,sizeof prev,"%s   Previous",l);
         snprintf(next,sizeof next,"Next   %s",r);
     }
-    write(-265,161,prev,.30f);
-    write(198,161,next,.30f);
+    write(-265,154,prev,.30f);
+    write(198,154,next,.30f);
     char back[12]="Esc",s[36];
     if(port>=0)label(port,1,back);
     snprintf(s,sizeof s,"%s   Back",back);
-    write(-27,161,s,.30f);
+    write(-27,154,s,.30f);
+    char more[12]="F2",apply[12]="F3",reset[12]="F4";
+    if(port>=0){label(port,2,more);label(port,8,apply);label(port,9,reset);}
+    if(guideModel>=SwitchPro)write(-265,181,va("%s   %s",more,guideMore?"Front view":"Extra buttons"),.26f);
+    if(source>=0){
+        write(-83,181,guideSaveError?"Save failed":va("%s   Use on pad %d",apply,source+1),.26f,false,guideIndex==guideSource);
+        write(164,181,va("%s   Auto",reset),.26f,false,promptPrefs().page[source]<0);
+    }
 }

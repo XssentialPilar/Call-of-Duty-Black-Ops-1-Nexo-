@@ -9,6 +9,7 @@
 #include <cwchar>
 #include <ui/bo1_buttons.h>
 #include <ui/bo1_feedback.h>
+#include "bo1_pad_models.h"
 namespace bo1pad {
 static SDL_JoystickID qaDevices[4]{};
 static bool isolatedPads(){
@@ -18,7 +19,7 @@ static bool isolatedPads(){
 namespace bank {
 #define PAD_API(X) X(GetJoysticks) X(IsGamepad) X(GetJoystickTypeForID) X(OpenJoystick) X(CloseJoystick) \
  X(GetNumJoystickAxes) X(GetNumJoystickButtons) X(GetNumJoystickHats) X(SetGamepadMapping) \
- X(SetHint) X(InitSubSystem) X(QuitSubSystem) X(AddGamepadMappingsFromFile) \
+ X(GamepadHasSensor) X(SetGamepadSensorEnabled) X(GetGamepadSensorData) X(SetHint) X(InitSubSystem) X(QuitSubSystem) X(AddGamepadMappingsFromFile) \
  X(SetJoystickEventsEnabled) X(SetGamepadEventsEnabled) X(UpdateGamepads) X(GetGamepads) X(free) \
  X(OpenGamepad) X(CloseGamepad) X(GamepadConnected) X(GetGamepadSerial) X(GetGamepadPath) \
  X(GetGamepadVendor) X(GetGamepadProduct) X(GetGamepadName) X(GetGamepadType) X(GetGamepadButton) X(GetGamepadAxis) X(RumbleGamepad) X(SetGamepadLED) X(GetGamepadProperties) X(GetBooleanProperty)
@@ -44,25 +45,12 @@ struct Device {
     DWORD release[2],retry;
     signal::Lamp lamp;
     DWORD refreshed;
+    bool gyroAvailable,gyro;
 };
 static Device pad[4]{};
 static HMODULE lib;
 static bool tried,ready;
 static DWORD nextScan;
-static Family model(unsigned v,unsigned p,SDL_GamepadType t) {
-    if (v==0x054c) switch (p) {
-        case 0x0268: return DS3;
-        case 0x05c4: case 0x09cc: case 0x0ba0: return DS4;
-        case 0x0ce6: case 0x0df2: return DualSense;
-    }
-    switch ((v<<16)|p) {
-        case 0x08100003: case 0x09258888: case 0x66660667: case 0x146b0303:
-        case 0x0d9d3013: case 0x66668804: case 0x04d90002: case 0x11ff3341:
-        case 0x08100001: case 0x25630575: return DS3; // classic symbols
-    }
-    return t==SDL_GAMEPAD_TYPE_PS3 ? DS3 : t==SDL_GAMEPAD_TYPE_PS4 ? DS4 :
-        t==SDL_GAMEPAD_TYPE_PS5 ? DualSense : Xbox;
-}
 static bool init() {
     if(tried) return ready;
     tried=true;
@@ -79,6 +67,14 @@ static bool init() {
     PAD_API(PAD_LOAD)
 #undef PAD_LOAD
 #undef PAD_API
+    // SDL logical south/east/west/north must retain physical positions.
+    api.SetHint("SDL_GAMECONTROLLER_USE_BUTTON_LABELS","0");
+    api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH,"1");
+    api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH2,"1");
+    api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_COMBINE_JOY_CONS,"1");
+    api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII,"1");
+    api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM,"1");
+    api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS3,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS3_SIXAXIS_DRIVER,"1");
     api.SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4,"1");
@@ -122,7 +118,8 @@ static void attach(SDL_JoystickID id) {
     }
     if(idx<0) {api.CloseGamepad(h);return;}
     auto &dev=pad[idx];
-    dev={h,id,identity,model(v,p,api.GetGamepadType(h)),0,false,true};
+    dev={h,id,identity,model(v,p,api.GetGamepadType(h),api.GetGamepadName(h)),0,false,true};
+    dev.gyroAvailable=api.GamepadHasSensor(h,SDL_SENSOR_GYRO);
     dev.rgb=(dev.family==DS4 || dev.family==DualSense) && api.GetBooleanProperty(
         api.GetGamepadProperties(h),SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN,false);
     if(dev.family==DualSense && v==0x054c && (p==0x0ce6 || p==0x0df2))
@@ -208,6 +205,15 @@ static void update(DWORD now) {
         api.free(ids);
     }
 }
+// Convert angular velocity, never accumulated orientation. An inactive sensor
+// contributes exactly zero. Preserve physical stick authority near saturation.
+static SHORT motionAxis(SHORT physical,float speed){
+    if(!(speed>0.07f || speed< -0.07f))return physical;
+    const float amount=(speed>0.f ? speed : -speed)-.07f;
+    const float delta=(speed>0 ? 1.f:-1.f)*(6200.f+amount*14750.f);
+    const float value=physical+delta*(1.f-abs(int(physical))/32768.f);
+    return SHORT(value>=32767.f?32767:value<=-32768.f?-32768:int(value));
+}
 static DWORD read(int i,XINPUT_STATE *state) {
     auto &d=pad[i];
     d.intent=false;
@@ -222,6 +228,18 @@ static DWORD read(int i,XINPUT_STATE *state) {
         static constexpr WORD map[]={0x1000,0x2000,0x4000,0x8000,0x20,0,0x10,0x40,0x80,0x100,0x200,1,2,4,8};
         static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT==14);
         for(int j=0;j<15;++j) if(map[j] && api.GetGamepadButton(h,SDL_GamepadButton(j))) g.wButtons|=map[j];
+        constexpr SDL_GamepadButton paddles[]={SDL_GAMEPAD_BUTTON_LEFT_PADDLE1,SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1,
+            SDL_GAMEPAD_BUTTON_LEFT_PADDLE2,SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2};
+        constexpr WORD alias[]={XINPUT_GAMEPAD_A,XINPUT_GAMEPAD_B,XINPUT_GAMEPAD_X,XINPUT_GAMEPAD_Y,0,0,0,0,0,0,
+            XINPUT_GAMEPAD_LEFT_THUMB,XINPUT_GAMEPAD_RIGHT_THUMB};
+        for(int j=0;j<rearKeys(d.family);++j)
+            if(api.GetGamepadButton(h,paddles[j]))g.wButtons|=alias[rearAlias[j]];
+        // SDL maps the two pad clicks to touchpad (left) and misc2 (right).
+        // Never fire an action from finger contact. Steam/QAM stay with the OS.
+        if(twinPads(d.family)){
+            if(api.GetGamepadButton(h,SDL_GAMEPAD_BUTTON_TOUCHPAD))g.wButtons|=XINPUT_GAMEPAD_LEFT_THUMB;
+            if(api.GetGamepadButton(h,SDL_GAMEPAD_BUTTON_MISC2))g.wButtons|=XINPUT_GAMEPAD_RIGHT_THUMB;
+        }
         // Share/Create and View are SDL Back. PlayStation also supports a
         // physical click of the pad, never finger motion or a mere touch.
         if((d.family==DS4 || d.family==DualSense) && api.GetGamepadButton(h,SDL_GAMEPAD_BUTTON_TOUCHPAD))
@@ -235,6 +253,13 @@ static DWORD read(int i,XINPUT_STATE *state) {
         g.sThumbRY=invert(axis(SDL_GAMEPAD_AXIS_RIGHTY));
         g.bLeftTrigger=trigger(axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
         g.bRightTrigger=trigger(axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+        if(d.gyro && g.bLeftTrigger>60){
+            float rate[3]{};
+            if(api.GetGamepadSensorData(h,SDL_SENSOR_GYRO,rate,3)){
+                g.sThumbRX=motionAxis(g.sThumbRX,-rate[1]);
+                g.sThumbRY=motionAxis(g.sThumbRY,rate[0]);
+            }
+        }
     }
     auto &g=state->Gamepad;
     const bool engaged=g.wButtons || g.bLeftTrigger>60 || g.bRightTrigger>60 ||
@@ -244,6 +269,16 @@ static DWORD read(int i,XINPUT_STATE *state) {
     d.held=g.wButtons;d.active=engaged;
     return ERROR_SUCCESS;
 }
+}
+int motionState(int p){
+    if(unsigned(p)>=4 || !bank::pad[p].handle || !bank::pad[p].gyroAvailable)return -1;
+    return bank::pad[p].gyro?1:0;
+}
+bool toggleMotion(int p){
+    if(motionState(p)<0)return false;
+    auto &d=bank::pad[p];
+    if(!bank::api.SetGamepadSensorEnabled(d.handle,SDL_SENSOR_GYRO,!d.gyro))return false;
+    d.gyro=!d.gyro;return true;
 }
 bool intent(int p) { return unsigned(p)<4 && bank::pad[p].intent; }
 const char *modelName(int p) {
@@ -262,6 +297,11 @@ const char *modelName(int p) {
         case 0x09cc:return "DualShock 4 V2";
         case 0x0ba0:return "DS4 Adapter";
         case 0x0df2:return "DualSense Edge";
+    }
+    if(d.family>=SwitchPro && d.family<FamilyCount){
+        constexpr const char *names[]={"Switch Pro","Joy-Con Pair","Switch 2 Pro","Joy-Con 2 Pair","Wii U Pro","Wii U GamePad",
+            "Steam Deck","Steam Controller","Steam Controller 2"};
+        return names[d.family-SwitchPro];
     }
     if(d.family==DS4) return "DualShock 4";
     if(d.family==DualSense) return "DualSense";

@@ -14,7 +14,9 @@ static int chosen[4]={0,1,2,3};
 static char names[8][17];
 static store::Book book;
 static store::Snapshot initial;
-static bool dirty,active,started[4];
+static bool dirty,active,started[4],networkSingle;
+static DWORD retryAt;
+static void flush();
 static DWORD nextWrite,nextSample,pauseSince;
 static bool inPause,checkpointed;
 static int freeId(int id,int count) {
@@ -58,25 +60,29 @@ static void setup() {
     for(int i=0;i<4;i++) chosen[i]=i;
 }
 static void begin() {
-    if(active || dirty) return;
+    if(active)return;
+    if(dirty){flush();if(dirty)return;}
     if(!book.load(BO1_Home(),mode)) {BO1_Trace("profiles unavailable, preservation mode");return;}
     initial=book.data;
-    active=true;nextSample=0;nextWrite=GetTickCount()+60000;
+    active=true;nextSample=0;nextWrite=GetTickCount()+3500;
     inPause=checkpointed=false;
     for(bool &b:started) b=false;
 }
 static void flush() {
     if(!dirty) return;
-    if(book.commit(book.data)) {dirty=false;BO1_Trace("profiles verified");}
-    else BO1_Trace("profiles save pending");
+    if(book.commit(book.data)) {dirty=false;retryAt=0;BO1_Trace("profiles verified");}
+    else {retryAt=GetTickCount()+3000;BO1_Trace("profiles save pending");}
 }
 static unsigned add(unsigned a,int b) {
     return b<=0 ? a : 0xffffffffu-a<unsigned(b) ? 0xffffffffu : a+unsigned(b);
 }
 static void score(int k,int subject) {
-    const auto &ci=CG_GetLocalClientGlobals(0)->bgs.clientinfo[subject];
+    const auto *world=CG_GetLocalClientGlobals(0);
+    if(!world || unsigned(subject)>=sizeof world->bgs.clientinfo/sizeof world->bgs.clientinfo[0])return;
+    const auto &ci=world->bgs.clientinfo[subject];
     if(!ci.infoValid) return;
-    int id=chosen[k];
+    int id=networkSingle?0:chosen[k];
+    if(unsigned(id)>=8)return;
     auto &dst=book.data.user[id];
     const auto &base=initial.user[id];
     auto old=dst;
@@ -95,7 +101,7 @@ const char *profileName(int slot) {
     return *name ? name : nullptr;
 }
 void finishProfiles() {
-    records::flush();records::active=false;
+    records::flush();records::active=records::networkSingle=false;
 }
 float consumeShake(int slot);
 struct Feedback {
@@ -183,7 +189,22 @@ void progressFrame() {
     struct LightSample { bool valid; int port,client,time,event,health; };
     static LightSample samples[4]{};
     bool used[4]{};
-    const bool sample=split && records::active && (!records::nextSample || LONG(now-records::nextSample)>=0);
+    // A remote player owns the primary profile on that PC. Only use an
+    // authenticated NEXO game channel, never the lobby, alias or server slot
+    // as a durable identity. Split sessions keep their chosen local profiles.
+    const bool network=NexoLan::gameTransportOwned();
+    const bool single=!split && network && loaded && NexoLan::alias(0) &&
+                      CL_GetLocalClientConnectionState(0)==CA_ACTIVE;
+    if(records::networkSingle && (!network || split))finishProfiles();
+    if(!records::active && (!records::retryAt || LONG(now-records::retryAt)>=0)){
+        if(records::dirty)records::flush();
+        if(single && !records::dirty){
+            records::begin();
+            records::networkSingle=records::active;
+            if(!records::active)records::retryAt=now+3000;
+        }
+    }
+    const bool sample=(split || single) && loaded && records::active && (!records::nextSample || LONG(now-records::nextSample)>=0);
     if(sample) records::nextSample=now+200;
     for(int k=0;k<4;++k) {
         int p=split ? N4_Port(k) : k ? -1 : host();
@@ -238,7 +259,7 @@ void progressFrame() {
         if(records::dirty && (checkpoint || (!stopped && LONG(now-records::nextWrite)>=0))){
             records::flush();
             records::checkpointed=true;
-            records::nextWrite=now+60000;
+            records::nextWrite=now+(records::dirty?3000:15000);
         }
     }
 }

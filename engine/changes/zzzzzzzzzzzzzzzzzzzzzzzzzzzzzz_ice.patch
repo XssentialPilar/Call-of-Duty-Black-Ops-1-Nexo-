@@ -1,0 +1,103 @@
+--- a/cmake/windows.cmake
++++ b/cmake/windows.cmake
+@@ -216,6 +216,10 @@
+         set(OPENBLOPS_PC_NAME BO1-Multiplayer)
+     endif()
+     target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/win32/bo1_seats.rc" "${SRC_DIR}/client/bo1_lan.cpp")
++    set(BO1_ICE_DIR "${SRC_DIR}/../../ice/install")
++    target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/client/bo1_p2p.cpp")
++    set_property(SOURCE "${SRC_DIR}/client/bo1_p2p.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${BO1_ICE_DIR}/include")
++    target_link_libraries(${BIN_NAME} PRIVATE "${BO1_ICE_DIR}/lib/juice.lib")
+     set(BO1_TLS "${SRC_DIR}/../../dtls/install")
+     target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/client/bo1_dtls.cpp" "${SRC_DIR}/client/bo1_online.cpp" "${SRC_DIR}/client/bo1_secure.cpp")
+     set_property(SOURCE "${SRC_DIR}/client/bo1_dtls.cpp"
+--- a/src/win32/win_net.cpp
++++ b/src/win32/win_net.cpp
+@@ -2,6 +2,7 @@
+ #include "win_net.h"
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_secure.h>
++#include <client/bo1_p2p.h>
+ #endif
+ #include <universal/q_shared.h>
+ #include <qcommon/net_chan_mp.h>
+@@ -490,10 +491,20 @@
+             for (int consumed = 0; consumed < 32; ++consumed)
+             {
+                 fromlen = sizeof from;
+-                ret = recvfrom(net_socket, (char *)net_message->data, net_message->maxsize, 0, &from, &fromlen);
+-                if (ret == SOCKET_ERROR) break;
+-                if (fromlen != sizeof(sockaddr_in) || from.sa_family != AF_INET) { ret = 0; continue; }
+-                const auto &peer = *reinterpret_cast<const sockaddr_in *>(&from);
++                NexoLan::Endpoint route{};
++                auto &peer = *reinterpret_cast<sockaddr_in *>(&from);
++                ret = NexoLan::Ice::receive(route, net_message->data, net_message->maxsize);
++                if (ret > 0) {
++                    peer = {};
++                    peer.sin_family = AF_INET;
++                    peer.sin_addr.s_addr = htonl(route.ip);
++                    peer.sin_port = htons(static_cast<unsigned short>(route.port));
++                } else {
++                    ret = recvfrom(net_socket, (char *)net_message->data, net_message->maxsize, 0, &from, &fromlen);
++                    if (ret == SOCKET_ERROR) break;
++                    if (fromlen != sizeof(sockaddr_in) || from.sa_family != AF_INET ||
++                        NexoLan::virtualPeer(ntohl(peer.sin_addr.s_addr))) { ret = 0; continue; }
++                }
+                 ret = NexoLan::secureReceive({ntohl(peer.sin_addr.s_addr), ntohs(peer.sin_port)},
+                     net_message->data, ret, net_message->maxsize);
+                 if (ret > 0) break;
+@@ -634,6 +645,8 @@
+     unsigned int net_socket; // [esp+18h] [ebp-8h]
+ 
+ #ifdef BO1_LOCAL_MODULES
++    if (to.type == NA_IP && to.ip[0] == 192 && to.ip[1] == 0 && to.ip[2] == 2 &&
++        to.ip[3] >= 1 && to.ip[3] <= 16 && !NexoLan::secureActive()) return 0;
+     if (NexoLan::secureActive())
+     {
+         if (to.type != NA_IP) return 0;
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -26,6 +26,7 @@
+ #include <client/cl_gamepad.h>
+ #include <client/bo1_caption_text.h>
+ #include <client/bo1_lan.h>
++#include <client/bo1_p2p.h>
+ #include <client_mp/cl_input_mp.h>
+ #include <universal/dvar.h>
+ #include <database/db_registry.h>
+@@ -2205,7 +2206,7 @@
+             UI_GetInfo(0)->uiDC.isCursorVisible=0;
+             BO1_Trace("LAN modal view locked");
+         };
+-        if(std::getenv("NEXO_QA_T5")){
++        if(std::getenv("NEXO_QA_T5") && (!std::getenv("NEXO_QA_ICE") || step==1 || step>=300)){
+             #include "bo1_online_qa.inl"
+             return;
+         }
+@@ -2471,6 +2472,7 @@
+             if(room.focus!=0)N4_TestFailure("Private match wrap");
+ #endif
+             press(K_TAB);
++            if(NexoLan::Ice::active()){step=51;return;}
+             if(Party::page!=Party::Page::Settings || !room.listed)N4_TestFailure("LAN privacy entry");
+             press(K_RIGHTARROW);
+             if(room.listed)N4_TestFailure("LAN privacy switch");
+--- a/src/client_mp/cl_input_mp.cpp
++++ b/src/client_mp/cl_input_mp.cpp
+@@ -508,8 +508,14 @@
+         return 1;
+ #ifdef BO1_LOCAL_MODULES
+     // Preserve the native connection handshake, local seats and non-LAN play.
+-    if(!localClientNum && connstate==CA_ACTIVE && clc->netchan.remoteAddress.type==NA_IP &&
+-       !NexoLan::commandDue(uint32_t(cls.realtime)))return 0;
++    if(!localClientNum && connstate==CA_ACTIVE && clc->netchan.remoteAddress.type==NA_IP){
++        if(!NexoLan::commandDue(uint32_t(cls.realtime)))return 0;
++        // A virtual ICE peer is off-subnet. Do not apply cl_maxpackets a
++        // second time after the authenticated Nexo clock has scheduled input.
++        const auto *ip=clc->netchan.remoteAddress.ip;
++        const uint32_t addr=uint32_t(ip[0])<<24 | uint32_t(ip[1])<<16 | uint32_t(ip[2])<<8 | ip[3];
++        if(NexoLan::virtualPeer(addr) && NexoLan::alias(0))return 1;
++    }
+ #endif
+     if ( Sys_IsLANAddress(clc->netchan.remoteAddress) )
+         return 1;

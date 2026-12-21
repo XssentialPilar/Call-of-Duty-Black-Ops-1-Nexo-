@@ -1,0 +1,115 @@
+--- a/cmake/windows.cmake
++++ b/cmake/windows.cmake
+@@ -217,7 +217,7 @@
+     endif()
+     target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/win32/bo1_seats.rc" "${SRC_DIR}/client/bo1_lan.cpp")
+     set(BO1_TLS "${SRC_DIR}/../../dtls/install")
+-    target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/client/bo1_dtls.cpp" "${SRC_DIR}/client/bo1_secure.cpp")
++    target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/client/bo1_dtls.cpp" "${SRC_DIR}/client/bo1_online.cpp" "${SRC_DIR}/client/bo1_secure.cpp")
+     set_property(SOURCE "${SRC_DIR}/client/bo1_dtls.cpp"
+         APPEND PROPERTY INCLUDE_DIRECTORIES "${BO1_TLS}/include")
+     target_link_libraries(${BIN_NAME} PRIVATE iphlpapi.lib ws2_32.lib bcrypt.lib
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -3083,6 +3083,10 @@
+ #if defined(KISAK_NX) && defined(OPENBLOPS_NO_STEAM_AUTH)
+     if (Directory_UpdateMenuEvent(localClientNum, dc, item, eventName)) return;
+ #endif
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_EXPERIMENTAL_SPLITSCREEN)
++    extern bool BO1_OnlineAction(int, UiContext *, itemDef_s *, const char *);
++    if (BO1_OnlineAction(localClientNum, dc, item, eventName)) return;
++#endif
+     if (Directory_HandleMenuEvent(localClientNum, dc, item, eventName)) return;
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+     if (UI_SplitScreenHandleEvent(localClientNum, dc, item, eventName)) return;
+@@ -5142,6 +5146,10 @@
+ #ifdef KISAK_NX
+     p = UI_NX_ControllerMenu(p);
+ #endif
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_EXPERIMENTAL_SPLITSCREEN)
++    extern bool BO1_OnlineMenu(int, UiContext *, const char *);
++    if (BO1_OnlineMenu(localClientNum, dc, p)) return 1;
++#endif
+     p = Directory_BrowserMenu(p);
+     menuDef_t *pMenu; // [esp+0h] [ebp-4h]
+ 
+@@ -5163,6 +5171,10 @@
+ {
+ #ifdef KISAK_NX
+     p = UI_NX_ControllerMenu(p);
++#endif
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_EXPERIMENTAL_SPLITSCREEN)
++    extern bool BO1_OnlineMenu(int, UiContext *, const char *);
++    if (BO1_OnlineMenu(localClientNum, dc, p)) return 1;
+ #endif
+     p = Directory_BrowserMenu(p);
+     menuDef_t *pMenu; // [esp+0h] [ebp-4h]
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -397,8 +397,26 @@
+ #endif
+ #include <client/bo1_survivors.h>
+ #include "bo1_room.inl"
++bool BO1_OnlineAction(int slot, UiContext *dc, itemDef_s *item, const char *event){
++    if(slot || !BO1_Local() || !Named(event,"action") || !item || !item->parent)return false;
++    const char *parent=item->parent->window.name;
++    const char *id=item->window.name;
++    if(Named(parent,"menu_xboxlive") || Named(parent,"live_flyout")){
++        if(Named(id,"directory_zombie_browser") || HasAction(item,"server_browser") ||
++           HasAction(item,"open server_browser_unranked"))return bo1pad::Online::open(0);
++        if(Named(id,"directory_zombie_host") || HasAction(item,"quickmatch"))return bo1pad::Online::open(1);
++    }
++    return false;
++}
++bool BO1_OnlineMenu(int slot, UiContext *dc,const char *name){
++    if(slot || !BO1_Local() || !name || !dc || NexoLan::gameTransportOwned())return false;
++    if(!std::strncmp(name,"server_browser_",15))return bo1pad::Online::open(0);
++    if(Named(name,"openblops_zombie_host"))return bo1pad::Online::open(1);
++    if(Named(name,"menu_friends") && !bo1pad::room.active)return bo1pad::Online::open(2);
++    return false;
++}
+ namespace NexoLan {
+-bool panel(){return bo1pad::Party::page!=bo1pad::Party::Page::Closed;}
++bool panel(){return bo1pad::Online::active() || bo1pad::Party::page!=bo1pad::Party::Page::Closed;}
+ bool modal(){
+     // The TV is a look-controlled 3D menu. Only our panels and LAN lobby own the view.
+     return panel() || (bo1pad::room.active && bo1pad::room.lan);
+@@ -862,7 +880,7 @@
+ void BO1_BridgeUI()
+ {
+ #ifdef BO1_LOCAL_MODULES
+-    if(cls.uiStarted){bo1pad::syncPause();bo1pad::progressFrame();}
++    if(cls.uiStarted){bo1pad::syncPause();bo1pad::progressFrame();bo1pad::Online::frame();}
+ #endif
+     static int stable=0;
+     constexpr int stableFrames=2;
+@@ -2136,6 +2154,10 @@
+             UI_GetInfo(0)->uiDC.isCursorVisible=0;
+             BO1_Trace("LAN modal view locked");
+         };
++        if(std::getenv("NEXO_QA_T5")){
++            #include "bo1_online_qa.inl"
++            return;
++        }
+         switch(step){
+         case 1:
+             if(!Named(name,NexoLan::zombies?"main_online":"main_text"))return;
+--- a/src/openblops_directory/directory_zombies.cpp
++++ b/src/openblops_directory/directory_zombies.cpp
+@@ -181,6 +181,8 @@
+     }
+     menu.events[0].eventScript = &menu.open;
+     menu.menu.onEvent = menu.events;
++    // The local online panels use the existing living menu scene.
++#ifndef BO1_LOCAL_MODULES
+     // Fill the viewport with the co-op background. The mods menu's other
+     // layers were sized around its own header, footer and 4:3 center panel.
+     auto &background = menu.owned.emplace_back().item;
+@@ -205,6 +207,7 @@
+         }
+     }
+     menu.items.push_back(&background);
++#endif
+     const itemDef_s *text = nullptr;
+     for (int i = 0; i < source->itemCount; ++i)
+         if (source->items[i]->type == 3 && source->items[i]->typeData.textDef)

@@ -13,7 +13,7 @@ static constexpr float mpActionY(int row) {
     return 72.f+LobbyMetrics::actionStep*row+(row>=1?10.f:0.f)+(row>=4?11.f:0.f);
 }
 
-static void splitLayout(LobbyCopy &copy)
+static void splitLayout(LobbyCopy &copy,bool lan)
 {
     if (copy.items.empty()) return;
     const float right = splitRightEdge();
@@ -58,9 +58,9 @@ static void splitLayout(LobbyCopy &copy)
             r.w=-80.f-mpActionX;
             r.h=LobbyMetrics::actionHeight;
             // Remove server setup, its hit tests and focus targets only in this copy.
-            if (old==113) continue;
+            if (old==113 || (lan && old==174)) continue;
             if (old==174 || old==191 || old==96) {
-                const int row=old==174?0:old==96?1:2;
+                const int row=(old==174?0:old==96?1:2)-(lan?1:0);
                 if (old==96) {
                     copy.copies.emplace_back();
                     CopyItem(copy.copies.back(),it,&copy.menu,0);
@@ -88,7 +88,7 @@ static void splitLayout(LobbyCopy &copy)
         } else if (r.x==-266 && r.w==180 && r.h==30) {
             pos(-271,37);
             if (text) {
-                text->text="@MENU_SPLIT_SCREEN_CAPS";
+                text->text=lan && NexoLan::Ice::active()?"NEXO P2P":lan?"LAN PARTY":"@MENU_SPLIT_SCREEN_CAPS";
                 text->textExpData=nullptr;
                 text->textscale=.62f;
             }
@@ -106,7 +106,7 @@ static void splitLayout(LobbyCopy &copy)
         main.push_back(it);
         settings.push_back(it);
     }
-    if (options[0].empty() || options[1].empty()) return;
+    if ((!lan && options[0].empty()) || options[1].empty()) return;
     for(auto &group:options) settings.insert(settings.end(),group.begin(),group.end());
     auto material=[](const char *key) {
         return DB_FindXAssetHeader(ASSET_TYPE_MATERIAL,const_cast<char *>(key),false,0).material;
@@ -126,8 +126,10 @@ static bool splitPage(UiContext *dc,bool settings)
     copy.menu.items=items.data();
     copy.menu.itemCount=int(items.size());
     copy.menu.cursorItem[0]=-1;
+    const bool bots=settings && std::any_of(items.begin(),items.end(),
+        [](auto *it){return HasAction(it,"open openblops_bot_settings");});
     for(auto *item:items)
-        if(HasAction(item,settings?"open openblops_bot_settings":"open custom_game_create")){
+        if(HasAction(item,bots?"open openblops_bot_settings":"open custom_game_create")){
             Item_SetFocus(0,dc,item,dc->cursor.x,dc->cursor.y);
             break;
         }

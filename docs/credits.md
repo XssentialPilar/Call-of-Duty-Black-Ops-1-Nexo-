@@ -27,6 +27,12 @@ Nexo builds on [HDErick/OpenBLOPS-NX at f4231e4](https://github.com/HDErick/Open
 
 The 1.1.0 gallery includes game captures and a separate artwork panel. The four HUD designs use player-supplied screenshots as references. [SVG and PNG files](../engine/overlay/src/win32/bo1_hud) · [Generator](../tools/art/hud.cjs). The cover and comparison panels were edited from those frames with typography and graphic overlays. The controller images appear as rendered by the game.
 
+The [1.2.9 gallery](gallery-1.2.9.md) uses lossless captures. The comparison panels use the project's existing Nexo mark, typography and in-game frames. See the [Wii U illustration credits and CC BY-SA terms](controller-notices.txt). Nintendo and Steam diagrams and input prompts are included with the [controller assets](../assets/BO1-Pads) and [artwork generator](../tools/art/controllers.cjs).
+
+## Native libraries
+
+The package includes notices for [Mbed TLS 4.1.2](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-4.1.2) and [TF-PSA-Crypto 1.1.2](https://github.com/Mbed-TLS/TF-PSA-Crypto/releases/tag/tf-psa-crypto-1.1.2). See the [pinned library build](../tools/prepare_dtls.py). It also includes [libjuice 1.7.6](https://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e) under [MPL 2.0](libjuice-MPL-2.0.txt).
+
 ## Other components
 
 The installer uses Windows redistributables, legacy Microsoft DirectX setup files and the Steamworks API library. These remain subject to their respective terms. See the [dependency manifest](../installer/dependencies.sha256) for external package inputs. The game, movies, maps, Bink runtime and DLC come from the user's own installation.

@@ -1,0 +1,69 @@
+--- a/src/client_mp/cl_main_pc_mp.cpp
++++ b/src/client_mp/cl_main_pc_mp.cpp
+@@ -1,5 +1,8 @@
+ #include <openblops_directory/directory_engine.h>
+ #include "cl_main_pc_mp.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan.h>
++#endif
+ 
+ #include <live/live_storage_win.h>
+ #include <live/live_win.h>
+@@ -336,6 +339,9 @@
+ {
+     const char *v0; // eax
+ 
++#ifdef BO1_LOCAL_MODULES
++    if (NexoLan::guestDestination(cls.servername)) return;
++#endif
+     v0 = va("connect %s\n", cls.servername);
+     Cbuf_AddText(0, v0);
+ }
+@@ -362,7 +368,13 @@
+     clientConnection_t *clc; // [esp+2Ch] [ebp-8h]
+     char server[256];
+ 
++#ifdef BO1_LOCAL_MODULES
++    // Only the LAN bridge can consume the optional one-use launch ticket.
++    const bool lanJoin = Cmd_Argc() == 3 && NexoLan::takeGameJoin(Cmd_Argv(1), Cmd_Argv(2));
++    if (Cmd_Argc() == 2 || lanJoin)
++#else
+     if ( Cmd_Argc() == 2 )
++#endif
+     {
+ #if defined(OPENBLOPS_NO_STEAM_AUTH) && !defined(KISAK_DEDICATED)
+         // A manually issued destination supersedes a pending startup request.
+--- a/src/client_mp/cl_main_mp.cpp
++++ b/src/client_mp/cl_main_mp.cpp
+@@ -1,5 +1,6 @@
+ #include <openblops_directory/directory_engine.h>
+ #ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan.h>
+ #include <client/splitscreen.h>
+ #endif
+ #include "cl_main_mp.h"
+@@ -1944,6 +1945,10 @@
+ {
+     const char *v0; // eax
+ 
++#ifdef BO1_LOCAL_MODULES
++    // A LAN reconnect needs a new handshake through the room browser.
++    if (NexoLan::guestDestination(cls.servername)) return;
++#endif
+     if ( strlen(cls.servername) && strcmp(cls.servername, "localhost") )
+     {
+         v0 = va("connect %s\n", cls.servername);
+--- a/src/server_mp/sv_init_mp.cpp
++++ b/src/server_mp/sv_init_mp.cpp
+@@ -1580,6 +1580,11 @@
+         SV_FreeClients();
+         SV_ClearServer();
+         Dvar_SetBool((dvar_s *)com_sv_running, 0);
++#ifdef BO1_LOCAL_MODULES
++        // SV_FinalMessage, SV_DropAllClients and the last encrypted
++        // disconnect must complete before the LAN transport can retire.
++        NexoLan::serverChannelsClosed();
++#endif
+ #ifndef KISAK_SP
+         // SP retail SV_Shutdown (0x005142b0) leaves this to its caller.
+         // Com_ShutdownInternal frees client memory after Com_Restart releases

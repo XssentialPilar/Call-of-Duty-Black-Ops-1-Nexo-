@@ -1,0 +1,555 @@
+--- a/src/qcommon/dvar_cmds.cpp
++++ b/src/qcommon/dvar_cmds.cpp
+@@ -716,7 +716,8 @@
+         index = localClientNum;
+         Username = CL_ControllerIndex_GetUsername();
+ #ifdef BO1_LOCAL_MODULES
+-        if(const auto *user=bo1pad::profileName(localClientNum)) Username=user;
++        if(const auto *lan=NexoLan::alias(localClientNum)) Username=lan;
++        else if(const auto *user=bo1pad::profileName(localClientNum)) Username=user;
+ #endif
+         Info_SetValueForKey(info1, (char*)"name", Username);
+         if ( clanName && *(_BYTE *)clanName->current.string )
+--- a/src/server_mp/sv_init_mp.cpp
++++ b/src/server_mp/sv_init_mp.cpp
+@@ -904,6 +904,21 @@
+ 
+     iassert(SV_GetServerThreadOwnsGame() == 0);
+ 
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++    // Zombies carries the frontend's local client into the new level.
++    // Refresh both its name and userinfo BEFORE the scoreboard configstrings
++    // and ClientConnect reuse that record. Do not write the profile dvar.
++    if(NexoLan::hosting() && Com_IsZombieMap(server) && svs.clients &&
++       svs.clients[0].header.state>=CS_CONNECTED &&
++       svs.clients[0].header.netchan.remoteAddress.type==NA_LOOPBACK){
++        if(const char *alias=NexoLan::alias(0)){
++            char info[1024];
++            SV_GetUserinfo(0,info,sizeof info);
++            Info_SetValueForKey(info,"name",alias);
++            SV_SetUserinfo(0,info);
++        }
++    }
++#endif
+     SV_SetXUIDConfigStrings();
+     Pregame_Reset();
+     SV_SetServerDvarsBeforeScriptsInit();
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -2,6 +2,9 @@
+ #include <server_mp/sv_offline_stats.h>
+ #include <clientscript/cscr_vm.h>
+ #include "sv_client_mp.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan.h>
++#endif
+ #ifdef KISAK_SP
+ #include <deque>
+ #endif
+@@ -2538,7 +2541,11 @@
+     char nameLower[32]; // [esp+18h] [ebp-44h] BYREF
+     char tempLower[32]; // [esp+38h] [ebp-24h] BYREF
+ 
++#ifdef BO1_LOCAL_MODULES
++    if (NexoLan::hosting() ? (!*name || strlen(name)>NexoLan::maxName) : strlen(name)<4)
++#else
+     if ( strlen(name) < 4 )
++#endif
+         return 0;
+     SV_StringToLower(name, nameLower, 32);
+     String = Dvar_GetString("sv_noname");
+@@ -2602,6 +2609,9 @@
+     if (SV_ValidateName(cl, cleanName))
+         return true;
+ 
++#ifdef BO1_LOCAL_MODULES
++    if(NexoLan::hosting())size=NexoLan::maxName+1;
++#endif
+     // Keep the requested name recognizable when another connection uses it.
+     // Validation still rejects reserved names and checks every candidate.
+     char requested[32];
+@@ -2649,6 +2659,12 @@
+ 
+     memset(cleanName, 0, sizeof(cleanName));
+     v1 = Info_ValueForKey(cl->userinfo, "name");
++#ifdef BO1_LOCAL_MODULES
++    if(NexoLan::hosting() && !cl->bIsTestClient && !cl->bIsDemoClient){
++        validCharCount=NexoLan::validName(v1);
++        if(validCharCount)I_strncpyz(cleanName,v1,NexoLan::maxName+1);
++    }else
++#endif
+     validCharCount = SV_SanitizeName(v1, cleanName, 32);
+ #ifdef OPENBLOPS_NO_STEAM_AUTH
+     const bool acceptedName = validCharCount
+--- a/src/client_mp/cl_input_mp.cpp
++++ b/src/client_mp/cl_input_mp.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include <client/bo1_lan.h>
+ #endif
+ #include <universal/local_client_limits.h>
+ #include "cl_input_mp.h"
+@@ -92,6 +93,9 @@
+ 
+ void __cdecl IN_CenterView()
+ {
++#ifdef BO1_LOCAL_MODULES
++    if(NexoLan::modal())return;
++#endif
+     clientActive_t *LocalClientGlobals; // edx
+ 
+     if ( CL_GetLocalClientConnectionState(0) >= 6 )
+@@ -109,6 +113,16 @@
+ int __cdecl CL_MouseEvent(int x, int y, int dx, int dy)
+ {
+ #ifdef BO1_LOCAL_MODULES
++    if(NexoLan::modal()){
++#ifdef KISAK_SP
++        if(!NexoLan::panel() && UI_MenuIsUI3D(0)){
++            CL_ShowSystemCursor(false);
++            return 0;
++        }
++#endif
++        if((dx || dy) && bo1pad::keyboard(dx>2 || dx< -2 || dy>2 || dy< -2))UI_MouseEvent(0,x,y);
++        return 0;
++    }
+     if(!bo1pad::keyboard(dx>2 || dx< -2 || dy>2 || dy< -2)) return 1;
+ #endif
+ #if defined(KISAK_NX) && !defined(KISAK_NX2)
+@@ -492,6 +506,11 @@
+     }
+     if ( clc->netchan.remoteAddress.type == NA_LOOPBACK )
+         return 1;
++#ifdef BO1_LOCAL_MODULES
++    // Preserve the native connection handshake, local seats and non-LAN play.
++    if(!localClientNum && connstate==CA_ACTIVE && clc->netchan.remoteAddress.type==NA_IP &&
++       !NexoLan::commandDue(uint32_t(cls.realtime)))return 0;
++#endif
+     if ( Sys_IsLANAddress(clc->netchan.remoteAddress) )
+         return 1;
+     oldPacketNum = ((unsigned __int8)clc->netchan.outgoingSequence - 1) & 0x1F;
+@@ -543,7 +562,12 @@
+         cmd.button_bits.array[i] = 0;
+     LocalClientGlobals = CL_GetLocalClientGlobals(localClientNum);
+ #ifdef BO1_LOCAL_MODULES
+-    if(bo1pad::paused(localClientNum)) {
++    const bool menu=NexoLan::modal();
++    if(menu){
++        memset(LocalClientGlobals->mouseDx,0,sizeof LocalClientGlobals->mouseDx);
++        memset(LocalClientGlobals->mouseDy,0,sizeof LocalClientGlobals->mouseDy);
++    }
++    if(menu || bo1pad::paused(localClientNum)) {
+         memset(&cmd,0,sizeof cmd);
+         CL_FinishMove(localClientNum,&cmd);
+         cmd.button_bits.array[0]=cmd.button_bits.array[1]=0;
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include <client/bo1_lan.h>
+ #endif
+ #include <openblops_directory/directory_engine.h>
+ #include <win32/bo1_local.h>
+@@ -945,7 +946,12 @@
+         // uiDC.isCursorVisible latched at its last value (ui_main.cpp UI_MouseEvent is the
+         // only writer) and the cursor would be blitted at a frozen position forever.
+ #ifdef KISAK_SP
+-        if ( uiInfo->uiDC.isCursorVisible && !UI_KeysBypassMenu(localClientNum) && !UI_MenuIsUI3D(localClientNum) )
++        if ( uiInfo->uiDC.isCursorVisible &&
++#ifdef BO1_LOCAL_MODULES
++            (NexoLan::panel() || (!UI_KeysBypassMenu(localClientNum) && !UI_MenuIsUI3D(localClientNum))) )
++#else
++            !UI_KeysBypassMenu(localClientNum) && !UI_MenuIsUI3D(localClientNum) )
++#endif
+ #else
+         if ( uiInfo->uiDC.isCursorVisible && !UI_KeysBypassMenu(localClientNum) && !CG_IsShowingZombieMap() )
+ #endif
+@@ -3972,6 +3978,12 @@
+             goto LABEL_24;
+ #ifdef BO1_LOCAL_MODULES
+         if (!localClientNum && bo1pad::key(key,down)) return;
++#ifdef KISAK_SP
++        if(!localClientNum && NexoLan::modal() && menu->ui3dWindowId>=0){
++            if(key==K_MWHEELUP)key=K_UPARROW;
++            if(key==K_MWHEELDOWN)key=K_DOWNARROW;
++        }
++#endif
+         // Native PC widgets expect arrow/Enter events. Preserve controllerKey
+         // for item scripts and leave binding capture and guest ownership intact.
+         if(controller && !Display_KeyBindPending() && !UI_KeysBypassMenu(localClientNum)) {
+--- a/src/client/cl_keys.cpp
++++ b/src/client/cl_keys.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include <client/bo1_lan.h>
+ #endif
+ #include <universal/local_client_limits.h>
+ #include "cl_keys.h"
+@@ -2277,6 +2278,9 @@
+ 
+ bool __cdecl CL_MouseInputShouldBypassMenus(int localClientNum, int key)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if(!localClientNum && NexoLan::modal())return false;
++#endif
+     if ( UI_GetActiveMenu(localClientNum) == UIMENU_SCOREBOARD )
+         return 1;
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include <client/bo1_lan.h>
+ #endif
+ #include <openblops_directory/directory_engine.h>
+ #include <cgame/cg_splitscreen_hud.h>
+@@ -10059,6 +10060,12 @@
+             else
+ #endif
+                 item = menu->items[ib];
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++            if(!localClientNum && NexoLan::panel() && menu->window.name && !I_stricmp(menu->window.name,"main_text")){
++                const auto &bounds=item->window.rectClient;
++                if(item->type!=0 || bounds.w<400 || bounds.h<280)continue;
++            }
++#endif
+ 
+             if ((Window_GetDynamicFlags(dc->contextIndex, &menu->window) & 0x82000) != 0)
+             {
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -26,6 +26,7 @@
+ #include <client/cl_gamepad.h>
+ #include <client/bo1_caption_text.h>
+ #include <client/bo1_lan.h>
++#include <client_mp/cl_input_mp.h>
+ #include <universal/dvar.h>
+ #include <database/db_registry.h>
+ #include <client/screen_placement.h>
+@@ -229,8 +230,9 @@
+         // menus and ui_animate scripts all target it by name. The asset pool
+         // and regular private lobby retain the original object and item state.
+         dc->Menus[slot] = &copy.menu;
+-        Dvar_SetBoolByName("systemlink", false);
+-        Dvar_SetBoolByName("onlinegame", true);
++        Dvar_SetBoolByName("systemlink", lan);
++        Dvar_SetBoolByName("onlinegame", !lan);
++        if(lan)Dvar_SetBoolByName("bo1_directory_publish",false);
+         Dvar_SetBoolByName("xblive_privatematch", true);
+         Dvar_SetBoolByName("xblive_rankedmatch", false);
+         Dvar_SetBoolByName("xblive_basictraining", false);
+@@ -243,8 +245,8 @@
+ 
+     void AddMainMenuRow(menuDef_t *menu, bool lan=false)
+     {
+-        const auto buttonName=lan ? lanButton : guestButton;
+-        const char *caption=lan ? "LAN PARTY" : "@MENU_SPLIT_SCREEN_CAPS";
++        const auto buttonName=guestButton;
++        const char *caption=lan ? "LOCAL" : "@MENU_SPLIT_SCREEN_CAPS";
+         if (!Named(menu->window.name, "main_text")) return;
+         for (int i = 0; i < menu->itemCount; ++i)
+             if (Named(menu->items[i]->window.name, buttonName)) return;
+@@ -257,7 +259,7 @@
+         FrontRow &row = frontRows.back();
+         rectDef_s rect = play->window.rectClient;
+         const float step = rect.h;
+-        const float offset=lan?2*step:step;
++        const float offset=step;
+         rect.y += offset;
+         // The enabled Play row is backing -> focus box -> white button ->
+         // black focused label. Preserve the native draw order and appearance.
+@@ -388,6 +390,21 @@
+ #endif
+ #include <client/bo1_survivors.h>
+ #include "bo1_room.inl"
++namespace NexoLan {
++bool panel(){return bo1pad::Party::page!=bo1pad::Party::Page::Closed;}
++bool modal(){
++    if(panel() || (bo1pad::room.active && bo1pad::room.lan))return true;
++#ifdef KISAK_SP
++    // The Zombies television is a UI3D surface. Keep its native wheel,
++    // keyboard and pad navigation without feeding look input to the chair.
++    if(cls.uiStarted && Key_IsCatcherActive(0,16)){
++        auto *menu=Menu_GetFocused(&UI_GetInfo(0)->uiDC);
++        return menu && Named(menu->window.name,"main_online");
++    }
++#endif
++    return false;
++}
++}
+ #ifndef KISAK_SP
+ bool BO1_GuestClassEditor() { return bo1pad::room.active && bo1pad::classSeat>0; }
+ int SplitBots::lobbySeats()
+@@ -475,7 +492,7 @@
+     if (!Named(menu->window.name, "main_online")) return;
+     for (int i = 0; i < menu->itemCount; ++i)
+         if (Named(menu->items[i]->window.name, guestButton)) return;
+-    // Copy Solo's backing and both language variants into the third row.
++    // Preserve the stock Solo actions, animation and localized variants.
+     const itemDef_s *source = nullptr;
+     for (int i = 0; i < menu->itemCount; ++i)
+         if (menu->items[i]->type == 3 && Named(menu->items[i]->window.name, "online_button2")
+@@ -484,6 +501,7 @@
+     const int baseCount=menu->itemCount;
+ #ifdef BO1_LOCAL_MODULES
+     const int extras=2;
++    int insertion=baseCount;
+ #else
+     const int extras=1;
+ #endif
+@@ -510,7 +528,12 @@
+         if ((!button && layer->type != 0) || rect.x != solo.x || rect.y != solo.y || rect.w != solo.w || rect.h != solo.h)
+             continue;
+         auto &copy = row.layers.emplace_back();
+-        CopyItem(copy, layer, menu, extra*solo.h);
++#ifdef BO1_LOCAL_MODULES
++        insertion=(std::min)(insertion,i);
++        CopyItem(copy,layer,menu,(extra-1)*solo.h);
++#else
++        CopyItem(copy,layer,menu,extra*solo.h);
++#endif
+         auto &item = copy.item;
+         item.window.dynamicFlags[0] = (item.window.dynamicFlags[0] & ~2) | 4;
+         if (button)
+@@ -528,13 +551,29 @@
+         row.rowItems.push_back(&item);
+         row.items.push_back(&item);
+     }
++#ifdef BO1_LOCAL_MODULES
++    if(extra==extras && insertion<baseCount){
++        // Move every layer of the original Solo row, then place both new
++        // groups before it in the native keyboard/pad traversal order.
++        for(int i=insertion;i<baseCount;++i){
++            auto *layer=row.items[i];
++            const auto &rect=layer->window.rectClient;
++            if(rect.x!=solo.x || rect.y!=solo.y || rect.w!=solo.w || rect.h!=solo.h)continue;
++            auto &moved=row.shifted.emplace_back();
++            CopyItem(moved,layer,menu,extras*solo.h);
++            row.items[i]=&moved.item;
++        }
++        std::rotate(row.items.begin()+insertion,row.items.begin()+baseCount,row.items.end());
++    }
++#endif
+     menu->items = row.items.data();
+     menu->itemCount = static_cast<int>(row.items.size());
+     }
+ #else
++#ifdef BO1_LOCAL_MODULES
++    AddMainMenuRow(menu,true);
++#else
+     AddMainMenuRow(menu);
+-#ifdef BO1_LOCAL_MODULES
+-    AddMainMenuRow(menu,true);
+ #endif
+ #endif
+ }
+@@ -581,6 +620,8 @@
+         zombieSelection = false;
+ #ifdef BO1_LOCAL_MODULES
+         bo1pad::room.active=false;
++        if(NexoLan::panel())bo1pad::Party::close();
++
+ #endif
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+         Survivors::reset();
+@@ -661,7 +702,7 @@
+         if (item == &row.button.item)
+         {
+ #ifdef BO1_LOCAL_MODULES
+-            if (OpenSplitLobby(dc)) bo1pad::begin();
++            bo1pad::Party::enter(bo1pad::Party::Page::Local);
+ #else
+             OpenSplitLobby(dc);
+ #endif
+@@ -782,6 +823,7 @@
+     dc->isCursorVisible=0;
+     zombieSelection=false;
+     bo1pad::room.active=false;
++    if(NexoLan::panel())bo1pad::Party::close();
+     Menu_ClearFocus(0,dc,root);
+     Menu_SetCursorItem(dc->contextIndex,root,-1);
+     for (int i=0;i<root->itemCount;i++) {
+@@ -1087,6 +1129,24 @@
+         if(clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE &&
+            !Com_IsMenuLevel(nullptr)){
+             static unsigned live=now;
++            static unsigned frames=0,snapshots=0,sampled=0;
++            static bool checkedActive=false;
++            if(!checkedActive && clients[0].snap.ps.pm_type==0 && clients[0].snap.ps.stats[0]>0){
++                if(NexoLan::modal() || !NexoLan::alias(0))N4_TestFailure("LAN in-game state");
++                BO1_Trace(va("LAN control restored slot=%d name=%s health=%d",clients[0].snap.ps.clientNum,NexoLan::alias(0),clients[0].snap.ps.stats[0]));
++                checkedActive=true;
++            }
++            static int previous=0;
++            if(now-live>6000){
++                ++frames;
++                int tick=clients[0].snap.serverTime;
++                if(tick!=previous){++snapshots;previous=tick;}
++                if(!sampled)sampled=now;
++                if(now-sampled>=5000){
++                    BO1_Trace(va("LAN sample ms=%u frames=%u snapshots=%u",now-sampled,frames,snapshots));
++                    sampled=now;frames=snapshots=0;
++                }
++            }
+ #ifdef KISAK_MP
+             static unsigned nextPress=0;
+             if(now-live>850 && now>=nextPress && menu && (Named(name,"team_marinesopfor") ||
+@@ -1882,32 +1942,100 @@
+ #endif
+         using namespace bo1pad;
+         auto press=[](int k){UI_KeyEvent(0,k,1);UI_KeyEvent(0,k,0);};
++        auto type=[](const char *s){for(;*s;s++)CL_CharEvent(0,*s);};
++        const bool joining=std::getenv("NEXO_QA_LAN_JOIN")!=nullptr;
++        auto checkMouse=[](){
++            if(!NexoLan::modal())N4_TestFailure("LAN modal gate");
++            auto *c=CL_GetLocalClientGlobals(0);
++            if(!c){N4_TestFailure("LAN missing input");return;}
++            float before[3];memcpy(before,c->viewangles,sizeof before);
++            c->mouseDx[0]=45;c->mouseDy[1]=-24;
++            CL_MouseEvent(640,360,155,-79);
++            IN_CenterView();
++            usercmd_s cmd{};
++            CL_CreateCmd(&cmd,0);
++            if(c->mouseDx[0] || c->mouseDx[1] || c->mouseDy[0] || c->mouseDy[1] ||
++               memcmp(before,c->viewangles,sizeof before))N4_TestFailure("LAN camera moved");
++            UI_GetInfo(0)->uiDC.isCursorVisible=0;
++            BO1_Trace("LAN modal view locked");
++        };
+         switch(step){
+         case 1:
+             if(!Named(name,NexoLan::zombies?"main_online":"main_text"))return;
+-            BO1_CaptureMenu("lan_root");
+-            if(!action(lanButton,nullptr))N4_TestFailure("No LAN row");
+-            break;
++#ifdef KISAK_SP
++            checkMouse();
++#endif
++            BO1_CaptureMenu("lan_root");step=30;return;
++        case 30:
++#ifdef KISAK_SP
++            press(K_DOWNARROW);press(K_DOWNARROW);
++            if(auto *tv=Menu_GetFocused(dc)){
++                int pos=Menu_GetCursorItem(0,tv);
++                if(pos<0 || pos>=tv->itemCount || !Named(tv->items[pos]->window.name,lanButton))
++                    N4_TestFailure("TV order");
++            }
++            press(K_ENTER);
++#else
++            if(!action(guestButton,nullptr))N4_TestFailure("No Local row");
++            step=20;return;
++        case 20:
++            if(Party::page!=Party::Page::Local)N4_TestFailure("No Local menu");
++            checkMouse();press(K_DOWNARROW);step=31;return;
++        case 31:
++            BO1_CaptureMenu("lan_local");step=21;return;
++        case 21:
++            press(K_ENTER);
++            step=2;return;
++#endif
++            step=2;return;
+         case 2:
+             if(!Party::showing())N4_TestFailure("No LAN menu");
+-            BO1_CaptureMenu("lan_home");press(K_ENTER);break;
++            checkMouse();BO1_CaptureMenu("lan_home");step=22;return;
++        case 22:
++            press(K_ENTER);step=3;return;
+         case 3:
+-            BO1_CaptureMenu("lan_list");
+-            if(std::getenv("NEXO_QA_LAN_JOIN")){
+-                if(!NexoLan::servers().count)return;
++            if(joining && !NexoLan::servers().count)return;
++            checkMouse();BO1_CaptureMenu("lan_list");step=23;return;
++        case 23:
++            if(joining){
+                 if(std::getenv("NEXO_QA_LAN_DIRECT")){
+                     char ip[32];
+                     NexoLan::servers().rows[0].address.format(ip);
+-                    press(K_TAB);
+-                    for(char c:ip){if(!c)break;press(c==':'?';':c);}
++                    press(K_TAB);type(ip);
+                     if(std::strcmp(ip,Party::manual))N4_TestFailure("LAN address input");
+-                }
+-                press(K_ENTER);step=96;return;
+-            }
+-            press(K_TAB);break;
++                    BO1_CaptureMenu("lan_ip");step=24;return;
++                }
++                press(K_ENTER);step=25;return;
++            }
++            press(K_TAB);step=4;return;
++        case 24:
++            checkMouse();press(K_ENTER);step=25;return;
+         case 4:
+             if(Party::page!=Party::Page::Direct)N4_TestFailure("No manual LAN page");
+-            press(K_ESCAPE);press(K_ESCAPE);press(K_DOWNARROW);press(K_ENTER);break;
++            checkMouse();
++            press(K_ESCAPE);press(K_ESCAPE);press(K_DOWNARROW);press(K_ENTER);step=25;return;
++        case 25:
++            if(Party::page!=Party::Page::Name)N4_TestFailure("No LAN name page");
++            press(K_ENTER);
++            if(Party::page!=Party::Page::Name || !Party::message[0])N4_TestFailure("Blank LAN name");
++            press(K_BUTTON_A);press(K_BUTTON_X);
++            type("  ^");if(*Party::draft)N4_TestFailure("Invalid LAN name");
++            type("Nexo-Host_1234567890z");
++            if(std::strcmp(Party::draft,"Nexo-Host_1234567890"))N4_TestFailure("LAN name limit");
++            if(joining){
++                for(int i=0;i<20;i++)press(K_BACKSPACE);
++                type("D.P");
++            }else{
++                press(K_BACKSPACE);type("0");
++            }
++            checkMouse();step=32;return;
++        case 32:
++            BO1_CaptureMenu("lan_name");step=26;return;
++        case 26:
++            BO1_Trace("LAN name required and capped at 20");
++            press(K_ENTER);
++            if(Party::page==Party::Page::Name)N4_TestFailure("Name not accepted");
++            step=joining?96:5;return;
+         case 5:
+             if(!visible() || !room.lan){BO1_CaptureMenu("lan_error");N4_TestFailure("No LAN lobby");}
+ #ifdef KISAK_SP
+@@ -1915,6 +2043,14 @@
+                 for(int p:{1,2}){
+                     room.sample(p,true,0);room.sample(p,true,1);room.sample(p,true,0);
+                 }
++                if(!Party::guests())N4_TestFailure("LAN guest names");
++                checkMouse();
++                type("Guest.2");press(K_ENTER);
++                type("guest.2");press(K_ENTER);
++                if(!Party::showing() || !Party::message[0])N4_TestFailure("Duplicate guest name");
++                for(int i=0;i<7;i++)press(K_BACKSPACE);
++                type("Guest-3");press(K_ENTER);
++                if(Party::showing())N4_TestFailure("LAN guest form");
+                 press(K_DOWNARROW);press(K_DOWNARROW);
+                 press(K_RIGHTARROW);press(K_RIGHTARROW);press(K_DOWNARROW);
+                 if(room.waitPlayers!=4 || room.count!=3 || room.focus)N4_TestFailure("LAN mixed roster setup");
+@@ -1926,7 +2062,7 @@
+ #endif
+             break;
+         case 6:
+-            BO1_CaptureMenu("lan_room");
++            checkMouse();BO1_CaptureMenu("lan_room");
+             break;
+         case 7:
+ #ifdef KISAK_SP
+@@ -1935,6 +2071,7 @@
+             if(!action(nullptr,"StartListenServer"))N4_TestFailure("LAN start not found");
+ #endif
+             if(!NexoLan::hosting())N4_TestFailure("LAN host did not start");
++            if(NexoLan::modal())N4_TestFailure("LAN modal leaked to game");
+             step=96;return;
+         }
+         ++step;return;
+@@ -2287,6 +2424,7 @@
+         }
+ #else
+         if (step==0 && (!Named(name,"main_text") || !action(guestButton,nullptr))) return;
++        if (step==0 && bo1pad::Party::page==bo1pad::Party::Page::Local)bo1pad::Party::key(K_ENTER,1);
+         if (step==2 && !std::getenv("NEXO_QA_BOTS")) BO1_CaptureMenu("splitmp");
+         if (step==1) {
+             auto &r=bo1pad::room;

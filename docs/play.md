@@ -1,6 +1,8 @@
 [Nexo BO1](../README.md) / Player guide
 
-# Play on one PC
+# Play on one PC or a local network
+
+[Set up LAN Party](lan-party.md) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.2.9.md)
 
 Start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam. [Installation and upgrades](install.md).
 
@@ -16,7 +18,7 @@ Open [AI Survivors](solo-survivors.md) under **Zombies → Solo**. You can turn 
 
 ### Title and results
 
-Use any key on the keyboard, **A** on Xbox, or **Cross** on PlayStation. The title follows the active input. The Zombies television offers **ONLINE**, **SOLO** and **SPLIT SCREEN**. Removing the custom map entry leaves map files on disk.
+Use any key on the keyboard, **A** on Xbox, or **Cross** on PlayStation. The title follows the active input. Select **Solo**, **Split Screen** or **LAN Party** on the Zombies television for local play. Removing the custom map entry leaves map files on disk.
 
 Local split-screen scoreboards omit ping and the server footer. Zombies still shows points, kills, downs, revives and headshots. Network games keep their ping display.
 
@@ -30,6 +32,12 @@ Local split-screen scoreboards omit ping and the server footer. Zombies still sh
 [![Two real lobbies with the local player list](media/join.webp)](gallery.md#lobbies)
 
 Two players share the screen horizontally, with Player 1 on top. Three players get one wide view above two smaller views. Four players get a 2 × 2 grid. Each view has its own HUD and input prompts.
+
+### Saved statistics
+
+Use the same local profile slot each time. Multiplayer and Zombies keep separate session counts, best score, kills, assists and deaths as reported by the game. A single player on a LAN client uses the primary profile on that PC. A temporary room nickname does not transfer progress to other PCs.
+
+Windows protects new saves under the current user. The game alternates two generations, verifies writes and loads the most recent valid copy. It can read legacy profiles without deleting them. If both protected files are unreadable, it stops writing to preserve them. A sudden interruption can lose progress since the last checkpoint. [Backup guidance](install.md#updating-from-an-earlier-release).
 
 ### Play against bots in Multiplayer
 
@@ -72,6 +80,9 @@ Each guest can use their own four D-pad assignments. An action is available only
 | DualShock 3 | Select |
 | DualShock 4 | Share or click the touchpad |
 | DualSense or DualSense Edge | Create or click the touchpad |
+| Switch Pro, Switch 2 Pro, Joy-Con pairs, Wii U | Minus |
+| Steam Deck and new Steam Controller | View |
+| Original Steam Controller | Back |
 | Other mapped controller | The button mapped to Back |
 
 Touchpad clicks require a driver that exposes the click to SDL. Touching or swiping the surface does not open the scoreboard. A controller exposed as a virtual Xbox device follows its Xbox mapping.
@@ -94,11 +105,13 @@ A down affects the individual player. When the final survivor falls, the world t
 
 ## Controllers
 
+[Browse all 17 models](gallery-1.2.9.md#xbox). Nintendo uses **B** to select and **A** to go back. Use Joy-Con as a pair. A Wii U GamePad needs an adapter that presents it as a gamepad to Windows. Extra buttons and motion controls depend on driver support.
+
 Open **Settings**. Use **F1**, **Y** or **Triangle** for **Controller Layout**. Use left and right, the D-pad or the wheel to browse. Previewing another model does not reassign a seat. Use **F2**, **X** on Xbox or **Square** to open **Gamepad** from Settings. Focus **Stick Layout** or **Button Layout** to see the active controller and its current assignments. Switching to the mouse keeps the last connected pad visible. Changing the layout updates the corresponding controls. Sensitivity, inversion and vibration are also available here.
 
 [![Live Gamepad previews for buttons and sticks](media/controllers.webp)](gallery-1.0.3.md#controller-layouts)
 
-The guide has separate views for Xbox 360, One and Series, DualShock 3, DualShock 4, DualShock 4 V2, DualSense and DualSense Edge. A shared driver, adapter or input translation layer can hide the original model. The game uses the identity it receives. Generic mappings may show Xbox-style prompts.
+The guide has separate views for Xbox 360, One and Series, DualShock 3, DualShock 4, DualShock 4 V2, DualSense and DualSense Edge. The Nintendo tab includes both Switch Pro generations, two paired Joy-Con layouts, Wii U Pro and Wii U GamePad via adapter. The Steam tab includes Steam Deck and both Steam Controller layouts. Within the guide, Tab changes brands, F2 shows extra buttons on the new layouts, F3 applies the layout to the current port, and F4 restores automatic detection. F5 toggles motion aiming on supported devices while viewing the active profile. Hold the left trigger to use it. A shared driver, adapter or input translation layer can hide the original model. The game uses the identity it receives. Generic mappings may show Xbox-style prompts.
 
 - **Wrong icon or double input** — check whether Windows sees both a physical and a virtual device. Test with one input path and reconnect before opening the lobby.
 - **No rumble or light** — check Vibration in Gamepad and whether the controller exposes the feature over its current connection. DualShock 4 and DualSense devices with RGB support use blue in menus, a player color during play, an amber pause indicator, a red flash on damage, a red pulse below 30% health and dim red at zero. The light turns off when the game loses focus and works independently of vibration. The guide image alone does not establish hardware support.
@@ -113,7 +126,7 @@ The guide has separate views for Xbox 360, One and Series, DualShock 3, DualShoc
 
 ## Local data
 
-Close the game before copying `%LOCALAPPDATA%\BO1 Local`. Preserve the whole folder when moving to another PC. The `players` directory contains mode-specific configs and `common.cfg` for shared preferences. `profiles` stores alternate generations of local Multiplayer and Zombies statistics. Local records are separate from Steam achievements.
+Close the game before copying `%LOCALAPPDATA%\BO1 Local`. Keep a backup of the folder and Windows user profile. Protected statistics may be unreadable under a different Windows account or on another PC. The `players` directory contains mode-specific configs and `common.cfg` for shared preferences. `profiles` stores alternate generations of local Multiplayer and Zombies statistics. Local records are separate from Steam achievements.
 
 To customize local names, edit the `[Profiles]` section in `%LOCALAPPDATA%\BO1 Local\mandos.ini` while the game is closed. Keep any other sections. Use unique names up to 16 characters using letters A–Z, digits, hyphens and underscores.
 

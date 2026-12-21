@@ -1,0 +1,290 @@
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -3407,6 +3407,50 @@
+     // All first-view workers must finish before their shared culling scratch
+     // space is reused. Submitted draw surfaces live in the backend frame arena.
+     R_WaitFrontendWorkerCmds();
++    // The shared world is owned by client zero. Bind this camera only between
++    // the two worker fences. SceneDef::viewOffset stays with the shared skinning.
++    const int guestSlot = N4_Slot();
++    if (guestSlot < 1 || guestSlot >= 4) return;
++    const unsigned output = frontEndDataOut->viewInfoCount;
++    const auto hostLod = rg.lodParms;
++    const auto hostCorrected = rg.correctedLodParms[0];
++    float hostOrigin[3], hostDirection[3];
++    Vec3Copy(rg.viewOrg, hostOrigin);
++    Vec3Copy(rg.viewDir, hostDirection);
++    Vec3Copy(refdef->vieworg, rg.viewOrg);
++    Vec3Copy(refdef->viewaxis[0], rg.viewDir);
++    // Main-thread scratch, kept off the stack. Restore the host's cells,
++    // occluders, projection pointers and shadow planes after each pass.
++    static DpvsGlob hostDpvs;
++    hostDpvs = dpvsGlob;
++    // R_ClearScene saves the current visibility as the next frame's history.
++    // Restore the host's current and saved bytes after drawing the guest so
++    // neither camera inherits the other's occlusion/visibility decisions.
++    struct VisibilityHistory
++    {
++        const void *world = nullptr;
++        int serverId = 0, lastTime = 0, subject = -1;
++        float exposure = 0.0f;
++        GfxLodParms lod{};
++        std::vector<unsigned char> hostModels, hostSurfaces, hostPreviousModels, hostPreviousSurfaces;
++        std::vector<unsigned char> guestModels, guestSurfaces;
++    };
++    static VisibilityHistory histories[MAX_LOCAL_CLIENTS];
++    VisibilityHistory &history = histories[N4_Slot()];
++    const unsigned int modelCount = rgp.world->dpvs.smodelCount;
++    const unsigned int surfaceCount = rgp.world->models->surfaceCount;
++    const bool reset = history.world != rgp.world || history.serverId != cls.serverId
++        || history.subject != guestEntity || refdef->playerTeleported || refdef->time < history.lastTime
++        || refdef->time - history.lastTime > 250;
++    history.world = rgp.world;
++    history.serverId = cls.serverId;
++    history.lastTime = refdef->time;
++    history.subject = guestEntity;
++    // Preserve each seat's independent FOV hysteresis. Some model paths read
++    // the global LOD, static receivers use client zero and casters use output.
++    if (reset) history.lod = {};
++    R_UpdateLodParms(refdef, &history.lod);
++    rg.lodParms = rg.correctedLodParms[0] = rg.correctedLodParms[output] = history.lod;
+     const void *guestHudCommands = frontEndDataOut->viewInfo[frontEndDataOut->viewInfoCount].cmds;
+     const int hostEntity = CG_GetLocalClientGlobals(0)->predictedPlayerState.clientNum;
+     bool hostBody = false;
+@@ -3421,28 +3465,6 @@
+     FX_SplitGuestMuzzleFlash(refdef);
+     if (refdef->playerTeleported)
+         Com_Printf(14, "Split guest model submission: host body=%d guest weapon=%d\n", hostBody, guestWeapon);
+-    // R_ClearScene saves the current visibility as the next frame's history.
+-    // Restore the host's current and saved bytes after drawing the guest so
+-    // neither camera inherits the other's occlusion/visibility decisions.
+-    struct VisibilityHistory
+-    {
+-        const void *world = nullptr;
+-        int serverId = 0, lastTime = 0, subject = -1;
+-        float exposure = 0.0f;
+-        std::vector<unsigned char> hostModels, hostSurfaces, hostPreviousModels, hostPreviousSurfaces;
+-        std::vector<unsigned char> guestModels, guestSurfaces;
+-    };
+-    static VisibilityHistory histories[MAX_LOCAL_CLIENTS];
+-    VisibilityHistory &history = histories[N4_Slot()];
+-    const unsigned int modelCount = rgp.world->dpvs.smodelCount;
+-    const unsigned int surfaceCount = rgp.world->models->surfaceCount;
+-    const bool reset = history.world != rgp.world || history.serverId != cls.serverId
+-        || history.subject != guestEntity || refdef->playerTeleported || refdef->time < history.lastTime
+-        || refdef->time - history.lastTime > 250;
+-    history.world = rgp.world;
+-    history.serverId = cls.serverId;
+-    history.lastTime = refdef->time;
+-    history.subject = guestEntity;
+     // A guest starts each frame with a copy of P1's refdef. Adapt from its
+     // own previous exposure, sampling the volume at the actual camera.
+     refdef->exposure = history.exposure;
+@@ -3516,10 +3538,6 @@
+     GfxSceneParms parms;
+     R_SetViewParmsForScene(refdef, view);
+     R_SetSceneParms(refdef, &parms);
+-    R_CorrectLodScale(refdef);
+-    // The native shadow lists address LOD by output index. The shared
+-    // scene, in contrast, always updates the local-client-zero entry.
+-    rg.correctedLodParms[frontEndDataOut->viewInfoCount] = rg.correctedLodParms[refdef->localClientNum];
+     // The camera uses the same scene time as the host. Its origin/axes come
+     // from the guest snapshot, while entity models still belong to the host.
+     R_WorldLod_FrameUpdate(scene.def.floatTime, view->origin, refdef->localClientNum);
+@@ -3529,6 +3547,13 @@
+     R_GenerateSortedDrawSurfs(&parms, view, view, frameTime, refdef, false, true);
+     R_WaitFrontendWorkerCmds();
+     SplitShadows::endGuest(*frontEndDataOut);
++    // Packet culling before the next frame can now query every local camera.
++    memcpy(hostDpvs.views[guestSlot], dpvsGlob.views[0], sizeof(hostDpvs.views[0]));
++    dpvsGlob = hostDpvs;
++    Vec3Copy(hostOrigin, rg.viewOrg);
++    Vec3Copy(hostDirection, rg.viewDir);
++    rg.lodParms = hostLod;
++    rg.correctedLodParms[0] = hostCorrected;
+     R_WorldLod_SelectRenderView(previousLodView);
+     scene.dpvs.sceneDObjIndex[1023] = hostViewmodelIndex;
+     if (modelCount)
+@@ -3970,6 +3995,8 @@
+     scene.shadowableLightIsUsed[5] = 0;
+     scene.shadowableLightIsUsed[6] = 0;
+     scene.shadowableLightIsUsed[7] = 0;
++    // Hero constants consume the current view's scales.
++    R_SetCharacterPrimaryLightScaleInfo(viewInfo, sceneParms);
+     R_SetHeroLighting(&viewInfo->input, viewInfo);
+     R_SetSkyDynamicIntensity(viewInfo->cullViewInfo.viewParms.axis[0], &viewInfo->input);
+     R_SetupDynamicModelLighting(&viewInfo->input);
+@@ -3980,7 +4007,6 @@
+     R_SetDepthOfField(viewInfo, sceneParms);
+     R_SetFilmInfo(viewInfo, sceneParms);
+     R_SetBloomInfo(viewInfo, sceneParms);
+-    R_SetCharacterPrimaryLightScaleInfo(viewInfo, sceneParms);
+     R_DrawCineWarning();
+     R_DrawFogParams();
+     R_SetInputCodeConstant(&viewInfo->input, 0x31u, 0.984375 * viewParmsDraw->zNear, 0.0, 0.0, 0.0);
+@@ -4006,6 +4032,41 @@
+         Dvar_SetFloatIfChanged((dvar_s *)r_exposureValue, viewInfo->exposureValue.blackPoint[3]);
+     R_SetHDRControlConstants(&viewInfo->input, viewInfo);
+ 
++    // InitialEntityCulling writes terminal rejection bytes for camera, near
++    // and far. Build this view's planes before that pass, never after it.
++    const bool splitWorld = frontEndDataOut->splitscreen && !forMissileCamView;
++    const bool sunEnabled = sharedGuestView
++        ? !(R_ShadowVolumeFlags(viewParmsDpvs->origin) & 0x1000000)
++        : sm_sunEnable->current.enabled;
++    const bool prepareSun = splitWorld && sunEnabled && rgp.world->sunPrimaryLightIndex &&
++        dynamicShadowType == SHADOW_MAP && gfxDrawMethod.drawScene == GFX_DRAW_SCENE_STANDARD;
++    if (prepareSun)
++        R_SetupSunShadowMaps(viewParmsDpvs, &frontEndDataOut->sunShadow);
++    else if (splitWorld)
++    {
++        auto *views = dpvsGlob.views[scene.dpvs.localClientNum];
++        views[1].frustumPlaneCount = views[2].frustumPlaneCount = 0;
++        dpvsGlob.sunShadow.sunShadowDrawDist = 0.0f;
++    }
++#ifdef BO1_LOCAL_MODULES
++    static const bool traceSplit = N4_BackgroundTest() && std::getenv("NEXO_QA_SHADOWS");
++    if (splitWorld && traceSplit && static_cast<unsigned>(viewInfoIndex) < 4)
++    {
++        const auto *views = dpvsGlob.views[scene.dpvs.localClientNum];
++        if (prepareSun && (views[1].frustumPlaneCount < 1 || views[2].frustumPlaneCount < 1 ||
++            frontEndDataOut->sunShadow.sunShadowCount != 2))
++            N4_TestFailure("Missing split sun frustum before culling");
++        if (!r_lockPvs->current.enabled && (Vec3DistanceSq(rg.viewOrg, viewParmsDpvs->origin) > 0.01f ||
++            (sharedGuestView && Vec3DistanceSq(rg.lodParms.origin, viewParmsDpvs->origin) > 0.01f)))
++            N4_TestFailure("Split lighting or LOD origin differs from camera");
++        static unsigned samples[4]{};
++        if (samples[viewInfoIndex]++ % 90 == 0)
++            BO1_Trace(va("GFX cull view=%d frame=%u xyz=%.1f,%.1f,%.1f dir=%.3f,%.3f,%.3f planes=%d,%d,%d reach=%.1f",
++                viewInfoIndex, frontEndDataOut->frameCount, rg.viewOrg[0], rg.viewOrg[1], rg.viewOrg[2],
++                rg.viewDir[0], rg.viewDir[1], rg.viewDir[2], views[0].frustumPlaneCount,
++                views[1].frustumPlaneCount, views[2].frustumPlaneCount, dpvsGlob.sunShadow.sunShadowDrawDist));
++    }
++#endif
+     {
+         PROF_SCOPED("R_InitialEntityCulling");
+         R_InitialEntityCulling();
+@@ -4087,7 +4148,7 @@
+             R_AddAllBspDrawSurfacesCamera(viewInfo->localClientNum, viewInfo->visibleLights, viewInfo->visibleLightCount);
+             if (rgp.world->sunPrimaryLightIndex)
+             {
+-                if (sharedGuestView ? !(R_ShadowVolumeFlags(viewParmsDpvs->origin) & 0x1000000) : sm_sunEnable->current.enabled)
++                if (sunEnabled)
+                 {
+                     if (sm_sunAlwaysCastsShadow->current.enabled)
+                         Com_BitSetAssert(scene.shadowableLightIsUsed, rgp.world->sunPrimaryLightIndex, 128);
+@@ -4102,9 +4163,15 @@
+                 && Com_BitCheckAssert(frontEndDataOut->shadowableLightHasShadowMap, rgp.world->sunPrimaryLightIndex, 32))
+             {
+                 rg.drawSunShadow = 1;
+-                R_SetupSunShadowMaps(viewParmsDpvs, &frontEndDataOut->sunShadow);
++                if (!prepareSun)
++                    R_SetupSunShadowMaps(viewParmsDpvs, &frontEndDataOut->sunShadow);
+                 R_SetSunShadowConstants(&viewInfo->input, &frontEndDataOut->sunShadow.sunProj);
+                 R_SunShadowMaps();
++            }
++            else if (prepareSun)
++            {
++                // No visible receivers were selected. Do not submit empty maps.
++                frontEndDataOut->sunShadow.sunShadowCount = 0;
+             }
+         }
+         else
+--- a/src/gfx_d3d/r_dpvs_static.cpp
++++ b/src/gfx_d3d/r_dpvs_static.cpp
+@@ -1099,6 +1099,10 @@
+         }
+         v19 = R_AddAabbTreeSurfacesInFrustum_r(tree, &out, 1, dpvsGlob.numOccluders, occluderPlanes);
+     }
++    // Split cameras share surfaceMaterials. The byte-per-surface visibility
++    // array is not a bitset; decide receive distance on each local BSP copy.
++    if (frontEndDataOut->splitscreen)
++        return v19;
+     v16 = g_worldDpvs->staticSurfaceCount >> 5;
+     for (k = 0; k < v16; ++k)
+     {
+--- a/src/gfx_d3d/r_add_bsp.cpp
++++ b/src/gfx_d3d/r_add_bsp.cpp
+@@ -9,6 +9,7 @@
+ #include <physics/rope.h>
+ #include "r_drawsurf.h"
+ #include "r_world_lod.h"
++#include "r_dpvs.h"
+ 
+ void __cdecl R_InitBspDrawSurf(GfxSModelDrawSurfLightingData *surfData)
+ {
+@@ -199,6 +200,18 @@
+                     {
+                         visLightsMask = 0;
+                         surface = &rgp.world->dpvs.surfaces[sortedSurfIndex];
++                        if (frontEndDataOut->splitscreen && rgp.world->sunPrimaryLightIndex &&
++                            drawSurf.fields.primaryLightIndex == rgp.world->sunPrimaryLightIndex)
++                        {
++                            // Same nearest projected bound as static models. Keep this
++                            // bit on the submitted draw only, including decal receivers.
++                            const auto &sun = dpvsGlob.sunShadow;
++                            const auto &d = sun.viewDir;
++                            const float depth = surface->bounds[d[0] < 0][0] * d[0] +
++                                surface->bounds[d[1] < 0][1] * d[1] +
++                                surface->bounds[d[2] < 0][2] * d[2] - sun.viewDirDist;
++                            drawSurf.fields.noDynamicShadow = depth > sun.sunShadowDrawDist;
++                        }
+                         for ( visLightIndex = 0; visLightIndex < visibleLightCount; ++visLightIndex )
+                         {
+                             light = &visibleLights[visLightIndex];
+--- a/src/cgame_mp/cg_ents_mp.cpp
++++ b/src/cgame_mp/cg_ents_mp.cpp
+@@ -4,6 +4,7 @@
+ #ifdef KISAK_SP
+ #include <clientscript/cscr_animtree.h>
+ #include <cstddef>
++#include <algorithm>
+ #include <bit>
+ #include <gfx_d3d/r_dvars.h>
+ #include <gfx_d3d/r_model.h>
+@@ -1788,8 +1789,12 @@
+ }
+ 
+ #ifdef KISAK_SP
+-static bool CG_CullPacketEntity_SP(int localClientNum, centity_s *cent)
+-{
++static bool CG_CullPacketEntity_SP(int localClientNum, centity_s *cent, int viewCount)
++{
++    // All seats consume the same scene. A light's origin can be behind the
++    // camera even when its projected volume reaches a visible surface.
++    if (viewCount > 1 && cent->nextState.eType == ET_PRIMARY_LIGHT)
++        return false;
+     if ((cent->nextState.lerp.eFlags2 & 0x4000000u) != 0 ||
+         std::bit_cast<unsigned int>(cg_aggressiveCullRadius->current.value) == 0u)
+         return false;
+@@ -1800,6 +1805,9 @@
+     const float cutoff = -(cg_aggressiveCullRadius->current.value + radius);
+     if (!R_CullPoint(localClientNum, origin, cutoff))
+         return false;
++    for (int slot = 1; slot < viewCount; ++slot)
++        if (!R_CullPoint(slot, origin, cutoff))
++            return false;
+     for (int axis = 0; axis < 3; ++axis)
+         cent->pose.origin[axis] = origin[axis];
+     return true;
+@@ -1844,6 +1852,11 @@
+         return false;
+     }
+ 
++    int viewCount = 1;
++#ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
++    if (!localClientNum && CL_SplitGuestHasViewport())
++        viewCount = (std::min)(N4_Count(), 4);
++#endif
+     bitarray<MAX_GENTITIES> visited;
+     bool heldEntityPresent = false;
+     for (int i = 0; i < cg->nextSnap->numEntities; ++i)
+@@ -1858,7 +1871,7 @@
+             CG_CalcEntityLerpPositions(localClientNum, cent);
+             continue;
+         }
+-        if (visited.testBit(entityNum) || CG_CullPacketEntity_SP(localClientNum, cent))
++        if (visited.testBit(entityNum) || CG_CullPacketEntity_SP(localClientNum, cent, viewCount))
+             continue;
+         const int parentNum = CG_GetLinkToParent_SP(cent);
+         if (parentNum != ENTITYNUM_NONE)

@@ -1,0 +1,95 @@
+--- a/src/database/db_registry.cpp
++++ b/src/database/db_registry.cpp
+@@ -4276,7 +4276,12 @@
+         if ( (zoneFlags & 0x40000000) == 0 )
+             PMem_BeginAlloc(fixedZoneName, g_zoneAllocType, TRACK_FASTFILE);
+         if ( (zoneFlags & 0x8000) == 0 )
+-            DB_ResetZoneSize((zoneFlags & 0x4000) != 0);
++        {
++            // Com_LoadLevelFastFiles uses 0x800 for ordinary MP and Zombies
++            // maps. Keep the viewer, localized companions and patches out.
++            const bool mapFile = zoneFlags == 0x800 && I_stricmp(zoneName, "ui_viewer_mp") != 0;
++            DB_ResetZoneSize(mapFile || (zoneFlags & 0x4000) != 0);
++        }
+         if ( !zone
+             && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\database\\db_registry.cpp", 5260, 0, "%s", "zone") )
+         {
+--- a/src/ui/ui_atoms.cpp
++++ b/src/ui/ui_atoms.cpp
+@@ -1,4 +1,10 @@
+ #include "ui_atoms.h"
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_local.h>
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#endif
+ #include <gfx_d3d/r_material.h>
+ #include <client_mp/cl_cgame_mp.h>
+ #include <client/cl_main.h>
+@@ -144,6 +150,30 @@
+         material);
+ }
+ 
++static float UI_NativeLoadFraction(bool spinner)
++{
++    const double ratio = useFastFile->current.enabled
++        ? UI_LoadBarProgress_FastFile() : UI_LoadBarProgress_LoadObj();
++    const float fraction = ratio >= 1.0 ? 1.f : ratio > 0.0 ? float(ratio) : 0.f;
++#ifdef BO1_LOCAL_MODULES
++    static const bool qa = std::getenv("BO1_N4_QA") != nullptr;
++    if (qa)
++    {
++        // Remote screen updates can render on a different thread.
++        static std::atomic<int> last{-1};
++        const int stage = fraction >= 1.f ? 3 : fraction >= .40f ? 2 : fraction > 0.f ? 1 : 0;
++        if (last.exchange(stage, std::memory_order_relaxed) != stage)
++        {
++            char line[96];
++            std::snprintf(line, sizeof(line), "Native load %s %.2f%%", spinner ? "spinner" : "bar", fraction * 100.f);
++            BO1_Trace(line);
++            if (stage == 2) BO1_CaptureMenu("loading_progress");
++        }
++    }
++#endif
++    return fraction;
++}
++
+ void __cdecl UI_DrawLoadBar(
+                 const ScreenPlacement *scrPlace,
+                 float x,
+@@ -155,14 +185,10 @@
+                 const float *color,
+                 Material *material)
+ {
+-    double v9; // st7
+-    float percentDone; // [esp+3Ch] [ebp-10h]
+-
+-    if ( useFastFile->current.enabled )
+-        v9 = ((double (__cdecl *)(double (__cdecl *)()))UI_LoadBarProgress_FastFile)(UI_LoadBarProgress_FastFile);
+-    else
+-        v9 = ((double (__cdecl *)(double (__cdecl *)()))UI_LoadBarProgress_LoadObj)(UI_LoadBarProgress_LoadObj);
+-    percentDone = v9;
++    const float percentDone = UI_NativeLoadFraction(false);
++    if (percentDone <= 0.f) return;
++    if (!material) material = sharedUiInfo.assets.whiteMaterial;
++    if (!material) return;
+     CL_DrawStretchPic(
+         scrPlace,
+         x,
+@@ -255,14 +281,7 @@
+                 int vertAlign,
+                 const float *color)
+ {
+-    double v8; // st7
+-    float percentDone; // [esp+28h] [ebp-4h]
+-
+-    if ( useFastFile->current.enabled )
+-        v8 = ((double (__cdecl *)(double (__cdecl *)()))UI_LoadBarProgress_FastFile)(UI_LoadBarProgress_FastFile);
+-    else
+-        v8 = ((double (__cdecl *)(double (__cdecl *)()))UI_LoadBarProgress_LoadObj)(UI_LoadBarProgress_LoadObj);
+-    percentDone = v8;
++    const float percentDone = UI_NativeLoadFraction(true);
+     CL_DrawSpinnerLoadbar(scrPlace, x, y, width, height, horzAlign, vertAlign, color, percentDone);
+ }
+ 

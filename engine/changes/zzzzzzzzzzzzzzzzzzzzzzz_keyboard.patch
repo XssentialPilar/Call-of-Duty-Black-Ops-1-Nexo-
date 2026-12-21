@@ -1,0 +1,99 @@
+--- a/src/client/cl_keys.cpp
++++ b/src/client/cl_keys.cpp
+@@ -1930,6 +1930,11 @@
+             playerKeys[localClientNum].anyKeyDown = 0;
+     }
+     LocalClientUIGlobals = CL_GetLocalClientUIGlobals(localClientNum);
++#ifdef BO1_LOCAL_MODULES
++    // Keep the key state balanced, but do not open the console in a field.
++    extern bool BO1_KeyboardActive();
++    if (!localClientNum && (key == 96 || key == 126) && BO1_KeyboardActive()) return;
++#endif
+     if ( key == 96 || key == 126 || (LocalClientUIGlobals->keyCatchers & 1) != 0 )
+     {
+         if ( DevGui_IsActive() )
+@@ -2356,6 +2361,12 @@
+ #ifndef KISAK_NX
+     clientUIActive_t *LocalClientUIGlobals; // [esp+0h] [ebp-8h]
+ 
++#ifdef BO1_LOCAL_MODULES
++    // Give the modal editor sole ownership of character events, including
++    // paste, before the native console or chat fields see the character.
++    extern bool BO1_KeyboardChar(int);
++    if (!localClientNum && BO1_KeyboardChar(key)) return;
++#endif
+     if ( DevGui_IsActive() || key == 96 || key == 126 )
+         return;
+     LocalClientUIGlobals = CL_GetLocalClientUIGlobals(localClientNum);
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -397,6 +397,12 @@
+ #endif
+ #include <client/bo1_survivors.h>
+ #include "bo1_room.inl"
++bool BO1_KeyboardActive(){return bo1pad::Party::editing();}
++bool BO1_KeyboardChar(int c){
++    if(!BO1_KeyboardActive())return false;
++    if(unsigned(c)<=255u)bo1pad::Party::key(c|0x400,1);
++    return true;
++}
+ bool BO1_OnlineAction(int slot, UiContext *dc, itemDef_s *item, const char *event){
+     if(slot || !BO1_Local() || !Named(event,"action") || !item || !item->parent)return false;
+     const char *parent=item->parent->window.name;
+@@ -2283,6 +2289,18 @@
+             if(Party::typedCount!=22)N4_TestFailure("LAN keyboard sound limit");
+             BO1_Trace("LAN terminal keyboard accepted keys only");
+             if(std::strcmp(Party::draft,"Nexo-Host_1234567890"))N4_TestFailure("LAN name limit");
++            if(!BO1_KeyboardActive() || Party::Osk::hit(-160,6)!=0 ||
++               Party::Osk::hit(110,130)!=Party::Osk::Done)N4_TestFailure("LAN keyboard geometry");
++            press(K_HOME);press(K_DEL);type("N");press(K_END);
++            press(K_BUTTON_LSHLDR);press(K_BUTTON_X);type("9");press(K_BUTTON_RSHLDR);
++            if(std::strcmp(Party::draft,"Nexo-Host_1234567890") || Party::Osk::edit.cursor!=20)
++                N4_TestFailure("LAN keyboard caret");
++            press(K_BUTTON_START);
++            if(Party::Osk::edit.list!=Party::Osk::List::Options)N4_TestFailure("LAN keyboard list");
++            press(K_ESCAPE);
++            if(Party::page!=Party::Page::Name || Party::Osk::edit.list!=Party::Osk::List::None)
++                N4_TestFailure("LAN keyboard list exit");
++            BO1_Trace("LAN keyboard layout, list and cursor OK");
+             if(joining){
+                 for(int i=0;i<20;i++)press(K_BACKSPACE);
+                 type("D.P");
+@@ -2424,16 +2442,34 @@
+                 if(Party::page!=Party::Page::HostKey)N4_TestFailure("LAN password entry");
+                 if(!Party::appendWide(L"\u00f1\U0001f4ab",4) || Party::typing.used!=6)
+                     N4_TestFailure("LAN UTF8 password encoding");
+-                press(K_BACKSPACE);press(K_BACKSPACE);
++                press(K_BUTTON_LSHLDR);
++                if(Party::Osk::edit.cursor!=2)N4_TestFailure("LAN keyboard Unicode left");
++                type("x");press(K_DEL);press(K_BACKSPACE);
++                if(Party::typing.used!=2 || Party::Osk::edit.cursor!=2)N4_TestFailure("LAN keyboard Unicode delete");
++                press(K_BACKSPACE);
+                 if(Party::typing.used || Party::appendWide(L"A",1))
+                     N4_TestFailure("LAN UTF8 password erase");
++                if(Party::Osk::edit.visible)N4_TestFailure("LAN password exposed on entry");
++                press(K_F2);
++                if(!Party::Osk::edit.visible)N4_TestFailure("LAN keyboard show");
++                press(K_BUTTON_BACK);
++                if(Party::Osk::edit.visible)N4_TestFailure("LAN keyboard hide");
++                press(K_F4);
++                if(Party::Osk::character(11)!=L'@')N4_TestFailure("LAN keyboard symbols");
++                press(K_F4);press(K_BUTTON_LSTICK);
++                if(Party::Osk::character(15)!=0xD1)N4_TestFailure("LAN keyboard accents");
++                press(K_BUTTON_LSTICK);press(K_F2);press(K_ESCAPE);press(K_ENTER);
++                if(Party::page!=Party::Page::HostKey || Party::Osk::edit.visible || Party::typing.used)
++                    N4_TestFailure("LAN keyboard remask");
++                BO1_Trace("LAN keyboard Unicode, symbols and remask OK");
+                 type("QA-LAN-Long-Password-Only-For-This-Test!");
+                 step=78;return;
+         case 78:
+                 BO1_CaptureMenu("lan_password");step=79;return;
+         case 79:
+-                press(K_ENTER);
+-                if(Party::page!=Party::Page::Settings || Party::focus!=2 || hostSecret.used<=20)
++                press(K_BUTTON_RTRIG);
++                if(BO1_KeyboardActive() || Party::Osk::edit.visible || Party::typing.bytes ||
++                   Party::page!=Party::Page::Settings || Party::focus!=2 || hostSecret.used<=20)
+                     N4_TestFailure("LAN password setup");
+                 BO1_Trace("LAN password enabled");
+             }

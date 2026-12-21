@@ -1,0 +1,23 @@
+--- a/src/openblops_directory/directory_engine.cpp
++++ b/src/openblops_directory/directory_engine.cpp
+@@ -1,6 +1,9 @@
+ #include "directory_engine.h"
+ #if defined(OPENBLOPS_NO_STEAM_AUTH)
+ #include "directory_client.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan.h>
++#endif
+ #include <atomic>
+ #include <chrono>
+ #include <client/cl_main.h>
+@@ -444,6 +447,10 @@
+ }
+ bool Directory_Packet(const netadr_t &from, const unsigned char *bytes, int size)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (size == int(NexoLan::RoomPacket{}.size()) && from.type == NA_IP &&
++        NexoLan::roomPacket(from.ip, (unsigned short)BigShort(from.port), bytes, size)) return true;
++#endif
+     const bool json = size >= 6 && !std::memcmp(bytes, "T5IX1 ", 6);
+     const bool ack = size >= 6 && !std::memcmp(bytes, "T5RA1 ", 6);
+     if ((size >= 4 && !std::memcmp(bytes, "T5P1", 4)) || (size >= 6 && !std::memcmp(bytes, "T5RB1 ", 6)))

@@ -2,6 +2,8 @@
 
 # Nexo in play
 
+**[Explore the 1.2.9 gallery](gallery-1.2.9.md)** · LAN Party, the on-screen keyboard, independent aiming and 17 controller layouts. [See the installer in 14 languages](languages.md).
+
 **[Explore the 1.1.0 gallery](gallery-1.1.0.md)** · See separate displays, audio routing, AI Survivors, radar and local bots in 28 frames.
 
 **[Explore the 1.0.4 gallery](gallery-1.0.4.md)** · See native pause menus, guest scoreboards and shared Zombies results in 16 full frames.
@@ -12,7 +14,7 @@ Select any thumbnail to open the full frame. This reference gallery includes ear
 
 [Opening and campaign](#opening-and-campaign) · [Lobbies](#lobbies) · [Local matches](#local-matches) · [Input switching](#input-switching) · [Gamepad settings](#gamepad-settings) · [Controller layouts](#controller-layouts) · [Preferences](#preferences)
 
-[![Nexo BO1 1.1.0 installer with language selection](media/installer.webp)](install.md)
+[![Nexo BO1 1.2.9 installer with language selection](media/installer.webp)](install.md)
 
 [View all 14 installer screenshots](languages.md) at their original size.
 

@@ -1,0 +1,743 @@
+diff --git a/src/gfx_d3d/r_adszscale.h b/src/gfx_d3d/r_adszscale.h
+--- a/src/gfx_d3d/r_adszscale.h
++++ b/src/gfx_d3d/r_adszscale.h
+@@ -1,7 +1,7 @@
+ #pragma once
+ 
++struct GfxCmdBufInput;
+ struct GfxCmdBufSourceState;
+ 
+-void __cdecl R_StartADSZScaleFrame();
+-void __cdecl R_SetADSZScale(unsigned int viewport, float pos);
+-void __cdecl R_SetADSZScaleConstants(unsigned int viewport, GfxCmdBufSourceState *source);
++void __cdecl R_SetADSZScale(float fraction, float limit, GfxCmdBufInput *input = nullptr);
++void __cdecl R_SetADSZScaleConstants(const GfxCmdBufInput *input, GfxCmdBufSourceState *source);
+diff --git a/src/gfx_d3d/r_adszscale.cpp b/src/gfx_d3d/r_adszscale.cpp
+--- a/src/gfx_d3d/r_adszscale.cpp
++++ b/src/gfx_d3d/r_adszscale.cpp
+@@ -2,28 +2,21 @@
+ #include "rb_state.h"
+ #include "r_foliage.h"
+ 
+-int activeAdsZScale;
+-
+-float adsZScale[2][1] = { { 1.0 }, { 1.0 } };
+-
+-void __cdecl R_StartADSZScaleFrame()
++// R_GenerateSortedDrawSurfs snapshots gfxCmdBufInput into each GfxViewInfo.
++// A shared guest has localClientNum == 0, so override its own copy on submit.
++// The renderer can consume the previous frame while the next one is built.
++void __cdecl R_SetADSZScale(float fraction, float limit, GfxCmdBufInput *input)
+ {
+-    ++activeAdsZScale;
++    if (!input) input = &gfxCmdBufInput;
++    const float z = limit - fraction * fraction;
++    input->consts[CONST_SRC_CODE_ADSZSCALE][0] = z > 0.0f && z < 1.0f ? z : 1.0f;
+ }
+ 
+-void __cdecl R_SetADSZScale(unsigned int viewport, float pos)
++void __cdecl R_SetADSZScaleConstants(const GfxCmdBufInput *input, GfxCmdBufSourceState *source)
+ {
+-    adsZScale[viewport][(activeAdsZScale + 1) % 2] = pos;
++    // R_InitCmdBufSourceState invalidates per-draw constants in source->input.
++    // Read the original copy. A view without a player starts at unit scale.
++    const float z = input->consts[CONST_SRC_CODE_ADSZSCALE][0];
++    R_SetCodeConstant(source, CONST_SRC_CODE_ADSZSCALE,
++        z > 0.0f && z <= 1.0f ? z : 1.0f, 0.0f, 0.0f, 0.0f);
+ }
+-
+-void __cdecl R_SetADSZScaleConstants(unsigned int viewport, GfxCmdBufSourceState *source)
+-{
+-    R_SetCodeConstant(source,
+-        CONST_SRC_CODE_ADSZSCALE,
+-        adsZScale[viewport][activeAdsZScale % 2],
+-        0.0f,
+-        0.0f,
+-        0.0f
+-        );
+-}
+-
+diff --git a/src/gfx_d3d/rb_draw3d.cpp b/src/gfx_d3d/rb_draw3d.cpp
+--- a/src/gfx_d3d/rb_draw3d.cpp
++++ b/src/gfx_d3d/rb_draw3d.cpp
+@@ -84,7 +84,7 @@
+     R_InitCmdBufSourceState(&state, &viewInfo->input, 1);
+     R_SetRenderTargetSize(&state, viewInfo->sceneComposition.mainSceneMSAA);
+     R_SetViewportStruct(&state, &viewInfo->cullViewInfo.sceneViewport);
+-    R_SetADSZScaleConstants(viewInfo->localClientNum, &state);
++    R_SetADSZScaleConstants(&viewInfo->input, &state);
+     R_DrawCall(
+         R_DrawEmissiveCallback,
+         viewInfo,
+@@ -1645,7 +1645,6 @@
+ 
+   PROF_SCOPED("RB_StandardRenderCommands");
+ 
+-  R_StartADSZScaleFrame();
+   viewInfo->input.data = data;
+   R_InitCmdBufSourceState(&gfxCmdBufSourceState, &gfxCmdBufInput, 0);
+   gfxCmdBufSourceState.input.data = backEndData;
+diff --git a/src/gfx_d3d/rb_depthprepass.cpp b/src/gfx_d3d/rb_depthprepass.cpp
+--- a/src/gfx_d3d/rb_depthprepass.cpp
++++ b/src/gfx_d3d/rb_depthprepass.cpp
+@@ -20,7 +20,7 @@
+         R_InitCmdBufSourceState(&source, &viewInfo->input, 1);
+         R_SetRenderTargetSize(&source, renderTargetId);
+         R_SetViewportStruct(&source, &viewInfo->cullViewInfo.sceneViewport);
+-        R_SetADSZScaleConstants(viewInfo->localClientNum, &source);
++        R_SetADSZScaleConstants(&viewInfo->input, &source);
+         R_DrawCall(
+             R_DepthPrepassCallback,
+             viewInfo,
+diff --git a/src/gfx_d3d/r_draw_lit.cpp b/src/gfx_d3d/r_draw_lit.cpp
+--- a/src/gfx_d3d/r_draw_lit.cpp
++++ b/src/gfx_d3d/r_draw_lit.cpp
+@@ -25,7 +25,7 @@
+         cloudArea[1] - viewParms->origin[1],
+         cloudArea[2],
+         cloudArea[3]);
+-    R_SetADSZScaleConstants(viewInfo->localClientNum, source);
++    R_SetADSZScaleConstants(&viewInfo->input, source);
+     R_SetFrameFog(&source->input, viewInfo);
+     R_SetCodeConstant(source,
+         CONST_SRC_CODE_TREECANOPY_PARMS,
+@@ -95,7 +95,7 @@
+         0.0f
+     );
+ 
+-    R_SetADSZScaleConstants(viewInfo->localClientNum, &state);
++    R_SetADSZScaleConstants(&viewInfo->input, &state);
+ 
+     if (phase)
+     {
+@@ -287,7 +287,7 @@
+     v10.input.consts[119][3] = 0.0f;
+     R_DirtyCodeConstant(&v10, CONST_SRC_CODE_TREECANOPY_PARMS);
+ 
+-    R_SetADSZScaleConstants(viewInfo->localClientNum, &v10);
++    R_SetADSZScaleConstants(&viewInfo->input, &v10);
+     R_DrawCall(
+         R_DrawDecalCallback,
+         viewInfo,
+diff --git a/src/cgame_mp/cg_view_mp.cpp b/src/cgame_mp/cg_view_mp.cpp
+--- a/src/cgame_mp/cg_view_mp.cpp
++++ b/src/cgame_mp/cg_view_mp.cpp
+@@ -2427,7 +2427,6 @@
+ #endif
+ void __cdecl CG_CalcViewValues(int localClientNum)
+ {
+-    float v1; // [esp+4h] [ebp-8Ch]
+     float *v2; // [esp+8h] [ebp-88h]
+     float *lastViewAngles; // [esp+10h] [ebp-80h]
+     float *v4; // [esp+14h] [ebp-7Ch]
+@@ -2458,6 +2457,7 @@
+     playerState_s *ps; // [esp+8Ch] [ebp-4h]
+ 
+     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
++    R_SetADSZScale(0.0f, 1.0f);
+     cgameGlob->refdef.zNear = 0.0f;
+     cgameGlob->refdef.time = cgameGlob->time;
+     cgameGlob->refdef.localClientNum = localClientNum;
+@@ -2653,11 +2653,7 @@
+ #ifdef KISAK_SP
+             CG_UpdateUnderwaterVision_SP(localClientNum, camMode);
+ #endif
+-            if ((float)((float)(cg_adsZScaleMax->current.value - (float)(ps->fWeaponPosFrac * ps->fWeaponPosFrac)) - 1.0) < 0.0)
+-                v1 = cg_adsZScaleMax->current.value - (float)(ps->fWeaponPosFrac * ps->fWeaponPosFrac);
+-            else
+-                v1 = 1.0f;
+-            R_SetADSZScale(localClientNum, v1);
++            R_SetADSZScale(ps->fWeaponPosFrac, cg_adsZScaleMax->current.value);
+             if (cg_thirdPerson->current.integer && cg_thirdPersonMode->current.integer == 2)
+             {
+                 AnglesToAxis(devSavedAngles, cgameGlob->refdef.viewaxis);
+diff --git a/src/cgame/cg_camera.cpp b/src/cgame/cg_camera.cpp
+--- a/src/cgame/cg_camera.cpp
++++ b/src/cgame/cg_camera.cpp
+@@ -5,7 +5,10 @@
+ #include "cg_camera.h"
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+ #include <universal/q_shared.h>
++#endif
++#ifdef BO1_LOCAL_MODULES
+ #include <win32/bo1_local.h>
++#include <win32/native4_qa.h>
+ #endif
+ 
+ #include "cg_weapons.h"
+@@ -863,8 +866,6 @@
+     }
+ }
+ 
+-unsigned int _S1_1;
+-int lastTime;
+ double __cdecl CG_GetViewFov(int localClientNum)
+ {
+     int v2; // eax
+@@ -878,7 +879,6 @@
+     float v11; // [esp+28h] [ebp-64h]
+     const vehicle_info_t *info; // [esp+54h] [ebp-38h]
+     centity_s *vehicle; // [esp+58h] [ebp-34h]
+-    unsigned int thisTime; // [esp+5Ch] [ebp-30h]
+     float weaponFov; // [esp+64h] [ebp-28h]
+     float posLerp; // [esp+68h] [ebp-24h]
+     cg_s *cgameGlob; // [esp+6Ch] [ebp-20h]
+@@ -980,12 +980,27 @@
+                 weaponFov = v11;
+             }
+         }
+-        if ( (_S1_1 & 1) == 0 )
+-        {
+-            _S1_1 |= 1u;
+-            lastTime = Sys_Milliseconds();
+-        }
+-        thisTime = Sys_Milliseconds();
++#ifdef BO1_LOCAL_MODULES
++        static const bool audit = N4_BackgroundTest() && std::getenv("NEXO_QA_ADS");
++        if (audit)
++        {
++            static int reported[MAX_LOCAL_CLIENTS]{};
++            if (posLerp != 1.0f) reported[localClientNum] = 0;
++            else if (reported[localClientNum] != weapIndex)
++            {
++                reported[localClientNum] = weapIndex;
++                char event[384];
++                std::snprintf(event, sizeof(event),
++                    "ADS weapon slot=%d id=%d name=%.80s select=%d style=%d base=%.3f "
++                    "variants=%.3f,%.3f,%.3f target=%.3f scale=%.4f minimum=%.3f",
++                    localClientNum, weapIndex, weapVariantDef->szInternalName,
++                    int(cgameGlob->predictedPlayerState.adsZoomSelect), cg_adsZoomToggleStyle->current.integer,
++                    viewFov, weapVariantDef->fAdsZoomFov1, weapVariantDef->fAdsZoomFov2,
++                    weapVariantDef->fAdsZoomFov3, weaponFov, cg_fovScale->current.value, cg_fovMin->current.value);
++                BO1_Trace(event);
++            }
++        }
++#endif
+         if ( posLerp == 1.0 )
+         {
+             viewFov = weaponFov;
+@@ -1007,7 +1022,6 @@
+             if ( zoomFrac > 0.0 )
+                 viewFov = viewFov - (float)((float)(viewFov - weaponFov) * zoomFrac);
+         }
+-        lastTime = thisTime;
+     }
+     if ( (cgameGlob->predictedPlayerState.otherFlags & 2) == 0
+         && cgameGlob->predictedPlayerState.weaponstate == 35
+diff --git a/src/client/splitscreen.h b/src/client/splitscreen.h
+--- a/src/client/splitscreen.h
++++ b/src/client/splitscreen.h
+@@ -94,6 +94,7 @@
+ void CL_SplitGuestResetPresentation();
+ void CL_SplitGuestSmoothCamera(refdef_s *view);
+ void CL_SplitGuestApplyVision(refdef_s *view);
++bool CL_SplitGuestProjection(float *tanX, float *tanY);
+ void CL_SplitGuestSetFxCamera();
+ bool CL_SplitGuestHasViewport();
+ bool CL_SplitGuestHasView();
+diff --git a/src/client/splitscreen_presentation.cpp b/src/client/splitscreen_presentation.cpp
+--- a/src/client/splitscreen_presentation.cpp
++++ b/src/client/splitscreen_presentation.cpp
+@@ -12,6 +12,9 @@
+ #include <climits>
+ #include <cmath>
+ #include <cgame/cg_visionsets.h>
++#include <cgame/cg_camera.h>
++#include <bgame/bg_weapons.h>
++#include <bgame/bg_weapons_def.h>
+ #include <EffectsCore/fx_update.h>
+ #include <EffectsCore/fx_shared_guest.h>
+ #include <universal/com_math_anglevectors.h>
+@@ -36,6 +39,9 @@
+ struct SplitGuestPresentation
+ {
+     SplitGuestFxRequests fx;
++    int adsWeapon = -1;
++    bool aimingIn = true;
++    float adsFraction = 0.0f, tanX = 0.0f, tanY = 0.0f;
+     int fxSubject = -1, fxSpawn = -1, fxTime = 0;
+     bool valid = false, visionInitialized = false;
+     int snapshotTime = 0, arrivalTime = 0, duration = 0, mode = 0, teleport = 0, spawnCount = -1;
+@@ -170,6 +176,7 @@
+         auto &previous = game->refdef;
+         if (previous.flameFx.enabled) CG_ClearBurn(N4_Slot());
+         if (previous.electrifiedFx.enabled) CG_ClearElectrified(N4_Slot());
++        state.adsWeapon = -1;
+         previous.dof = {};
+         CG_InitDof(&previous.dof);
+         previous.flameFx = {};
+@@ -235,6 +242,49 @@
+     view->genericFilter = game->refdef.genericFilter;
+ }
+ 
++// Aim assist and FX run before the next camera submission. Use the previous
++// rendered projection of this seat, exactly as for the primary camera.
++bool CL_SplitGuestProjection(float *tanX, float *tanY)
++{
++    const auto &state = s_guestPresentation;
++    const auto &ps = clients[N4_Slot()].snap.ps;
++    if (state.fxSubject != ps.clientNum || state.fxSpawn != ps.stats[4]
++        || !(state.tanX > 0.0f && state.tanY > 0.0f))
++        return false;
++    *tanX = state.tanX;
++    *tanY = state.tanY;
++    return true;
++}
++
++static void SplitGuestProjection(cg_s *game, refdef_s *view)
++{
++    auto &state = s_guestPresentation;
++    const auto &ps = game->predictedPlayerState;
++    const int weapon = BG_GetViewmodelWeaponIndex(&ps);
++    // Repeated snapshots must not flip zoom-out to zoom-in between ticks.
++    if (weapon != state.adsWeapon || view->playerTeleported)
++        state.aimingIn = ps.fWeaponPosFrac < 1.0f;
++    else if (state.adsFraction != ps.fWeaponPosFrac)
++        state.aimingIn = ps.fWeaponPosFrac > state.adsFraction;
++    state.adsWeapon = weapon;
++    state.adsFraction = ps.fWeaponPosFrac;
++    game->playerEntity.bPositionToADS = state.aimingIn;
++    // CG_GetViewFov uses the local vehicle/turret entity array in those modes.
++    // Only the primary owns that array in a shared world.
++    float overrideFov = -1.0f;
++    if ((ps.eFlags & 0x300) != 0) overrideFov = 55.0f;
++    else if ((ps.eFlags & 0x4000) || BG_UsingVehicleWeapon(&ps)
++        || weapon <= 0 || weapon >= BG_GetNumWeapons())
++        overrideFov = cg_fov->current.value;
++    CG_CalcFov(N4_Slot(), overrideFov);
++    view->fov_x = game->refdef.fov_x;
++    view->tanHalfFovY = state.tanY = game->refdef.tanHalfFovY;
++    // Only pixel aspect is shared. The seat may occupy another monitor.
++    state.tanX = state.tanY * CG_GetLocalClientStaticGlobals(0)->viewAspect
++        * cls.vidConfig.displayHeight / view->height * view->width / cls.vidConfig.displayWidth;
++    game->refdef.tanHalfFovX = view->tanHalfFovX = state.tanX;
++}
++
+ void CL_SplitGuestApplyVision(refdef_s *view)
+ {
+     cg_s *game = CG_GetLocalClientGlobals(N4_Slot());
+@@ -249,12 +299,14 @@
+     game->snap = game->nextSnap = &snapshot;
+     game->localClientNum = N4_Slot();
+     game->clientNum = clients[N4_Slot()].snap.ps.clientNum;
+-    game->predictedPlayerState = clients[N4_Slot()].snap.ps;
+-    CL_SplitGuestGetViewAngles(game->predictedPlayerState.viewangles);
++    const playerState_s *predicted = CL_SplitGuestPredictedState();
++    game->predictedPlayerState = predicted ? *predicted : snapshot.ps;
++    if (!predicted) CL_SplitGuestGetViewAngles(game->predictedPlayerState.viewangles);
+     game->time = view->time;
+     game->frametime = host->frametime;
+     SplitGuestPrepareFx(game, view);
+     game->refdef = *view;
++    SplitGuestProjection(game, view);
+     // These copy only vision values, never the host's ownership-bearing cg_s.
+     // The processed host refdef may already be monochrome/damaged; use the
+     // naked environment channel as the guest's initial baseline instead.
+@@ -316,8 +368,8 @@
+     FxCameraUpdate camera{};
+     if (!CL_SplitGuestGetWorldCamera(camera.vieworg, camera.viewaxis))
+         return;
+-    camera.tanHalfFovX = host.tanHalfFovX;
+-    camera.tanHalfFovY = host.tanHalfFovY;
++    if (!CL_SplitGuestProjection(&camera.tanHalfFovX, &camera.tanHalfFovY))
++        return;
+     camera.zfar = host.zFar;
+     FX_SetExtraCamera(0, &camera);
+ }
+diff --git a/src/aim_assist/aim_splitscreen.cpp b/src/aim_assist/aim_splitscreen.cpp
+--- a/src/aim_assist/aim_splitscreen.cpp
++++ b/src/aim_assist/aim_splitscreen.cpp
+@@ -35,7 +35,7 @@
+         || !world->snap || !world->nextSnap || (player->otherFlags & 2)
+         || scrPlaceView[N4_Slot()].realViewportSize[0] <= 0.0f
+         || scrPlaceView[N4_Slot()].realViewportSize[1] <= 0.0f
+-        || world->refdef.tanHalfFovX <= 0.0f || world->refdef.tanHalfFovY <= 0.0f)
++        || !CL_SplitGuestProjection(&game->refdef.tanHalfFovX, &game->refdef.tanHalfFovY))
+         return false;
+ 
+     game->localClientNum = N4_Slot();
+@@ -57,8 +57,6 @@
+     std::memcpy(game->refdef.vieworg, player->origin, sizeof(player->origin));
+     game->refdef.vieworg[2] += player->viewHeightCurrent;
+     AnglesToAxis(game->predictedPlayerState.viewangles, game->refdef.viewaxis);
+-    game->refdef.tanHalfFovX = world->refdef.tanHalfFovX;
+-    game->refdef.tanHalfFovY = world->refdef.tanHalfFovY;
+     AimAssistGlobals &assist = aaGlobArray[N4_Slot()];
+     if (reset || !assist.initialized)
+         AimAssist_Setup(N4_Slot(), &game->predictedPlayerState);
+diff --git a/src/client/splitscreen.cpp b/src/client/splitscreen.cpp
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -125,6 +125,11 @@
+ #endif
+ #include <universal/com_workercmds.h>
+ #include <gfx_d3d/r_rendercmds.h>
++#include <gfx_d3d/r_adszscale.h>
++#include <gfx_d3d/r_state.h>
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_local.h>
++#endif
+ #include <universal/com_math_anglevectors.h>
+ #include <client/cl_keys.h>
+ #include <client/cl_gamepad.h>
+@@ -429,8 +434,6 @@
+     view = host->refdef;
+     view.x = bounds.x; view.y = bounds.y;
+     view.width = bounds.width; view.height = bounds.height;
+-    view.tanHalfFovX = view.tanHalfFovY * CG_GetLocalClientStaticGlobals(0)->viewAspect
+-        * cls.vidConfig.displayHeight / bounds.height * bounds.width / cls.vidConfig.displayWidth;
+     const playerState_s &player = clients[N4_Slot()].snap.ps;
+     std::memcpy(view.vieworg, player.origin, sizeof(view.vieworg));
+     view.vieworg[2] += player.viewHeightCurrent;
+@@ -469,14 +472,70 @@
+     std::memset(&view.doubleVision, 0, sizeof(view.doubleVision));
+     std::memset(&view.saveScreenFx, 0, sizeof(view.saveScreenFx));
+     CL_SplitGuestApplyVision(&view);
++    const float adsFraction = CG_GetLocalClientGlobals(N4_Slot())->predictedPlayerState.fWeaponPosFrac;
+     CG_GetLocalClientGlobals(N4_Slot())->refdef = view;
+     if (!CG_SplitGuestDrawHud(&view))
+         R_ClearClientCmdList2D();
+     R_RenderSharedGuestView(&view, host->frametime, player.clientNum);
++    if (frontEndDataOut->viewInfoCount == before + 1)
++    {
++        auto &submitted = frontEndDataOut->viewInfo[before];
++        R_SetADSZScale(adsFraction, cg_adsZScaleMax->current.value, &submitted.input);
+ #ifdef BO1_LOCAL_MODULES
+-    if(frontEndDataOut->viewInfoCount==before+1)
+         PlayerDisplay::tag(frontEndDataOut,before,N4_Slot());
+-#endif
++        static const bool trace = N4_BackgroundTest() && std::getenv("NEXO_QA_ADS");
++        if (trace)
++        {
++            static int last[MAX_LOCAL_CLIENTS]{};
++            const int slot = N4_Slot();
++            if (view.time < last[slot] || view.time - last[slot] >= 100)
++            {
++                last[slot] = view.time;
++                char line[400];
++                const auto &primary = frontEndDataOut->viewInfo[0];
++                std::snprintf(line, sizeof(line),
++                    "ADS t=%d slot=%d view=%d ps=%.4f fov=%.4f tx=%.6f ty=%.6f w=%d h=%d "
++                    "z=%.4f near=%.3f vm=%.3f,%.3f hostPs=%.4f hostFov=%.4f hostZ=%.4f hostNear=%.3f yaw=%.3f",
++                    view.time, slot, before, adsFraction, view.fov_x, view.tanHalfFovX, view.tanHalfFovY,
++                    view.width, view.height, submitted.input.consts[CONST_SRC_CODE_ADSZSCALE][0],
++                    submitted.dof.nearEnd, submitted.dof.viewModelStart, submitted.dof.viewModelEnd,
++                    host->predictedPlayerState.fWeaponPosFrac, host->refdef.fov_x,
++                    primary.input.consts[CONST_SRC_CODE_ADSZSCALE][0], primary.dof.nearEnd, host->refdefViewAngles[1]);
++                BO1_Trace(line);
++                // Request a single settled frame per aiming player. The tag
++                // outlives this frame until the presentation thread consumes it.
++                if (before + 1 == N4_Count() && !std::getenv("NEXO_QA_TIMING"))
++                {
++                    static const char *const names[] = {"ads_j1", "ads_j2", "ads_j3", "ads_j4"};
++                    static bool saved[4]{};
++                    static int pending = -1, since = 0;
++                    int aimed = -1;
++                    for (int k = 0; k <= before; ++k)
++                    {
++                        const auto &ps = CG_GetLocalClientGlobals(k)->predictedPlayerState;
++                        if (ps.pm_type != 0 || ps.stats[0] <= 0 || (ps.pm_flags & 0x800)
++                            || (ps.fWeaponPosFrac != 0.0f && (aimed >= 0 || ps.fWeaponPosFrac != 1.0f)))
++                        {
++                            aimed = -1;
++                            break;
++                        }
++                        if (ps.fWeaponPosFrac == 1.0f) aimed = k;
++                    }
++                    if (aimed != pending || view.time < since)
++                    {
++                        pending = aimed;
++                        since = view.time;
++                    }
++                    if (aimed >= 0 && !saved[aimed] && view.time - since >= 300)
++                    {
++                        BO1_CaptureMenu(names[aimed]);
++                        saved[aimed] = true;
++                    }
++                }
++            }
++        }
++#endif
++    }
+     if (!s_splitGuestViewSubmitted && frontEndDataOut->viewInfoCount == before + 1)
+     {
+         s_splitGuestViewSubmitted = true;
+@@ -861,6 +920,33 @@
+ static int n4Start;
+ void N4_TestInput(int slot, usercmd_s *command)
+ {
++#ifdef BO1_LOCAL_MODULES
++    // Local QA drives the normal usercmd stream, not a camera or weapon override.
++    // LAN fixtures can assign a seat without an attached SDL virtual controller.
++    static const bool probe = N4_BackgroundTest() && std::getenv("NEXO_QA_ADS");
++    if (probe && N4_Count() > 1 && clients && com_sv_running && com_sv_running->current.enabled
++        && !Dvar_GetBool("onlinegame") && !Dvar_GetInt("cl_paused") && clients[slot].snap.valid
++        && clientUIActives[slot].connectionState == CA_ACTIVE && !bo1pad::paused(slot)
++        && !Key_IsCatcherActive(0, -1) && !UI_IsFullscreen(0)
++        && (!slot || (!CL_SplitGuestMenuBlocksInput() && !*CL_SplitMenuFocus(slot))))
++    {
++        const auto &ps = clients[slot].snap.ps;
++        if (ps.pm_type == 0 && !(ps.pm_flags & 0x800) && !(ps.otherFlags & 2) && ps.weapon)
++        {
++            const int phase = int(unsigned(command->serverTime) % 8000u) - slot * 2000;
++            if (phase >= 300 && phase < 1700) command->button_bits.setBit(11);
++            // Rotate J1 even when J2-J4 are aiming, to expose camera-dependent culling.
++            if (!slot && cls.frametime > 0)
++            {
++                const int ms = cls.frametime < 50 ? cls.frametime : 50;
++                const int turn = (ms * 65536 + 2000) / 4000;
++                clients[0].viewangles[1] += turn * (360.0f / 65536.0f);
++                command->angles[1] = static_cast<unsigned short>(command->angles[1] + turn);
++            }
++        }
++        return;
++    }
++#endif
+     if (!n4Start || !CL_SplitScreenSessionRequested() || !com_sv_running->current.enabled
+         || Dvar_GetBool("onlinegame") || !Dvar_GetBool("systemlink")) return;
+ #ifdef KISAK_SP
+diff --git a/src/cgame/cg_splitscreen_hud.cpp b/src/cgame/cg_splitscreen_hud.cpp
+--- a/src/cgame/cg_splitscreen_hud.cpp
++++ b/src/cgame/cg_splitscreen_hud.cpp
+@@ -30,7 +30,6 @@
+     bool valid = false;
+     int damageEvent = 0, mode = 0, teleport = 0;
+     int weapon = 0, clip = -1, reserve = -1, flags = 0;
+-    float ads = 0.0f;
+ };
+ static SplitGuestHudState s_guestHudSlots[MAX_LOCAL_CLIENTS]{};
+ #define s_guestHud (s_guestHudSlots[N4_Slot()])
+@@ -287,8 +286,16 @@
+     CG_SplitGuestUpdateMpHud(&snapshot);
+     game->gunPitch = game->refdefViewAngles[0];
+     game->gunYaw = game->refdefViewAngles[1];
+-    game->playerEntity.bPositionToADS = snapshot.ps.fWeaponPosFrac >= s_guestHud.ads;
+-    s_guestHud.ads = snapshot.ps.fWeaponPosFrac;
++    // Reticle threshold and camera zoom must use the same interpolation phase.
++    // Keep the authoritative snapshot for ammo, damage and the rest of the HUD.
++    if (const playerState_s *predicted = CL_SplitGuestPredictedState())
++    {
++        if (predicted->weapon == snapshot.ps.weapon)
++        {
++            game->predictedPlayerState.fWeaponPosFrac = predicted->fWeaponPosFrac;
++            game->predictedPlayerState.adsZoomSelect = predicted->adsZoomSelect;
++        }
++    }
+     const unsigned int weapon = BG_GetViewmodelWeaponIndex(&snapshot.ps);
+     const int clip = weapon ? BG_GetAmmoInClip(&snapshot.ps, weapon) : -1;
+     const int reserve = weapon ? BG_GetTotalAmmoReserve(&snapshot.ps, weapon) : -1;
+diff --git a/src/cgame/cg_weapons.cpp b/src/cgame/cg_weapons.cpp
+--- a/src/cgame/cg_weapons.cpp
++++ b/src/cgame/cg_weapons.cpp
+@@ -3826,8 +3826,9 @@
+ }
+ 
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+-bool CG_SplitGuestAddViewmodel(const refdef_s *view, int frameTime)
+-{
++bool CG_SplitGuestAddViewmodel(refdef_s *view, int frameTime)
++{
++    view->dof.viewModelStart = view->dof.viewModelEnd = 0.0f;
+     const int localClientNum = N4_Slot();
+     cg_s *game = CG_GetLocalClientGlobals(localClientNum);
+     if (const playerState_s *predicted = CL_SplitGuestPredictedState())
+@@ -3839,6 +3840,8 @@
+         || !cg_drawGun->current.enabled || weapon <= 0 || weapon >= BG_GetNumWeapons())
+         return false;
+     const WeaponDef *definition = BG_GetWeaponDef(weapon);
++    float scopeZoom = 0.0f;
++    const bool scoped = CG_GetWeapReticleZoom(game, &scopeZoom) != 0;
+     const unsigned char model = BG_GetPlayerWeaponModel(ps, weapon);
+     if (!definition->gunXModel[model])
+         return false;
+@@ -3862,7 +3865,6 @@
+     game->clientNum = ps->clientNum;
+     game->time = view->time;
+     game->xyspeed = std::sqrt(ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1]);
+-    game->playerEntity.bPositionToADS = ps->fWeaponPosFrac >= snapshot.ps.fWeaponPosFrac;
+     game->frametime = frameTime > 0 ? frameTime : 0;
+     game->refdef = *view;
+     memcpy(game->refdefViewAngles, ps->viewangles, sizeof(game->refdefViewAngles));
+@@ -3898,6 +3900,18 @@
+     UnitQuatToAxis(placement.base.quat, game->viewModelAxis);
+     memcpy(game->viewModelAxis[3], placement.base.origin, sizeof(placement.base.origin));
+     CG_UpdateViewModelPose(modelInfo->viewModelDObj, localClientNum);
++    // Keep animating while the native scope overlay replaces the gun.
++    if (scoped)
++    {
++        bgs = savedBgs;
++        return false;
++    }
++    // Mirror CG_AddPlayerWeapon's viewmodel focus curve for this camera.
++    view->dof.viewModelStart = ps->dofViewmodelStart
++        + (definition->adsDofStart - ps->dofViewmodelStart) * ps->fWeaponPosFrac;
++    view->dof.viewModelEnd = ps->dofViewmodelEnd
++        + (definition->adsDofEnd - ps->dofViewmodelEnd) * ps->fWeaponPosFrac;
++    game->refdef.dof = view->dof;
+     // Bit 2 keeps the weapon's depth-hack; bit 1 would hide it in this camera.
+     // The host's draw lists were completed before this DObj was submitted.
+     float lightingOrigin[3];
+diff --git a/src/cgame/cg_weapons.h b/src/cgame/cg_weapons.h
+--- a/src/cgame/cg_weapons.h
++++ b/src/cgame/cg_weapons.h
+@@ -523,6 +523,6 @@
+ extern unsigned __int8 riflePriorityMap[19];
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+ struct refdef_s;
+-bool CG_SplitGuestAddViewmodel(const refdef_s *view, int frameTime);
++bool CG_SplitGuestAddViewmodel(refdef_s *view, int frameTime);
+ void CG_SplitGuestFreeViewmodel();
+ #endif
+diff --git a/src/cgame/cg_draw_reticles.h b/src/cgame/cg_draw_reticles.h
+--- a/src/cgame/cg_draw_reticles.h
++++ b/src/cgame/cg_draw_reticles.h
+@@ -12,6 +12,7 @@
+ void __cdecl CG_DrawCrosshair(int localClientNum);
+ void __cdecl CG_DrawAdsOverlay(int localClientNum, int weaponIndex, const float *color, const float *crosshairPos);
+ void __cdecl CG_DrawFrameOverlay(
++                int localClientNum,
+                 float innerLeft,
+                 float innerRight,
+                 float innerTop,
+diff --git a/src/cgame/cg_draw_reticles.cpp b/src/cgame/cg_draw_reticles.cpp
+--- a/src/cgame/cg_draw_reticles.cpp
++++ b/src/cgame/cg_draw_reticles.cpp
+@@ -37,7 +37,7 @@
+     dot = (float)((float)(cgameGlob->refdef.viewaxis[0][0] * gunDir[0])
+                             + (float)(cgameGlob->refdef.viewaxis[0][1] * gunDir[1]))
+             + (float)(cgameGlob->refdef.viewaxis[0][2] * gunDir[2]);
+-    if ( dot <= 0.0 || cgameGlob->refdef.tanHalfFovX <= 0.0 )
++    if ( dot <= 0.0 || cgameGlob->refdef.tanHalfFovX <= 0.0 || cgameGlob->refdef.tanHalfFovY <= 0.0 )
+     {
+         *x = 0.0f;
+         *y = 0.0f;
+@@ -54,6 +54,16 @@
+                                              + (float)(cgameGlob->refdef.viewaxis[2][2] * gunDir[2]))
+                              / (float)(dot * cgameGlob->refdef.tanHalfFovY))
+              * -240.0;
++#ifdef BO1_LOCAL_MODULES
++        // The centered split HUD uses a uniform fit, even in a 32:9 strip.
++        const auto &place = scrPlaceView[cgameGlob->localClientNum];
++        if (cgameGlob->refdef.splitscreen && place.scaleVirtualToReal[0] > 0.0f
++            && place.scaleVirtualToReal[1] > 0.0f)
++        {
++            *x *= place.realViewportSize[0] / (640.0f * place.scaleVirtualToReal[0]);
++            *y *= place.realViewportSize[1] / (480.0f * place.scaleVirtualToReal[1]);
++        }
++#endif
+     }
+ }
+ 
+@@ -453,6 +463,7 @@
+             drawPos[1] = crosshairPos[1] - drawSize[1];
+             ScrPlace_ApplyRect(scrPlace, drawPos, &drawPos[1], drawSize, &drawSize[1], horzAlign, vertAlign);
+             CG_DrawFrameOverlay(
++                localClientNum,
+                 drawPos[0],
+                 (float)(drawSize[0] * 2.0) + drawPos[0],
+                 drawPos[1],
+@@ -512,6 +523,7 @@
+             ScrPlace_ApplyRect(scrPlace, drawPos, &drawPos[1], drawSize, &drawSize[1], horzAlign, vertAlign);
+             if ( !cg_debug_overlay_viewport->current.enabled )
+                 CG_DrawFrameOverlay(
++                    localClientNum,
+                     drawPos[0],
+                     drawPos[0] + drawSize[0],
+                     drawPos[1],
+@@ -524,6 +536,7 @@
+ }
+ 
+ void __cdecl CG_DrawFrameOverlay(
++                int localClientNum,
+                 float innerLeft,
+                 float innerRight,
+                 float innerTop,
+@@ -559,6 +572,23 @@
+         screenTop = 0.0f;
+         screenBottom = screenHeight;
+     }
++#ifdef BO1_LOCAL_MODULES
++    // ScrPlace_ApplyRect already included the physical viewport origin.
++    const auto &place = scrPlaceView[localClientNum];
++    if (CG_GetLocalClientGlobals(localClientNum)->refdef.splitscreen
++        && place.realViewportSize[0] > 0.0f && place.realViewportSize[1] > 0.0f)
++    {
++        screenLeft = place.realViewportBase[0];
++        screenTop = place.realViewportBase[1];
++        screenRight = screenLeft + place.realViewportSize[0];
++        screenBottom = screenTop + place.realViewportSize[1];
++        auto clip = [](float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; };
++        innerLeft = clip(innerLeft, screenLeft, screenRight);
++        innerRight = clip(innerRight, screenLeft, screenRight);
++        innerTop = clip(innerTop, screenTop, screenBottom);
++        innerBottom = clip(innerBottom, screenTop, screenBottom);
++    }
++#endif
+     if ( innerLeft > screenLeft )
+         CL_DrawStretchPicPhysicalW(
+             screenLeft,
+diff --git a/src/gfx_d3d/rb_postfx.cpp b/src/gfx_d3d/rb_postfx.cpp
+--- a/src/gfx_d3d/rb_postfx.cpp
++++ b/src/gfx_d3d/rb_postfx.cpp
+@@ -2837,6 +2837,17 @@
+   R_SetCodeImageTexture(&gfxCmdBufSourceState, 0xAu, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
+ }
+ 
++// The textures contain the entire atlas. Texel deltas must use atlas size,
++// but a radius defined in 480-line virtual units belongs to one camera.
++// The native medium kernel spans 3.6 pixels. Keep the large kernel above
++// it even on small split views so the three lerp denominators stay positive.
++static float RB_DofRadiusPixels(const GfxViewInfo *viewInfo)
++{
++    const int h = viewInfo->cullViewInfo.sceneViewport.height;
++    const float pixels = viewInfo->dof.nearBlur * (h > 0 ? h : vidConfig.sceneHeight) / 480.0f;
++    return pixels >= 4.0f ? pixels : 4.0f;
++}
++
+ void    RB_ApplyDepthOfField(const GfxViewInfo *viewInfo)
+ {
+     float mediumFrac; // [esp+24h] [ebp-34h]
+@@ -2856,7 +2867,9 @@
+         viewInfo->cullViewInfo.viewParms.zNear);
+     R_UpdateCodeConstantFromVec4(&gfxCmdBufSourceState, CONST_SRC_CODE_DOF_EQUATION_SCENE, dofEquation);
+     RB_GetViewModelDepthOfFieldEquation(viewInfo->dof.viewModelStart, viewInfo->dof.viewModelEnd, dofEquation);
+-    dofEquation[3] = pow((float)(viewInfo->dof.farBlur / viewInfo->dof.nearBlur), r_dof_bias->current.value);
++    const float nearRadius = viewInfo->dof.nearBlur;
++    dofEquation[3] = nearRadius > 0.0f && viewInfo->dof.farBlur > 0.0f
++        ? pow(viewInfo->dof.farBlur / nearRadius, r_dof_bias->current.value) : 0.0f;
+     R_UpdateCodeConstantFromVec4(&gfxCmdBufSourceState, CONST_SRC_CODE_DOF_EQUATION_VIEWMODEL_AND_FAR_BLUR, dofEquation);
+     R_UpdateCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_DOF_ROW_DELTA, 0.0, 1.0 / (double)vidConfig.sceneHeight, 0.0, 0.0);
+     smallFrac = RB_GetDepthOfFieldBlurFraction(viewInfo, 1.4);
+@@ -2886,7 +2899,8 @@
+         mediumFrac / (float)(mediumFrac - smallFrac),
+         1.0 / (float)(1.0 - mediumFrac),
+         -mediumFrac / (float)(1.0 - mediumFrac));
+-    RB_GetDepthOfFieldInputImages(viewInfo->dof.nearBlur);
++    // RB_GaussianFilterImage converts virtual radius using the full target.
++    RB_GetDepthOfFieldInputImages(RB_DofRadiusPixels(viewInfo) * 480.0f / vidConfig.sceneHeight);
+     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_FRAME_BUFFER);
+     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_FRAME_BUFFER);
+     if (dx.supportsIntZ)
+@@ -2983,21 +2997,7 @@
+ 
+ double __cdecl RB_GetDepthOfFieldBlurFraction(const GfxViewInfo *viewInfo, float pixelRadiusAtSceneRes)
+ {
+-    float normalizedRadius; // [esp+1Ch] [ebp-4h]
+-
+-    if ( viewInfo->dof.nearBlur < 4.0
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\rb_postfx.cpp",
+-                    3709,
+-                    0,
+-                    "%s\n\t(viewInfo->dof.nearBlur) = %g",
+-                    "(viewInfo->dof.nearBlur >= 4.0f)",
+-                    viewInfo->dof.nearBlur) )
+-    {
+-        __debugbreak();
+-    }
+-    normalizedRadius = pixelRadiusAtSceneRes * 480.0 / (double)vidConfig.sceneHeight;
+-    return (float)pow((float)(normalizedRadius / viewInfo->dof.nearBlur), r_dof_bias->current.value);
++    return pow(pixelRadiusAtSceneRes / RB_DofRadiusPixels(viewInfo), r_dof_bias->current.value);
+ }
+ 
+ void __cdecl RB_GetDepthOfFieldInputImages(float radius)

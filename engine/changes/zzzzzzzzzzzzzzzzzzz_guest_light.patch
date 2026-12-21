@@ -1,0 +1,487 @@
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -129,6 +129,9 @@
+ #include <client/cl_keys.h>
+ #include <client/cl_gamepad.h>
+ #include <ui/keycodes.h>
++#ifdef KISAK_SP
++#include <ui_mp/ui_main_mp.h>
++#endif
+ 
+ thread_local int native4GuestSlot = 1;
+ static bool s_splitGuestConnectedSlots[MAX_LOCAL_CLIENTS]{};
+@@ -253,6 +256,16 @@
+     return false;
+ }
+ 
++#ifdef KISAK_SP
++static bool SplitGuestWaitingAtOrigin(const playerState_s &ps)
++{
++    // Kino issues active spectator snapshots at the origin while the intro
++    // comic is still playing. A real follow camera has its own subject.
++    return ps.pm_type == 4 && !(ps.otherFlags & 2)
++        && ps.origin[0] == 0.0f && ps.origin[1] == 0.0f && ps.origin[2] == 0.0f;
++}
++#endif
++
+ bool CL_SplitGuestHasView()
+ {
+     return s_splitGuestConnected && clients && clientConnections
+@@ -260,6 +273,12 @@
+         && CL_GetLocalClientConnectionState(N4_Slot()) == CA_ACTIVE
+         && clients[N4_Slot()].snap.valid && !(clients[N4_Slot()].snap.snapFlags & 2)
+ #ifdef KISAK_SP
++        // Wait for both spawn snapshots before dividing the loading screen.
++        // Once the camera exists, spectators and respawns retain their seat.
++        && (s_splitGuestViewSubmitted || (clients[0].snap.valid
++            && !UI_Sp_IsCinematicTransitionPending(0)
++            && !SplitGuestWaitingAtOrigin(clients[0].snap.ps)
++            && !SplitGuestWaitingAtOrigin(clients[N4_Slot()].snap.ps)))
+         && clients[0].snap.ps.pm_type != 5 // common results, even if a guest is one snapshot behind
+         && clients[N4_Slot()].snap.ps.pm_type != 5
+         && clients[N4_Slot()].snap.ps.clientNum >= 0 && clients[N4_Slot()].snap.ps.clientNum < 32
+@@ -725,6 +744,8 @@
+         sequence <= connection->serverCommandSequence; ++sequence)
+     {
+         const char *text = connection->serverCommands[sequence & 0x7F];
++        extern void CL_SplitGuestHandleFxCommand(const char *text);
++        CL_SplitGuestHandleFxCommand(text);
+ #ifndef KISAK_SP
+         CL_SplitGuestHandleMenuCommand(text);
+ #endif
+--- a/src/client/splitscreen_presentation.cpp
++++ b/src/client/splitscreen_presentation.cpp
+@@ -5,6 +5,12 @@
+ #include <universal/com_workercmds.h>
+ #include <cgame_mp/cg_local_mp.h>
+ #include <cgame_mp/cg_main_mp.h>
++#include <cgame_mp/cg_view_mp.h>
++#include <cgame_mp/cg_draw_mp.h>
++#include <cgame_mp/cg_servercmds_mp.h>
++#include <charconv>
++#include <climits>
++#include <cmath>
+ #include <cgame/cg_visionsets.h>
+ #include <EffectsCore/fx_update.h>
+ #include <EffectsCore/fx_shared_guest.h>
+@@ -15,8 +21,22 @@
+ #include <cstdio>
+ #include <string>
+ 
++// Reliable commands arrive before this seat has a current cg_s clock.
++// Apply each effect's most recent request when its own camera is ready.
++struct SplitGuestFxRequests
++{
++    int burn = -1, electrified = -1;
++#ifdef KISAK_SP
++    int water = -1, waterDuration = 0;
++    int doubleVisionDuration = -1;
++    float doubleVisionAmount = 0.0f;
++#endif
++};
++
+ struct SplitGuestPresentation
+ {
++    SplitGuestFxRequests fx;
++    int fxSubject = -1, fxSpawn = -1, fxTime = 0;
+     bool valid = false, visionInitialized = false;
+     int snapshotTime = 0, arrivalTime = 0, duration = 0, mode = 0, teleport = 0, spawnCount = -1;
+     float from[3]{}, to[3]{};
+@@ -24,6 +44,50 @@
+ };
+ static SplitGuestPresentation s_guestPresentationSlots[MAX_LOCAL_CLIENTS]{};
+ #define s_guestPresentation (s_guestPresentationSlots[N4_Slot()])
++
++void CL_SplitGuestHandleFxCommand(const char *text)
++{
++    // Private GScr_SetBurn, GScr_SetElectrified and SP SetWaterSheeting.
++    // Do not run the host's command parser or dispatch UI/CSC callbacks.
++    if (text[0] != 'W' && text[0] != '('
++#ifdef KISAK_SP
++        && text[0] != '!' && text[0] != '4'
++#endif
++        ) return;
++    if (text[1] != ' ' && text[1] != '\t') return;
++    const char *end = text + std::strlen(text);
++    int value;
++    const auto first = std::from_chars(text + 2, end, value);
++    if (first.ec != std::errc{} || value < 0) return;
++    auto &requests = s_guestPresentation.fx;
++#ifdef KISAK_SP
++    if (text[0] == '4')
++    {
++        // GScr_SetDoubleVision_SP sends "4 <milliseconds> <amount>".
++        if (first.ptr == end || *first.ptr != ' ') return;
++        float amount;
++        const auto second = std::from_chars(first.ptr + 1, end, amount, std::chars_format::fixed);
++        if (second.ec != std::errc{} || second.ptr != end || !std::isfinite(amount) || amount < 0.0f)
++            return;
++        requests.doubleVisionDuration = value;
++        requests.doubleVisionAmount = amount;
++        return;
++    }
++    if (text[0] == '!')
++    {
++        if (first.ptr == end || *first.ptr != ' ') return;
++        int duration;
++        const auto second = std::from_chars(first.ptr + 1, end, duration);
++        if (second.ec != std::errc{} || second.ptr != end) return;
++        requests.water = value != 0;
++        requests.waterDuration = duration;
++        return;
++    }
++#endif
++    if (first.ptr != end) return;
++    if (text[0] == 'W') requests.burn = value;
++    else requests.electrified = value;
++}
+ 
+ void CL_SplitGuestResetPresentation()
+ {
+@@ -93,6 +157,82 @@
+ #else
+     return CL_GetConfigString(index);
+ #endif
++}
++
++static void SplitGuestPrepareFx(cg_s *game, refdef_s *view)
++{
++    auto &state = s_guestPresentation;
++    const auto &ps = game->predictedPlayerState;
++    // The incoming refdef is a copy of P1. Keep this seat's temporal values
++    // across frames, but never across a previous life or spectated player.
++    if (state.fxSubject != ps.clientNum || state.fxSpawn != ps.stats[4] || view->time < state.fxTime)
++    {
++        auto &previous = game->refdef;
++        if (previous.flameFx.enabled) CG_ClearBurn(N4_Slot());
++        if (previous.electrifiedFx.enabled) CG_ClearElectrified(N4_Slot());
++        previous.dof = {};
++        CG_InitDof(&previous.dof);
++        previous.flameFx = {};
++        previous.waterSheetingFx = {};
++        previous.poisonFx = {};
++        previous.electrifiedFx = {};
++        previous.transportedFx = {};
++#ifdef KISAK_SP
++        CG_SetDoubleVision_SP(N4_Slot(), 0, 0.0f);
++#endif
++        CG_ClearGenericFilter(game);
++        state.fxSubject = ps.clientNum;
++        state.fxSpawn = ps.stats[4];
++    }
++    state.fxTime = view->time;
++    view->dof = game->refdef.dof;
++    view->flameFx = game->refdef.flameFx;
++    view->waterSheetingFx = game->refdef.waterSheetingFx;
++    view->poisonFx = game->refdef.poisonFx;
++    view->electrifiedFx = game->refdef.electrifiedFx;
++    view->transportedFx = game->refdef.transportedFx;
++#ifdef KISAK_SP
++    view->doubleVision = game->refdef.doubleVision;
++#endif
++    view->genericFilter = {};
++}
++
++static void SplitGuestUpdateFx(cg_s *game, refdef_s *view)
++{
++    const int slot = N4_Slot();
++    auto &requests = s_guestPresentation.fx;
++    // The native timers add the duration to game->time using a signed int.
++    if (requests.burn == 0) CG_ClearBurn(slot);
++    else if (requests.burn > 0 && game->time <= INT_MAX - requests.burn)
++        CG_Burn(slot, requests.burn);
++    if (requests.electrified == 0) CG_ClearElectrified(slot);
++    else if (requests.electrified > 0 && game->time <= INT_MAX - requests.electrified)
++        CG_Electrified(slot, requests.electrified);
++#ifdef KISAK_SP
++    if (requests.water >= 0)
++        CG_SetWaterSheetingFX_SP(slot, requests.water, requests.waterDuration);
++    if (requests.doubleVisionDuration >= 0)
++        CG_SetDoubleVision_SP(slot, requests.doubleVisionDuration, requests.doubleVisionAmount);
++    CG_UpdateDoubleVision_SP(slot);
++    view->doubleVision = game->refdef.doubleVision;
++#endif
++    requests = {};
++    CG_ScreenBurn(slot);
++    CG_ScreenElectrified(slot);
++    // Same order as CG_DrawActiveFrame, evaluated against this guest's
++    // snapshot, viewpoint and clock. Never borrow another seat's filter.
++    CG_UpdateSceneDepthOfField(slot);
++    CG_UpdateWaterSheetingFX(game);
++    CG_UpdateFlameFX(game);
++    CG_UpdatePoisonFX(game);
++    CG_UpdateElectrifiedFX(game);
++    CG_UpdateGenericFilter(game);
++    view->dof = game->refdef.dof;
++    view->flameFx = game->refdef.flameFx;
++    view->waterSheetingFx = game->refdef.waterSheetingFx;
++    view->poisonFx = game->refdef.poisonFx;
++    view->electrifiedFx = game->refdef.electrifiedFx;
++    view->genericFilter = game->refdef.genericFilter;
+ }
+ 
+ void CL_SplitGuestApplyVision(refdef_s *view)
+@@ -112,6 +252,8 @@
+     game->predictedPlayerState = clients[N4_Slot()].snap.ps;
+     CL_SplitGuestGetViewAngles(game->predictedPlayerState.viewangles);
+     game->time = view->time;
++    game->frametime = host->frametime;
++    SplitGuestPrepareFx(game, view);
+     game->refdef = *view;
+     // These copy only vision values, never the host's ownership-bearing cg_s.
+     // The processed host refdef may already be monochrome/damaged; use the
+@@ -163,14 +305,7 @@
+     CG_VisionSetApplyToRefdef(N4_Slot(), false);
+     view->visionset = game->refdef.visionset;
+     view->postEmissiveBrightening = game->refdef.postEmissiveBrightening;
+-    // Camera/player overlays cannot be inherited from the upper player's state.
+-    view->dof = {};
+-    view->flameFx = {};
+-    view->waterSheetingFx = {};
+-    view->genericFilter = {};
+-    view->poisonFx = {};
+-    view->electrifiedFx = {};
+-    view->transportedFx = {};
++    SplitGuestUpdateFx(game, view);
+ }
+ 
+ void CL_SplitGuestSetFxCamera()
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -3382,6 +3382,8 @@
+     }
+ }
+ 
++static void R_UpdateCameraExposure(refdef_s *refdef, bool reset);
++
+ // Shadow maps and the emissive spotlight are frame-wide, not view-local.
+ // A camera-only guest must not rebuild or overwrite the host's pending data.
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+@@ -3443,7 +3445,8 @@
+     struct VisibilityHistory
+     {
+         const void *world = nullptr;
+-        int serverId = 0, lastTime = 0;
++        int serverId = 0, lastTime = 0, subject = -1;
++        float exposure = 0.0f;
+         std::vector<unsigned char> hostModels, hostSurfaces, hostPreviousModels, hostPreviousSurfaces;
+         std::vector<unsigned char> guestModels, guestSurfaces;
+     };
+@@ -3452,11 +3455,17 @@
+     const unsigned int modelCount = rgp.world->dpvs.smodelCount;
+     const unsigned int surfaceCount = rgp.world->models->surfaceCount;
+     const bool reset = history.world != rgp.world || history.serverId != cls.serverId
+-        || refdef->playerTeleported || refdef->time < history.lastTime
++        || history.subject != guestEntity || refdef->playerTeleported || refdef->time < history.lastTime
+         || refdef->time - history.lastTime > 250;
+     history.world = rgp.world;
+     history.serverId = cls.serverId;
+     history.lastTime = refdef->time;
++    history.subject = guestEntity;
++    // A guest starts each frame with a copy of P1's refdef. Adapt from its
++    // own previous exposure, sampling the volume at the actual camera.
++    refdef->exposure = history.exposure;
++    R_UpdateCameraExposure(refdef, reset);
++    history.exposure = refdef->exposure;
+     history.hostModels.resize(modelCount); history.hostPreviousModels.resize(modelCount);
+     history.hostSurfaces.resize(surfaceCount); history.hostPreviousSurfaces.resize(surfaceCount);
+     history.guestModels.resize(modelCount); history.guestSurfaces.resize(surfaceCount);
+@@ -3477,7 +3486,7 @@
+         memcpy(history.hostPreviousSurfaces.data(), rgp.world->dpvs.surfaceVisDataCameraSaved, surfaceCount);
+         memcpy(rgp.world->dpvs.surfaceVisDataCameraSaved, history.guestSurfaces.data(), surfaceCount);
+     }
+-    const int previousLodView = R_WorldLod_SelectRenderView(1);
++    const int previousLodView = R_WorldLod_SelectRenderView(N4_Slot());
+     memset((void *)scene.drawSurfCount, 0, sizeof(scene.drawSurfCount));
+     FX_DrawSharedGuest(refdef);
+     R_ClearDpvsScene_For_ExtraCam();
+@@ -3606,6 +3615,11 @@
+ 
+ void __cdecl R_UpdateExposureValue(refdef_s *refdef)
+ {
++    R_UpdateCameraExposure(refdef, false);
++}
++
++static void R_UpdateCameraExposure(refdef_s *refdef, bool reset)
++{
+     float v1; // [esp+0h] [ebp-28h]
+     float v2; // [esp+4h] [ebp-24h]
+     float v3; // [esp+8h] [ebp-20h]
+@@ -3660,7 +3674,8 @@
+         v1 = lerpSpeed;
+     else
+         v1 = 1.0f;
+-    refdef->exposure = (float)((float)((float)(v1 - 1.0) * refdef->exposure) + targetExposure) / v1;
++    refdef->exposure = reset ? targetExposure
++        : (float)((float)((float)(v1 - 1.0) * refdef->exposure) + targetExposure) / v1;
+     refdef->exposureValue.blackPoint[0] = 0.0f;
+     refdef->exposureValue.blackPoint[1] = 0.0f;
+     refdef->exposureValue.blackPoint[2] = 0.0f;
+@@ -3947,6 +3962,9 @@
+     memcpy(&viewInfo->saveScreenFx, &sceneParms->saveScreenFx, sizeof(viewInfo->saveScreenFx));
+     R_SetSceneComposition(viewInfo, sceneParms, forMissileCamView);
+     R_SetExposure(viewInfo, refdef);
++    // The exposure diagnostic is global. Only the primary view publishes it.
++    if (!sharedGuestView && !r_exposureTweak->current.enabled)
++        Dvar_SetFloatIfChanged((dvar_s *)r_exposureValue, viewInfo->exposureValue.blackPoint[3]);
+     R_SetHDRControlConstants(&viewInfo->input, viewInfo);
+ 
+     {
+@@ -4328,10 +4346,6 @@
+         viewInfo->exposureValue.whitePoint[1] = 8.0f;
+         viewInfo->exposureValue.whitePoint[2] = 8.0f;
+         viewInfo->exposureValue.whitePoint[3] = 1.0f;
+-    }
+-    else
+-    {
+-        Dvar_SetFloatIfChanged((dvar_s *)r_exposureValue, viewInfo->exposureValue.blackPoint[3]);
+     }
+     viewInfo->postEmissiveBrightening = refdef->postEmissiveBrightening;
+     viewInfo->exposureRemap.remapMul[0] = (float)(1.0
+--- a/src/cgame_mp/cg_view_mp.cpp
++++ b/src/cgame_mp/cg_view_mp.cpp
+@@ -6,6 +6,8 @@
+ #ifdef KISAK_SP
+ #include <cstdint>
+ #include <win32/win_shared.h>
++#include <universal/com_math.h>
++#include <cmath>
+ #endif
+ #include "cg_view_mp.h"
+ #include "universal/q_shared.h"
+@@ -76,60 +78,78 @@
+ ClientViewParams clientViewParamsArray[1][1][1] = { { { { 0.0, 0.0, 1.0, 1.0, VIEWPORT_LARGE } } } };
+ 
+ #ifdef KISAK_SP
+-static float s_doubleVisionAngle_SP;
+-static float s_doubleVisionTarget_SP;
+-static unsigned int s_doubleVisionInitialized_SP;
++struct DoubleVisionState_SP
++{
++    float angle, target;
++    int seed;
++    bool initialized;
++};
++static DoubleVisionState_SP s_doubleVisionState_SP[MAX_LOCAL_CLIENTS];
+ 
+ void CG_SetDoubleVision_SP(int localClientNum, int duration, float amount)
+ {
+-    (void)localClientNum;
+-    GfxDoubleVision &vision = CG_GetLocalClientGlobals(0)->refdef.doubleVision;
++    if ((unsigned)localClientNum >= MAX_LOCAL_CLIENTS || duration < 0 || !std::isfinite(amount) || amount < 0.0f)
++        return;
++    GfxDoubleVision &vision = CG_GetLocalClientGlobals(localClientNum)->refdef.doubleVision;
++    // The native double-image material permits a displacement of 20 pixels
++    // in either direction (r_poisonFX_dvisionX/Y). Scripts pass a magnitude.
++    if (amount > 20.0f) amount = 20.0f;
++    if (!duration)
++    {
++        vision = {};
++        vision.cur = vision.targ = amount;
++        if (!amount) s_doubleVisionState_SP[localClientNum] = {};
++        return;
++    }
+     vision.deltaPerMS = (amount - vision.cur) / (float)duration;
+     vision.targ = amount;
+ }
+ 
+-static bool CG_IsCameraEffectsDisabled_SP()
+-{
+-    return (CG_GetLocalClientGlobals(0)->predictedPlayerState.eFlags2 & 0x40000) != 0;
+-}
+-
+-static void CG_UpdateDoubleVision_SP(cg_s *cgameGlob)
+-{
++void CG_UpdateDoubleVision_SP(int localClientNum)
++{
++    if ((unsigned)localClientNum >= MAX_LOCAL_CLIENTS) return;
++    cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+     GfxDoubleVision &vision = cgameGlob->refdef.doubleVision;
++    auto &state = s_doubleVisionState_SP[localClientNum];
+     const float current = vision.cur;
+     const float target = vision.targ;
+     vision.direction[0] = 0.0f;
+     vision.direction[1] = 0.0f;
+     vision.direction[2] = 0.0f;
+     vision.motionBlurMagnitude = 0.0f;
++    if (cgameGlob->predictedPlayerState.eFlags2 & 0x40000) return;
++    const int dt = cgameGlob->frametime > 0 ? cgameGlob->frametime : 0;
+     if (current != target)
+     {
+-        const float updated = (float)cgameGlob->frametime * vision.deltaPerMS + current;
++        const float updated = (float)dt * vision.deltaPerMS + current;
+         vision.cur = updated;
+         if (updated != target && (current < target) != (updated < target))
+             vision.cur = target;
+     }
+     if (vision.cur > 0.0f)
+     {
+-        const float smoothing = (float)cgameGlob->frametime * 0.001f;
+-        if (!(s_doubleVisionInitialized_SP & 1))
+-        {
+-            s_doubleVisionInitialized_SP |= 1;
+-            s_doubleVisionTarget_SP = (float)rand() * 20.0f * (1.0f / 32768.0f) - 10.0f;
+-        }
+-        const float delta = s_doubleVisionTarget_SP - s_doubleVisionAngle_SP;
+-        s_doubleVisionAngle_SP = delta * smoothing + s_doubleVisionAngle_SP;
++        const float smoothing = dt < 1000 ? (float)dt * 0.001f : 1.0f;
++        if (!state.initialized)
++        {
++            state.initialized = true;
++            state.seed = cgameGlob->time ^ ((localClientNum + 1) * 0x1e35a7);
++            state.target = (float)RandWithSeed(&state.seed) * 20.0f * (1.0f / 32768.0f) - 10.0f;
++        }
++        const float delta = state.target - state.angle;
++        state.angle = delta * smoothing + state.angle;
+         if (fabsf(delta) < 0.1f)
+         {
+-            const float step = (float)rand() * 2.0f * (1.0f / 32768.0f) - 1.0f;
+-            const float scale = (float)rand() * 2.0f * (1.0f / 32768.0f) + 1.0f;
+-            s_doubleVisionTarget_SP = scale * step + s_doubleVisionAngle_SP;
+-        }
+-        vision.direction[0] = (float)sin((double)s_doubleVisionAngle_SP);
+-        vision.direction[1] = (float)cos((double)s_doubleVisionAngle_SP);
++            const float step = (float)RandWithSeed(&state.seed) * 2.0f * (1.0f / 32768.0f) - 1.0f;
++            const float scale = (float)RandWithSeed(&state.seed) * 2.0f * (1.0f / 32768.0f) + 1.0f;
++            state.target = scale * step + state.angle;
++        }
++        vision.direction[0] = (float)sin((double)state.angle);
++        vision.direction[1] = (float)cos((double)state.angle);
+         const float time = (float)cgameGlob->time * 0.001f;
+         vision.motionBlurMagnitude = (float)sin((double)time) * vision.cur;
+     }
++    else if (!vision.targ)
++        state = {};
+ }
+ #endif
+ static const float cg_shallowWaterLevel = 30.0f;
+@@ -5160,8 +5180,7 @@
+ 
+     //BLOPS_NULLSUB();
+ #ifdef KISAK_SP
+-    if (!CG_IsCameraEffectsDisabled_SP())
+-        CG_UpdateDoubleVision_SP(cgameGlob);
++    CG_UpdateDoubleVision_SP(localClientNum);
+ #endif
+     CG_UpdateSceneDepthOfField(localClientNum);
+     CG_UpdateWaterSheetingFX(cgameGlob);
+@@ -5788,7 +5807,8 @@
+         for ( targetIndex = 0; targetIndex < targetCount; ++targetIndex )
+         {
+             ScreenTargetEntity = AimAssist_GetScreenTargetEntity(localClientNum, targetIndex);
+-            cent = CG_GetEntity(localClientNum, ScreenTargetEntity);
++            // The target list is per seat, while entity poses belong to the shared scene.
++            cent = CG_GetEntity(AimAssist_EntityClientNum(localClientNum), ScreenTargetEntity);
+             targetDist = Vec3Distance(cent->pose.origin, ps->origin);
+             if ( nearEnd > (float)(targetDist - 30.0) )
+                 nearEnd = targetDist - 30.0;
+--- a/src/cgame_mp/cg_view_mp.h
++++ b/src/cgame_mp/cg_view_mp.h
+@@ -166,6 +166,7 @@
+ #endif
+ #ifdef KISAK_SP
+ void CG_SetDoubleVision_SP(int localClientNum, int duration, float amount);
++void CG_UpdateDoubleVision_SP(int localClientNum);
+ #endif
+ void __cdecl CG_UpdateSceneDepthOfField(int localClientNum);
+ void __cdecl CG_UpdateAdsDof(int localClientNum, GfxDepthOfField *dof);

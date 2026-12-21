@@ -1,0 +1,577 @@
+--- a/cmake/windows.cmake
++++ b/cmake/windows.cmake
+@@ -215,7 +215,8 @@
+     else()
+         set(OPENBLOPS_PC_NAME BO1-Multiplayer)
+     endif()
+-    target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/win32/bo1_seats.rc")
++    target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/win32/bo1_seats.rc" "${SRC_DIR}/client/bo1_lan.cpp")
++    target_link_libraries(${BIN_NAME} PRIVATE iphlpapi.lib)
+ else()
+     set_target_properties(${BIN_NAME} PROPERTIES WIN32_EXECUTABLE TRUE)
+ endif()
+--- a/src/openblops_directory/directory_engine.cpp
++++ b/src/openblops_directory/directory_engine.cpp
+@@ -525,6 +525,9 @@
+ #endif
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan_engine.inl>
++#endif
+ void Directory_Frame()
+ {
+     if (frameRunning)
+@@ -542,6 +545,9 @@
+     Directory_UpdateFrame();
+ #endif
+     Directory_FrontendFrame();
++#ifdef BO1_LOCAL_MODULES
++    NexoLan::frame();
++#endif
+     const unsigned gen = generation.load(std::memory_order_relaxed);
+     const bool changed = lastGeneration != gen || selectedAddress != address->current.string ||
+                          selectedCohort != cohort->current.string;
+--- a/src/server_mp/sv_main_mp.cpp
++++ b/src/server_mp/sv_main_mp.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan.h>
++#endif
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
+ #include <client/splitscreen.h>
+@@ -913,6 +916,9 @@
+ 
+ void __cdecl SV_PacketEvent(netadr_t from, msg_t *msg)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (from.type == NA_IP && !NexoLan::allow(from.ip)) return;
++#endif
+     client_t *ClientByAddress; // [esp+0h] [ebp-Ch]
+     int qport; // [esp+4h] [ebp-8h]
+ 
+@@ -1148,8 +1154,8 @@
+     int count; // [esp+8h] [ebp-4h]
+ 
+ #ifdef BO1_LOCAL_MODULES
+-    if(CL_SplitScreenSessionRequested()) {
+-        const int stop=bo1pad::unanimous()?1:0;
++    if(NexoLan::hosting() || CL_SplitScreenSessionRequested()) {
++        const int stop=!NexoLan::hosting() && bo1pad::unanimous()?1:0;
+         if(cl_paused->current.integer!=stop)Dvar_SetInt((dvar_s*)cl_paused,stop);
+         if(sv_paused->current.integer!=stop) Dvar_SetInt((dvar_s*)sv_paused,stop);
+         return stop;
+--- a/src/client/splitscreen_session.cpp
++++ b/src/client/splitscreen_session.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include "bo1_lan.h"
+ #endif
+ #include "splitscreen.h"
+ #include <qcommon/common.h>
+@@ -200,14 +201,17 @@
+     Dvar_SetBoolByName("playlist_enabled", false);
+     Dvar_SetIntByName("party_maxlocalplayers", N4_Count());
+ #ifdef KISAK_SP
+-    Dvar_SetIntByName("sv_maxclients", N4_Count());
++#ifdef BO1_LOCAL_MODULES
++    if (!NexoLan::hosting())
++#endif
++        Dvar_SetIntByName("sv_maxclients", N4_Count());
+     Dvar_SetBoolByName("zombiemode", true);
+     Dvar_SetBoolByName("ui_zombiemode", true);
+ #else
+     if (Dvar_GetInt("sv_maxclients") < N4_Count()) Dvar_SetIntByName("sv_maxclients", N4_Count());
+     Dvar_SetStringByName("g_gametype", const_cast<char *>(Dvar_GetString("ui_gametype")));
+ #ifdef BO1_LOCAL_MODULES
+-    SplitBots::current = SplitBots::selection(N4_Count(), Dvar_GetString("ui_gametype"));
++    SplitBots::current = NexoLan::hosting() ? SplitBots::Plan{} : SplitBots::selection(N4_Count(), Dvar_GetString("ui_gametype"));
+ #endif
+     // Killcam presentation still shares the loaded world in this prototype.
+     Dvar_SetBoolByName("scr_game_allowkillcam", false);
+--- a/src/server_mp/sv_bot_mp.cpp
++++ b/src/server_mp/sv_bot_mp.cpp
+@@ -1,6 +1,7 @@
+ #include "sv_bot_mp.h"
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
+ #include <client/bo1_split_bots.h>
++#include <client/bo1_lan.h>
+ #include <client/splitscreen.h>
+ #endif
+ #include <server/server.h>
+@@ -44,9 +45,9 @@
+     if (!privateMatch && !ownsManagedSettings)
+         return;
+ #ifdef BO1_LOCAL_MODULES
+-    if (privateMatch && CL_SplitScreenSessionRequested())
+-    {
+-        const auto bots = SplitBots::match();
++    if (privateMatch && (NexoLan::hosting() || CL_SplitScreenSessionRequested()))
++    {
++        const auto bots = NexoLan::hosting() ? SplitBots::Plan{} : SplitBots::match();
+         Dvar_SetIntByName("scr_bots_managed_all", bots.total);
+         Dvar_SetIntByName("scr_bots_managed_axis", 0);
+         Dvar_SetIntByName("scr_bots_managed_allies", 0);
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -25,6 +25,7 @@
+ #include <client/cl_keys.h>
+ #include <client/cl_gamepad.h>
+ #include <client/bo1_caption_text.h>
++#include <client/bo1_lan.h>
+ #include <universal/dvar.h>
+ #include <database/db_registry.h>
+ #include <client/screen_placement.h>
+@@ -41,7 +42,7 @@
+ #endif
+ 
+ #ifdef BO1_LOCAL_MODULES
+-namespace bo1pad {void freeze();}
++namespace bo1pad {void freeze(); int lanSeats();}
+ extern unsigned splitSoundMarkers;
+ static bool routesChecked;
+ unsigned splitAudioShotUntil;
+@@ -49,6 +50,7 @@
+ namespace
+ {
+     bool zombieSelection;
++    const char *const lanButton = "nexo_lan_party";
+     const char *const guestButton = "kisak_split_screen";
+     struct Button
+     {
+@@ -113,6 +115,12 @@
+         Dvar_SetStringByName("ui_gametype", gametype);
+ #endif
+ #ifdef BO1_LOCAL_MODULES
++        const int local = bo1pad::lanSeats();
++        if (local) {
++            if (local > 1) bo1pad::freeze();
++            NexoLan::start(selected, local);
++            return true;
++        }
+         bo1pad::freeze();
+ #endif
+         return CL_SplitScreenStartMap(selected);
+@@ -186,7 +194,7 @@
+         splitLobby = nullptr;
+     }
+ 
+-    bool OpenSplitLobby(UiContext *dc)
++    bool OpenSplitLobby(UiContext *dc, bool lan=false)
+     {
+         RestorePrivateLobby(dc);
+         int slot = -1;
+@@ -212,7 +220,7 @@
+             copy.items.push_back(item);
+         }
+ #ifdef BO1_LOCAL_MODULES
+-        splitLayout(copy);
++        splitLayout(copy,lan);
+ #endif
+         copy.menu.items = copy.items.data();
+         copy.menu.itemCount = static_cast<int>(copy.items.size());
+@@ -233,11 +241,13 @@
+         return Menus_OpenByName(0, dc, "menu_xboxlive_privatelobby") != 0;
+     }
+ 
+-    void AddMainMenuRow(menuDef_t *menu)
++    void AddMainMenuRow(menuDef_t *menu, bool lan=false)
+     {
++        const auto buttonName=lan ? lanButton : guestButton;
++        const char *caption=lan ? "LAN PARTY" : "@MENU_SPLIT_SCREEN_CAPS";
+         if (!Named(menu->window.name, "main_text")) return;
+         for (int i = 0; i < menu->itemCount; ++i)
+-            if (Named(menu->items[i]->window.name, guestButton)) return;
++            if (Named(menu->items[i]->window.name, buttonName)) return;
+         const itemDef_s *play = nullptr;
+         for (int i = 0; i < menu->itemCount; ++i)
+             if (menu->items[i]->type == 3 && menu->items[i]->typeData.textDef
+@@ -247,7 +257,8 @@
+         FrontRow &row = frontRows.back();
+         rectDef_s rect = play->window.rectClient;
+         const float step = rect.h;
+-        rect.y += step;
++        const float offset=lan?2*step:step;
++        rect.y += offset;
+         // The enabled Play row is backing -> focus box -> white button ->
+         // black focused label. Preserve the native draw order and appearance.
+         int at = 0;
+@@ -267,7 +278,7 @@
+             const auto *source = menu->items[i];
+             row.layers.emplace_back();
+             auto &layer = row.layers.back();
+-            CopyItem(layer, source, menu, step);
++            CopyItem(layer, source, menu, offset);
+             auto *item = &layer.item;
+             if (source == play)
+             {
+@@ -277,7 +288,7 @@
+                 item = &row.button.item;
+                 item->typeData.textDef = &row.button.text;
+                 row.button.text.textTypeData.focusItemDef = &row.button.focus;
+-                item->window.name = guestButton;
++                item->window.name = buttonName;
+                 row.button.actionEvent.name = "action";
+                 row.button.actionEvent.next = &row.button.focusEvent;
+                 row.button.focusScript.action = "play uin_navigation_over ; setLocalVarInt ui_highlight 0 ; "
+@@ -305,7 +316,7 @@
+             item->window.dynamicFlags[0] = (item->window.dynamicFlags[0] & ~2) | 4;
+             if (Item_IsTextDefType(item) && item->typeData.textDef)
+             {
+-                item->typeData.textDef->text = "@MENU_SPLIT_SCREEN_CAPS";
++                item->typeData.textDef->text = caption;
+                 item->typeData.textDef->textExpData = nullptr;
+             }
+             row.rowItems.push_back(item);
+@@ -323,7 +334,7 @@
+         }
+         row.layers.emplace_back();
+         auto &dimmed = row.layers.back();
+-        CopyItem(dimmed, dimmedLabel ? dimmedLabel : play, menu, step);
++        CopyItem(dimmed, dimmedLabel ? dimmedLabel : play, menu, offset);
+         dimmed.item.window.name = "kisak_split_screen_dimmed";
+         dimmed.item.window.staticFlags |= 0x100000;
+         dimmed.item.window.dynamicFlags[0] = (dimmed.item.window.dynamicFlags[0] & ~2) | 4;
+@@ -338,7 +349,7 @@
+         dimmed.item.forecolorAExp = {};
+         dimmed.item.showBits = 0;
+         dimmed.item.hideBits = ~0ULL;
+-        dimmed.text.text = "@MENU_SPLIT_SCREEN_CAPS";
++        dimmed.text.text = caption;
+         dimmed.text.textExpData = nullptr;
+         dimmed.text.textTypeData.focusItemDef = nullptr;
+         row.rowItems.push_back(&dimmed.item);
+@@ -470,6 +481,13 @@
+         if (menu->items[i]->type == 3 && Named(menu->items[i]->window.name, "online_button2")
+             && menu->items[i]->typeData.textDef) { source = menu->items[i]; break; }
+     if (!source) return;
++    const int baseCount=menu->itemCount;
++#ifdef BO1_LOCAL_MODULES
++    const int extras=2;
++#else
++    const int extras=1;
++#endif
++    for(int extra=1;extra<=extras;++extra) {
+     frontRows.emplace_back();
+     auto &row = frontRows.back();
+     row.items.assign(menu->items, menu->items + menu->itemCount);
+@@ -484,7 +502,7 @@
+     events.leaveEvent.name = "leaveFocus";
+     events.leaveEvent.eventScript = &events.leaveScript;
+     const auto &solo = source->window.rectClient;
+-    for (int i = 0; i < menu->itemCount; ++i)
++    for (int i = 0; i < baseCount; ++i)
+     {
+         const auto *layer = menu->items[i];
+         const auto &rect = layer->window.rectClient;
+@@ -492,14 +510,14 @@
+         if ((!button && layer->type != 0) || rect.x != solo.x || rect.y != solo.y || rect.w != solo.w || rect.h != solo.h)
+             continue;
+         auto &copy = row.layers.emplace_back();
+-        CopyItem(copy, layer, menu, solo.h);
++        CopyItem(copy, layer, menu, extra*solo.h);
+         auto &item = copy.item;
+         item.window.dynamicFlags[0] = (item.window.dynamicFlags[0] & ~2) | 4;
+         if (button)
+         {
+-            item.window.name = guestButton;
++            item.window.name = extra==2?lanButton:guestButton;
+             item.onEvent = &events.actionEvent;
+-            copy.text.text = "@MENU_SPLIT_SCREEN_CAPS";
++            copy.text.text = extra==2?"LAN PARTY":"@MENU_SPLIT_SCREEN_CAPS";
+             copy.text.textExpData = nullptr;
+         }
+         else
+@@ -512,8 +530,12 @@
+     }
+     menu->items = row.items.data();
+     menu->itemCount = static_cast<int>(row.items.size());
++    }
+ #else
+     AddMainMenuRow(menu);
++#ifdef BO1_LOCAL_MODULES
++    AddMainMenuRow(menu,true);
++#endif
+ #endif
+ }
+ 
+@@ -575,6 +597,12 @@
+ bool UI_SplitScreenHandleEvent(int localClientNum, UiContext *dc, itemDef_s *item, const char *event)
+ {
+     if (localClientNum || !item || !Named(event, "action")) return false;
++#ifdef BO1_LOCAL_MODULES
++    if (Named(item->window.name,lanButton)) {
++        bo1pad::Party::enter(bo1pad::Party::Page::Home);
++        return true;
++    }
++#endif
+ #if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
+     if (splitLobby && item->parent==&splitLobby->menu) {
+         if (!splitLobby->editing && HasAction(item,"open cac_main") && bo1pad::classSeat<0)
+@@ -683,7 +711,7 @@
+     {
+         if (Named(item->window.name, "kisak_split_screen_dimmed"))
+             return Dvar_GetInt("ui_flyoutHasFocus") == 0;
+-        if ((Named(item->window.name, guestButton) || Named(item->window.name, "kisak_split_screen_focus")
++        if ((Named(item->window.name, guestButton) || Named(item->window.name, lanButton) || Named(item->window.name, "kisak_split_screen_focus")
+                 || Named(item->window.name, "kisak_split_screen_backing"))
+             && Dvar_GetInt("ui_flyoutHasFocus") != 0)
+             return true;
+@@ -697,7 +725,7 @@
+                 if (layer == item)
+                 {
+                     for (const auto *button : row.rowItems)
+-                        if (Named(button->window.name, guestButton) && Window_HasFocus(contextIndex, &button->window))
++                        if ((Named(button->window.name, guestButton) || Named(button->window.name,lanButton)) && Window_HasFocus(contextIndex, &button->window))
+                             return false;
+                     return true;
+                 }
+@@ -1054,6 +1082,51 @@
+     static int step=0;
+     static DWORD when=0;
+     const DWORD now=GetTickCount();
++#ifdef BO1_LOCAL_MODULES
++    if(step==96 && Named(scenario,"lan")){
++        if(clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE &&
++           !Com_IsMenuLevel(nullptr)){
++            static unsigned live=now;
++#ifdef KISAK_MP
++            static unsigned nextPress=0;
++            if(now-live>850 && now>=nextPress && menu && (Named(name,"team_marinesopfor") ||
++               !std::strncmp(name,"class",5) || !std::strncmp(name,"changeclass",11))){
++                nextPress=now+750;
++                if(Named(name,"team_marinesopfor")){
++                    for(int i=0;i<menu->itemCount;++i)
++                        if(Named(menu->items[i]->window.name,"auto_assign")){
++                            Item_RunEventScript(0,dc,menu->items[i],"action");
++                            break;
++                        }
++                }else{
++                    UI_KeyEvent(0,K_ENTER,1);UI_KeyEvent(0,K_ENTER,0);
++                }
++            }
++#endif
++            static bool shot=false;
++            if(!shot && now-live>9000){
++                BO1_Trace("LAN active snapshot");
++                BO1_CaptureMenu("lan_active");
++                shot=true;
++            }
++            static bool late=false;
++            if(!late && now-live>18500){
++                char line[160];
++                std::snprintf(line,sizeof line,"LAN playing slot=%d health=%d type=%d time=%d",
++                    clients[0].snap.ps.clientNum,clients[0].snap.ps.stats[0],clients[0].snap.ps.pm_type,clients[0].snap.serverTime);
++                BO1_Trace(line);BO1_CaptureMenu("lan_playing");late=true;
++            }
++            static bool together=false;
++            if(!together && now-live>38000){
++                BO1_CaptureMenu("lan_together");together=true;
++            }
++            if(now-live>(std::getenv("NEXO_QA_LAN_LONG")?63000u:29000u)){
++                Cbuf_AddText(0,"quit\n");step=102;
++            }
++        }
++        return;
++    }
++#endif
+     if (step==100) {
+ #if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
+         if (bo1pad::preview() && CL_SplitScreenSessionRequested() && !IN_IsForegroundWindow()) {
+@@ -1791,6 +1864,82 @@
+         CL_KeyEvent(0,key,0,stamp);
+     };
+     auto back=[&](){mouse(K_MOUSE2);};
++#ifdef BO1_LOCAL_MODULES
++    if(Named(scenario,"lan")){
++        const auto *test=std::getenv("NEXO_QA_LAN");
++        if(!test)return;
++#ifdef KISAK_SP
++        if(Named(test,"mp")){
++            if(!step && Named(name,"main_text") && action("main_button2",nullptr))++step;
++            return;
++        }
++        if(!step){
++            if(Named(name,"main_text") && action("main_button3",nullptr))++step;
++            return;
++        }
++#else
++        if(!step && Named(name,"main_text"))++step;
++#endif
++        using namespace bo1pad;
++        auto press=[](int k){UI_KeyEvent(0,k,1);UI_KeyEvent(0,k,0);};
++        switch(step){
++        case 1:
++            if(!Named(name,NexoLan::zombies?"main_online":"main_text"))return;
++            BO1_CaptureMenu("lan_root");
++            if(!action(lanButton,nullptr))N4_TestFailure("No LAN row");
++            break;
++        case 2:
++            if(!Party::showing())N4_TestFailure("No LAN menu");
++            BO1_CaptureMenu("lan_home");press(K_ENTER);break;
++        case 3:
++            BO1_CaptureMenu("lan_list");
++            if(std::getenv("NEXO_QA_LAN_JOIN")){
++                if(!NexoLan::servers().count)return;
++                if(std::getenv("NEXO_QA_LAN_DIRECT")){
++                    char ip[32];
++                    NexoLan::servers().rows[0].address.format(ip);
++                    press(K_TAB);
++                    for(char c:ip){if(!c)break;press(c==':'?';':c);}
++                    if(std::strcmp(ip,Party::manual))N4_TestFailure("LAN address input");
++                }
++                press(K_ENTER);step=96;return;
++            }
++            press(K_TAB);break;
++        case 4:
++            if(Party::page!=Party::Page::Direct)N4_TestFailure("No manual LAN page");
++            press(K_ESCAPE);press(K_ESCAPE);press(K_DOWNARROW);press(K_ENTER);break;
++        case 5:
++            if(!visible() || !room.lan){BO1_CaptureMenu("lan_error");N4_TestFailure("No LAN lobby");}
++#ifdef KISAK_SP
++            if(std::getenv("NEXO_QA_LAN_SPLIT")){
++                for(int p:{1,2}){
++                    room.sample(p,true,0);room.sample(p,true,1);room.sample(p,true,0);
++                }
++                press(K_DOWNARROW);press(K_DOWNARROW);
++                press(K_RIGHTARROW);press(K_RIGHTARROW);press(K_DOWNARROW);
++                if(room.waitPlayers!=4 || room.count!=3 || room.focus)N4_TestFailure("LAN mixed roster setup");
++            }
++#endif
++#ifndef KISAK_SP
++            Dvar_SetStringByName("ui_mapname",const_cast<char*>("mp_nuked"));
++            Dvar_SetStringByName("ui_gametype",const_cast<char*>("tdm"));
++#endif
++            break;
++        case 6:
++            BO1_CaptureMenu("lan_room");
++            break;
++        case 7:
++#ifdef KISAK_SP
++            press(K_ENTER);
++#else
++            if(!action(nullptr,"StartListenServer"))N4_TestFailure("LAN start not found");
++#endif
++            if(!NexoLan::hosting())N4_TestFailure("LAN host did not start");
++            step=96;return;
++        }
++        ++step;return;
++    }
++#endif
+ #ifdef KISAK_SP
+     if(std::getenv("BO1_QA_NAV_MP")) {
+         if(step==0 && Named(name,"main_text") && action("main_button2",nullptr))step=1;
+--- a/src/game_mp/g_scr_main_mp.cpp
++++ b/src/game_mp/g_scr_main_mp.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan.h>
++#endif
+ #include <bgame/bg_unlock_policy.h>
+ #include "g_checkpoint_sp.h"
+ #include <cgame/cg_spawn.h>
+@@ -19412,6 +19415,12 @@
+         }
+     }
+ 
++#ifdef BO1_LOCAL_MODULES
++    if (NexoLan::hosting() && !Com_IsMenuLevel(nullptr)) {
++        const int waitFor = NexoLan::expected();
++        if (count < waitFor) count = waitFor;
++    }
++#endif
+     Scr_AddInt(count, SCRIPTINSTANCE_SERVER);
+ }
+ 
+--- a/src/qcommon/dvar_cmds.cpp
++++ b/src/qcommon/dvar_cmds.cpp
+@@ -473,8 +473,17 @@
+     Dvar_ForEach((void (__cdecl *)(const dvar_s *, void *))Dvar_WriteSingleVariable, &f);
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan.h>
++#endif
+ void __cdecl Dvar_WriteSingleVariable(const dvar_s *dvar, int *userData)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (!I_stricmp(dvar->name,"sv_maxclients") && NexoLan::originalCapacity()>0) {
++        FS_Printf(*userData,(char*)"seta sv_maxclients \"%d\"\n",NexoLan::originalCapacity());
++        return;
++    }
++#endif
+     const char *v2; // eax
+     int f; // [esp+0h] [ebp-4h]
+ 
+--- a/src/server_mp/sv_init_mp.cpp
++++ b/src/server_mp/sv_init_mp.cpp
+@@ -1,5 +1,9 @@
+ #include "sv_offline_stats.h"
+ #include "sv_init_mp.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan.h>
++#endif
++
+ #include <client/splitscreen.h>
+ #ifdef KISAK_SP
+ #include "sv_anim_commands_sp.h"
+@@ -556,6 +560,7 @@
+         Dvar_SetBoolByName("g_allowvote", 0);
+ }
+ 
++static int SV_EntityHistoryPerClient(int maxClients);
+ void __cdecl    SV_SpawnServer(int controllerIndex, char *server, int mapIsPreloaded, int savegame)
+ {
+ #ifdef KISAK_NX
+@@ -809,6 +814,14 @@
+         sv.configstrings[i] = SL_GetString_(SCRIPTINSTANCE_SERVER, "", 0, 19);
+     }
+     Dvar_ResetScriptInfo();
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++    if (com_maxclients->current.integer == 4 && svs.snapshotEntities) {
++        const bool lan = NexoLan::hosting() && Com_IsZombieMap(server);
++        svs.numSnapshotEntities = 4 * (lan ? SV_EntityHistoryPerClient(4) : 2688);
++        if (lan) Com_Printf(15, "LAN entity history %d entries (%u bytes each)\n",
++                            svs.numSnapshotEntities, unsigned(sizeof(entityState_s)));
++    }
++#endif
+     svs.nextSnapshotEntities = 0;
+     svs.nextSnapshotClients = 0;
+ #ifdef KISAK_SP
+@@ -1013,6 +1026,16 @@
+ 
+ const int ikStateSize = (int)sizeof(IKState);   // nx-port: was 3680 (x86); 5344 on LP64
+ unsigned __int8 *sv_ikBuf;
++// The frontend and Zombies can reuse the same four-client allocation. Reserve
++// room for LAN here, then select the usable length only when the ring is empty.
++// Sizing and allocation must agree even if the mode changes between maps.
++static int SV_EntityHistoryPerClient(int maxClients)
++{
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++    if (maxClients == 4) return 8192;
++#endif
++    return 2688;
++}
+ char *__cdecl SV_AllocateClientMemory_SizeRequired(int maxLocalClients, int maxClients)
+ {
+     int v3; // [esp+0h] [ebp-Ch]
+@@ -1031,7 +1054,7 @@
+     // = client_t + 32 MatchStates + 2688 entityStates, ...). The same terms as
+     // SV_AllocateClientMemory, from the structs; 0x80 twice is the slack for the
+     // two 128-aligned allocations.
+-    return (char *)((sizeof(client_t) + 32 * sizeof(MatchState) + 2688 * sizeof(entityState_s)) * maxClients
++    return (char *)((sizeof(client_t) + 32 * sizeof(MatchState) + SV_EntityHistoryPerClient(maxClients) * sizeof(entityState_s)) * maxClients
+         + 32 * sizeof(clientState_s) * maxClients * maxClients
+         + 512 * sizeof(cachedSnapshot_t) + 0x80
+         + sizeof(MatchState) * maxClients
+@@ -1066,7 +1089,7 @@
+     svs.numSnapshotMatchStates = 32 * maxClients;
+     svs.snapshotMatchStates = (MatchState *)Hunk_UserAlloc(hunk, sizeof(MatchState) * svs.numSnapshotMatchStates, 16, "svs.snapshotMatchStates");
+     memset(svs.snapshotMatchStates, 0, sizeof(MatchState) * svs.numSnapshotMatchStates);
+-    svs.numSnapshotEntities = 2688 * maxClients;
++    svs.numSnapshotEntities = SV_EntityHistoryPerClient(maxClients) * maxClients;
+     svs.snapshotEntities = (entityState_s *)Hunk_UserAlloc(hunk, sizeof(entityState_s) * svs.numSnapshotEntities, 16, "svs.snapshotEntities");
+     memset(svs.snapshotEntities, 0, sizeof(entityState_s) * svs.numSnapshotEntities);
+     svs.numSnapshotClients = 32 * maxClients * maxClients;

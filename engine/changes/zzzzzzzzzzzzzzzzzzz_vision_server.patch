@@ -1,0 +1,20 @@
+--- a/src/game_mp/g_scr_main_mp.cpp
++++ b/src/game_mp/g_scr_main_mp.cpp
+@@ -12213,7 +12213,16 @@
+     }
+     const int duration = count == 2 ? GScr_VisionTransitionMsec_SP() : 1000;
+     const char *name = Scr_GetString(0, SCRIPTINSTANCE_SERVER);
+-    SV_SetConfigstring(CS_VISIONSET_NIGHT, va("\"%s\" %i", name, duration));
++    // SP and Zombies look up the vision by player number, including late joins.
++    // Publish all slots together. A later player-specific change edits its own key.
++    char config[1024] = {};
++    for (int client = 0; client < com_maxclients->current.integer; ++client)
++    {
++        const char *value = va("\"%s\" %i", name, duration);
++        char *key = va("%i", client);
++        Info_SetValueForKey(config, key, value);
++    }
++    SV_SetConfigstring(CS_VISIONSET_NIGHT, config);
+ #else
+     char *v0; // eax
+     int NumParam; // [esp+0h] [ebp-1Ch]

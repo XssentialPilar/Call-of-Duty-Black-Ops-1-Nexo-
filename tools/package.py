@@ -5,6 +5,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+if __package__:
+    from . import prepare_dtls
+else:
+    import prepare_dtls
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -12,10 +16,31 @@ def copy(src, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(src, dest)
 
+def license_text(sdk):
+    if not prepare_dtls.sdk_ready(sdk):
+        sys.exit(f"Missing or incomplete Mbed TLS {prepare_dtls.VERSION} SDK and notices at {sdk}")
+    sections = [
+        (PROJECT / "LICENSE").read_bytes(),
+        f"Mbed TLS {prepare_dtls.VERSION}\nCopyright The Mbed TLS Contributors\n"
+        f"{prepare_dtls.URL}{prepare_dtls.ARCHIVE}\n"
+        "Nexo uses Mbed TLS and its bundled third-party code under Apache-2.0.\n"
+        "The following upstream license file includes both upstream license options.".encode("utf-8"),
+        (sdk / "LICENSE").read_bytes(),
+        f"TF-PSA-Crypto {prepare_dtls.PSA}\nCopyright The Mbed TLS Contributors\nApache-2.0".encode("utf-8"),
+        (sdk / "TF-PSA-Crypto.LICENSE").read_bytes(),
+        b"Project Everest\nCopyright 2016-2018 INRIA and Microsoft Corporation\n"
+        b"Copyright (c) INRIA and Microsoft Corporation. All rights reserved.",
+        (sdk / "everest.md").read_bytes(),
+        b"p256-m\nCopyright The Mbed TLS Contributors",
+        (sdk / "p256-m.md").read_bytes(),
+    ]
+    return b"\n\n".join(sections)
+
 def build(out, deps):
     package = out / "package"
     if package.exists():
         sys.exit("Use an output folder without a previous package directory.")
+    notices = license_text(out / "dtls/install")
     manifest = PROJECT / "installer" / "dependencies.sha256"
     checked = []
     for line in manifest.read_text(encoding="utf-8").splitlines():
@@ -43,12 +68,16 @@ def build(out, deps):
             sys.exit("Rebuild in a neutral directory to avoid embedding a Windows profile path.")
         copy(f, payload / "BlackOps.exe" if name.endswith(".exe") else module / name)
     copy(out / "engine/src/steam/redistributable_bin/steam_api.dll", module / "steam_api.dll")
-    copy(PROJECT / "LICENSE", module / "LICENSE.txt")
+    notices += b"\n\n" + (PROJECT / "docs/controller-notices.txt").read_bytes()
+    notices += b"\n\nlibjuice v1.7.6 (MPL 2.0), unmodified source available at\nhttps://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e\n"
+    notices += (PROJECT / "docs/libjuice-MPL-2.0.txt").read_bytes()
+    (module / "LICENSE.txt").write_bytes(notices)
     for f in (PROJECT / "assets").rglob("*"):
         if f.suffix in (".png", ".txt", ".bgra") and f.is_file():
             copy(f, module / f.relative_to(PROJECT / "assets"))
     subprocess.run([sys.executable, package / "installer/Compilar.py"], check=True)
-    exe = package / "Entrega/Nexo-BO1-1.1.0.exe"
+    # Compilar names the installer after the manifest and verifies both PE versions.
+    exe, = (package / "Entrega").glob("Nexo-BO1-*.exe")
     (exe.parent / "SHA256SUMS.txt").write_bytes(
         (hashlib.sha256(exe.read_bytes()).hexdigest() + "  " + exe.name + "\n").encode("ascii"))
 

@@ -1,0 +1,515 @@
+--- a/src/cgame/cg_visionsets.cpp
++++ b/src/cgame/cg_visionsets.cpp
+@@ -2,6 +2,10 @@
+ #include <client/bo1_zm_end.h>
+ #endif
+ #include "cg_visionsets.h"
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_local.h>
++#include <win32/native4_qa.h>
++#endif
+ #include <server_mp/sv_init_mp.h>
+ #include <universal/com_memory.h>
+ #include <universal/dvar.h>
+@@ -24,6 +28,9 @@
+ #include <gfx_d3d/r_font.h>
+ #include <gfx_d3d/r_rendercmds.h>
+ #include <gfx_d3d/r_exposure.h>
++#include <gfx_d3d/r_globalgfxdata.h>
++#include <database/db_registry.h>
++#include <universal/com_files.h>
+ #include <client/client.h>
+ #ifdef KISAK_SP
+ #include <ui/ui_main.h>
+@@ -720,6 +727,13 @@
+     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+     if ( !GetVisionSet(localClientNum, name, &cgameGlob->visionSetCurrent[mode]) )
+         return 0;
++#ifdef BO1_LOCAL_MODULES
++    if (N4_BackgroundTest() && std::getenv("NEXO_QA_GRAPHICS")) {
++        char line[160];
++        std::snprintf(line, sizeof line, "GFX vision=%.63s mode=%d client=%d", name, (int)mode, localClientNum);
++        BO1_Trace(line);
++    }
++#endif
+     cgameGlob->visionSetLerpData[mode].style = VISIONSETLERP_NONE;
+     return 1;
+ }
+@@ -748,8 +762,12 @@
+             ;
+         if ( idxa == 8 )
+             idxa = 0;
+-        if ( LoadVisionFile(name, &cgameGlob->visionSetPreLoaded[idxa]) )
++        // Never parse into the evicted preset. A partial file would otherwise
++        // inherit whichever night, damage or intro settings occupied this slot.
++        visionSetVars_t staged{};
++        if ( LoadVisionFile(name, &staged) )
+         {
++            cgameGlob->visionSetPreLoaded[idxa] = staged;
+ #ifdef KISAK_SP
+             CopyVisionVars_SP(resultSettings, &cgameGlob->visionSetPreLoaded[idxa]);
+ #else
+@@ -822,7 +840,9 @@
+ char __cdecl LoadVisionSettingsFromBuffer(const char *buffer, const char *filename, visionSetVars_t *settings)
+ {
+     signed int fieldNum; // [esp+0h] [ebp-5Ch]
+-    unsigned __int8 wasRead[76]; // [esp+4h] [ebp-58h] BYREF
++    unsigned __int8 wasRead[sizeof(visionDefFields)/sizeof(visionDefFields[0])]{};
++    constexpr int fieldCount = sizeof(wasRead);
++    int parsed = 0;
+     const char *token; // [esp+58h] [ebp-4h]
+ 
+     if ( !settings
+@@ -830,7 +850,6 @@
+     {
+         __debugbreak();
+     }
+-    memset(wasRead, 0, 0x44u);
+     Com_BeginParseSession(filename);
+     while ( 1 )
+     {
+@@ -839,7 +858,7 @@
+             break;
+         for ( fieldNum = 0; ; ++fieldNum )
+         {
+-            if ( fieldNum >= 68 )
++            if ( fieldNum >= fieldCount )
+             {
+                 Com_PrintWarning(16, "WARNING: unknown dvar '%s' in file '%s'\n", token, filename);
+                 goto next_var;
+@@ -849,13 +868,40 @@
+         }
+         token = (const char *)Com_ParseOnLine(&buffer);
+         if ( ApplyTokenToField(fieldNum, (char *)token, settings) )
++        {
+             wasRead[fieldNum] = 1;
++            ++parsed;
++        }
+         else
+             Com_PrintWarning(16, "WARNING: malformed dvar '%s' in file '%s'\n", token, filename);
+ next_var:
+         Com_SkipRestOfLine(&buffer);
+     }
+     Com_EndParseSession();
++    if (parsed == 0)
++        return 0;
++    // Fill only omitted fields, from the native baseline in the same zone.
++    // A complete preset takes no extra file lookup. Never recurse on default.
++    if (parsed != fieldCount && I_stricmp(filename, "vision/default.vision"))
++    {
++        visionSetVars_t defaults{};
++        if (LoadVisionFile("default", &defaults))
++        {
++            static_assert(offsetof(visionSetVars_t, name) == 672);
++            auto dst = reinterpret_cast<unsigned char *>(settings);
++            auto src = reinterpret_cast<const unsigned char *>(&defaults);
++            for (int i = 0; i < fieldCount; ++i)
++            {
++                if (wasRead[i]) continue;
++                const auto &field = visionDefFields[i];
++                const size_t bytes = field.fieldType == 0 ? sizeof(bool)
++                    : field.fieldType == 2 ? sizeof(float)*3
++                    : field.fieldType == 3 ? sizeof(float)*4 : sizeof(float);
++                if (field.offset + bytes <= offsetof(visionSetVars_t, name))
++                    memcpy(dst + field.offset, src + field.offset, bytes);
++            }
++        }
++    }
+     return 1;
+ }
+ 
+@@ -978,6 +1024,25 @@
+     return result;
+ }
+ 
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++// Owned by the loaded world's exposure data. Late server strings can
++// replace the live cgs map name while the first frame is being prepared.
++static char s_visionWorld[256]{};
++static bool CG_StaleFrontendVision(const char *name)
++{
++    if (!name || _strnicmp(s_visionWorld, "zombie", 6)) return false;
++    if (_strnicmp(name, "int_frontend_", sizeof("int_frontend_") - 1)
++        && _strnicmp(name, "zombie_frontend_", sizeof("zombie_frontend_") - 1))
++        return false;
++    if (N4_BackgroundTest() && std::getenv("NEXO_QA_GRAPHICS")) {
++        char line[180];
++        std::snprintf(line, sizeof line, "GFX ignored=%.63s in=%.63s", name, s_visionWorld);
++        BO1_Trace(line);
++    }
++    return true;
++}
++#endif
++
+ bool __cdecl CG_VisionSetStartLerp_To(
+                 int localClientNum,
+                 visionSetMode_t mode,
+@@ -987,23 +1052,22 @@
+ {
+     cg_s *cgameGlob; // [esp+8h] [ebp-8h]
+ 
+-    if ( (unsigned int)mode > VISIONSETMODECOUNT
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\cgame\\cg_visionsets.cpp",
+-                    750,
+-                    0,
+-                    "mode not in [0, VISIONSETMODECOUNT]\n\t%i not in [%i, %i]",
+-                    mode,
+-                    0,
+-                    6) )
+-    {
+-        __debugbreak();
+-    }
++    if ( (unsigned int)mode >= VISIONSETMODECOUNT ) return false;
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++    if (mode == VISIONSETMODE_NAKED && CG_StaleFrontendVision(nameTo)) return false;
++#endif
+     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+     if ( duration <= 0 || cgameGlob->visionSetLerpData[mode].style == VISIONSETLERP_UNDEFINED )
+         return VisionSetCurrent(localClientNum, mode, nameTo);
+     if ( !GetVisionSet(localClientNum, nameTo, &cgameGlob->visionSetTo[mode]) )
+         return 0;
++#ifdef BO1_LOCAL_MODULES
++    if (mode == VISIONSETMODE_NAKED && N4_BackgroundTest() && std::getenv("NEXO_QA_GRAPHICS")) {
++        char line[160];
++        std::snprintf(line, sizeof line, "GFX blend=%.63s duration=%d client=%d", nameTo, duration, localClientNum);
++        BO1_Trace(line);
++    }
++#endif
+ #ifdef KISAK_SP
+     CopyVisionVars_SP(&cgameGlob->visionSetFrom[mode], &cgameGlob->visionSetCurrent[mode]);
+ #else
+@@ -1038,6 +1102,9 @@
+     configString = Info_ValueForKey((char *)configString, va("%i", cgameGlob->clientNum));
+ #endif
+     token = Com_Parse(&configString)->token;
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++    if (CG_StaleFrontendVision(token)) return;
++#endif
+     I_strncpyz(cgameGlob->visionNameNaked, token, 64);
+     v1 = Com_Parse(&configString)->token;
+     duration = atoi(v1);
+@@ -1574,6 +1641,10 @@
+         DrawVisionSetDebug(localClientNum, visionChannel);
+     }
+ #endif
++    // An optional effect (e.g. underwater) may be absent from this zone.
++    // Use this map's normal preset instead of stale data from a previous pass.
++    if (!cgameGlob->visionSetLerpData[visionChannel].style)
++        visionChannel = VISIONSETMODE_NAKED;
+     if ( cgameGlob->visionSetLerpData[visionChannel].style )
+     {
+         cgameGlob->refdef.visionset.film.enabled = cgameGlob->visionSetCurrent[visionChannel].filmEnable;
+@@ -1765,13 +1836,49 @@
+ #endif
+ }
+ 
++// XPO is a fixed-size binary table. Do not treat it as a nul-terminated
++// text file or copy a partial table over the current map defaults.
++static bool CG_LoadExposureTable(int client, const char *basename)
++{
++    char path[288];
++    Com_sprintf(path, sizeof path, "exposure/%s.xpo", basename);
++    const char *data = nullptr;
++    void *owned = nullptr;
++    int length = 0;
++    if (useFastFile->current.enabled)
++    {
++        const auto *raw = DB_FindXAssetHeader(ASSET_TYPE_RAWFILE, path, 0, -1).rawfile;
++        if (!raw) return false;
++        length = raw->len;
++        data = raw->buffer;
++    }
++    else
++    {
++        length = FS_ReadFile(path, &owned);
++        data = static_cast<const char *>(owned);
++    }
++    static_assert(sizeof(GfxExposureSettings) == 0xB010);
++    const bool ok = data && length >= static_cast<int>(sizeof(GfxExposureSettings));
++    if (ok)
++        memcpy(&exposureSettings, data, sizeof(exposureSettings));
++    if (owned) FS_FreeFile(owned);
++#ifdef BO1_LOCAL_MODULES
++    if (N4_BackgroundTest() && std::getenv("NEXO_QA_GRAPHICS")) {
++        char line[360];
++        std::snprintf(line, sizeof line, "GFX exposure=%s.xpo client=%d bytes=%d loaded=%d",
++            basename, client, length, int(ok));
++        BO1_Trace(line);
++    }
++#endif
++    return ok;
++}
++
+ void __cdecl CG_InitExposure(int localClientNum, char *mapname)
+ {
+     char *v2; // eax
+     char *v3; // eax
+     const char *basename; // [esp+30h] [ebp-114h]
+     char *r; // [esp+34h] [ebp-110h]
+-    char *fileBuf; // [esp+38h] [ebp-10Ch]
+     char temp[256]; // [esp+3Ch] [ebp-108h] BYREF
+ 
+     v2 = strrchr(mapname, '/');
+@@ -1785,22 +1892,29 @@
+     v3 = strstr(temp, "_geo");
+     if ( v3 )
+         *v3 = 0;
++    // UI viewer supplies a BSP path, gameplay supplies an extensionless name.
++    if (char *extension = strrchr(temp, '.'); extension && !I_stricmp(extension, ".d3dbsp"))
++        *extension = 0;
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++    I_strncpyz(s_visionWorld, temp, sizeof s_visionWorld);
++    if (N4_BackgroundTest() && std::getenv("NEXO_QA_GRAPHICS")) {
++        char line[300];
++        std::snprintf(line, sizeof line, "GFX world=%s", s_visionWorld);
++        BO1_Trace(line);
++    }
++#endif
+     R_SetExposureToDefault();
+-    fileBuf = RawBufferOpen(temp, "exposure/%s.xpo");
+-    if ( !fileBuf && !I_strncmp("so_", mapname, strlen("so_")) )
+-    {
+-        for ( basename = &mapname[strlen("so_")]; *basename && *basename != 95; ++basename )
+-            ;
+-        if ( !*basename )
+-            Com_PrintError(1, "Bad specop level name\n");
+-        Com_sprintf(temp, 0x100u, "%s", basename + 1);
+-        fileBuf = RawBufferOpen(temp, "exposure/%s.xpo");
+-    }
+-    if ( fileBuf )
+-    {
+-        R_LoadExposureData((unsigned int*)fileBuf);
+-        Com_UnloadRawTextFile(fileBuf);
+-    }
++    if (CG_LoadExposureTable(localClientNum, temp)) return;
++    if (!I_strncmp("so_", temp, 3))
++    {
++        basename = strchr(temp + 3, '_');
++        if (basename && basename[1] && CG_LoadExposureTable(localClientNum, basename + 1)) return;
++    }
++    if (CG_LoadExposureTable(localClientNum, "default")) return;
++#ifdef BO1_LOCAL_MODULES
++    if (N4_BackgroundTest() && std::getenv("NEXO_QA_GRAPHICS"))
++        BO1_Trace("GFX exposure=world+volumes");
++#endif
+ }
+ #ifdef KISAK_SP
+ void CG_VisionSetConfigString_LastStand_SP(int localClientNum)
+--- a/src/gfx_d3d/rb_postfx.cpp
++++ b/src/gfx_d3d/rb_postfx.cpp
+@@ -1,5 +1,9 @@
+ #include <bit>
+ #include "rb_postfx.h"
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_local.h>
++#include <win32/native4_qa.h>
++#endif
+ #include "r_dvars.h"
+ #include "r_foliage.h"
+ #include "r_state.h"
+@@ -1120,6 +1124,23 @@
+   D = viewInfo->film.sCurveToeStrength;
+   E = viewInfo->film.sCurveToeNumerator;
+   F = viewInfo->film.sCurveToeDenominator;
++  // Curve normalization at white (8). Never upload NaN/Inf during a
++  // transition with a missing or degenerate set of coefficients.
++  const auto validPositive = [](float x) {
++      return (std::bit_cast<unsigned>(x) & 0x7f800000u) != 0x7f800000u && x > 1.0e-7f;
++  };
++  const float whiteDen = (A * 8.f + B) * 8.f + D * F;
++  const float whiteNum = (A * 8.f + C * B) * 8.f + D * E;
++  if (!validPositive(F) || !validPositive(whiteDen) || !validPositive(D * F)
++      || !validPositive(whiteNum / whiteDen - E / F))
++  {
++      A = r_sCurveShoulderStrength->reset.value;
++      B = r_sCurveLinearStrength->reset.value;
++      C = r_sCurveLinearAngle->reset.value;
++      D = r_sCurveToeStrength->reset.value;
++      E = r_sCurveToeNumerator->reset.value;
++      F = r_sCurveToeDenominator->reset.value;
++  }
+   gfxCmdBufSourceState.input.consts[121][0] = A;
+   gfxCmdBufSourceState.input.consts[121][1] = B;
+   gfxCmdBufSourceState.input.consts[121][2] = D * F;
+@@ -1623,6 +1644,8 @@
+ 
+ void RB_PoisonFX(const GfxViewInfo *viewInfo)
+ {
++    if (!viewInfo->fullSceneViewMesh || !viewInfo->fullSceneViewMesh->width
++        || !viewInfo->fullSceneViewMesh->height || !rgp.poisonFXMaterial) return;
+     float pulse, pulseSmooth;
+     float warpX0, warpY0;
+     float warpX1, warpY1;
+@@ -1715,6 +1738,16 @@
+         (dvisionY / viewInfo->fullSceneViewMesh->height) *
+         viewInfo->poisonFx.curAmount;
+ 
++#ifdef KISAK_SP
++    // The native material has independent warp and double-image controls.
++    // At zero poison strength only the scripted offset remains, in pixels.
++    if (R_UsingDoubleVision(viewInfo))
++    {
++        const auto &dv = viewInfo->doubleVision;
++        dvisionX += dv.direction[0] * dv.motionBlurMagnitude / viewInfo->fullSceneViewMesh->width;
++        dvisionY += dv.direction[1] * dv.motionBlurMagnitude / viewInfo->fullSceneViewMesh->height;
++    }
++#endif
+     /* upload double vision constants */
+     R_UpdateCodeConstant(
+         &gfxCmdBufSourceState,
+@@ -2620,6 +2653,28 @@
+   renderBloomToTexture = RB_CanRenderBloomToTexture(viewInfo);
+ #endif
+   RB_BloomLDR(viewInfo, renderBloomToTexture);
++#ifdef BO1_LOCAL_MODULES
++  static const bool audit = N4_BackgroundTest() && std::getenv("NEXO_QA_GRAPHICS");
++  if (audit) {
++      const auto &v = viewInfo->displayViewport;
++      const auto &f = viewInfo->film;
++      static unsigned counts[4]{};
++      const unsigned slot = (v.x > 0 ? 1u : 0u) + (v.y > 0 ? 2u : 0u);
++      if ((counts[slot]++ % 90u) == 0) {
++          char line[480];
++          std::snprintf(line, sizeof line,
++              "GFX pass=%d,%d,%dx%d client=%d exp=%.4g film=%d sat=%.3g,%.3g,%.3g contrast=%.3g "
++              "curve=%.3g,%.3g,%.3g,%.3g,%.3g,%.3g bloom=%.3g lights=%d shadow=%d dof=%d depth=%d blur=%.3g",
++              v.x, v.y, v.width, v.height, viewInfo->localClientNum, viewInfo->exposureValue.blackPoint[3],
++              int(f.enabled), f.filmSaturation[0], f.filmSaturation[1], f.filmSaturation[2], f.filmContrast[1],
++              f.sCurveShoulderStrength, f.sCurveLinearStrength, f.sCurveLinearAngle, f.sCurveToeStrength,
++              f.sCurveToeNumerator, f.sCurveToeDenominator, viewInfo->bloom.bloomColorScale[0],
++              viewInfo->visibleLightCount, int(viewInfo->dynamicShadowType), int(RB_UsingDepthOfFieldFX(viewInfo)),
++              int(dx.supportsIntZ || viewInfo->needsFloatZ), viewInfo->blurRadius);
++          BO1_Trace(line);
++      }
++  }
++#endif
+   if ( RB_UsingPostEffects(viewInfo) )
+   {
+     RB_GetResolvedScene();
+@@ -2654,7 +2709,11 @@
+       }
+       else
+       {
+-        if ( !RB_UsingPoison(viewInfo) )
++        if ( !RB_UsingPoison(viewInfo)
++#ifdef KISAK_SP
++             && !R_UsingDoubleVision(viewInfo)
++#endif
++           )
+         {
+           if (!RB_UsingDepthOfFieldFX(viewInfo))
+           {
+--- a/src/gfx_d3d/r_init.cpp
++++ b/src/gfx_d3d/r_init.cpp
+@@ -1350,22 +1350,14 @@
+     {
+         depthFormat = formats[formatIndex][0];
+         colorFormat = formats[formatIndex][1];
+-        if ( (!NV_UseShadowNullColorRenderTarget()
+-             || colorFormat != 1280070990
+-             || !(dx.d3d9->CheckDeviceFormat(adapterIndex, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 1, (D3DRESOURCETYPE)1, (D3DFORMAT)1280070990))
+-            && !dx.d3d9->CheckDepthStencilMatch(
+-                        adapterIndex,
+-                        D3DDEVTYPE_HAL,
+-                        D3DFMT_X8R8G8B8,
+-                        colorFormat,
+-                        depthFormat)
+-            && !dx.d3d9->CheckDeviceFormat(
+-                        adapterIndex,
+-                        D3DDEVTYPE_HAL,
+-                        D3DFMT_X8R8G8B8,
+-                        2u,
+-                        D3DRTYPE_TEXTURE,
+-                        depthFormat) ))
++        // Check each pair, including conventional color surfaces. A valid
++        // depth texture alone does not guarantee a matching render target.
++        if (dx.d3d9->CheckDeviceFormat(adapterIndex, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
++                D3DUSAGE_RENDERTARGET, D3DRTYPE_SURFACE, colorFormat) == D3D_OK
++            && dx.d3d9->CheckDeviceFormat(adapterIndex, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
++                D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, depthFormat) == D3D_OK
++            && dx.d3d9->CheckDepthStencilMatch(adapterIndex, D3DDEVTYPE_HAL,
++                D3DFMT_X8R8G8B8, colorFormat, depthFormat) == D3D_OK)
+         {
+             gfxMetrics.shadowmapFormatPrimary = depthFormat;
+             gfxMetrics.shadowmapFormatSecondary = colorFormat;
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -3,6 +3,9 @@
+ #endif
+ #include <cmath>
+ #include "r_scene.h"
++#ifdef BO1_LOCAL_MODULES
++#include <win32/native4_qa.h>
++#endif
+ #include <EffectsCore/fx_shared_guest.h>
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+ #include <vector>
+@@ -3616,7 +3619,12 @@
+ 
+ void __cdecl R_UpdateExposureValue(refdef_s *refdef)
+ {
+-    R_UpdateCameraExposure(refdef, false);
++    // Match the first frame of every camera. An uninitialized primary
++    // exposure of zero otherwise takes dozens of frames to reach the map
++    // value, while later seats are already at their own target.
++    const bool reset = refdef->playerTeleported || !(refdef->exposure > 0.0f)
++        || !std::isfinite(refdef->exposure);
++    R_UpdateCameraExposure(refdef, reset);
+ }
+ 
+ static void R_UpdateCameraExposure(refdef_s *refdef, bool reset)
+@@ -4036,6 +4044,24 @@
+     if (!sharedGuestView)
+         R_AddEmissiveSpotLight(viewInfo);
+     R_WaitForFXUpdateWorkerCmds();
++#ifdef BO1_LOCAL_MODULES
++    // Reproducible, opt-in QA light. Submit one real world light, then let
++    // every camera cull it normally. Disabled for all ordinary matches.
++    static const bool lightProbe = N4_BackgroundTest() && std::getenv("NEXO_QA_LIGHT")
++        && std::getenv("NEXO_QA_GRAPHICS") && std::getenv("NEXO_QA_LAN");
++    if (lightProbe && !sharedGuestView && !forMissileCamView && refdef->splitscreen)
++    {
++        static int remaining = 240;
++        if (remaining > 0)
++        {
++            --remaining;
++            float position[3];
++            for (int i = 0; i < 3; ++i)
++                position[i] = refdef->vieworg[i] + 64.f * refdef->viewaxis[0][i];
++            R_AddOmniLightToScene(position, refdef->viewaxis, 260, 0.55f, 0.42f, 0.25f);
++        }
++    }
++#endif
+     if (forMissileCamView)
+         VisibleDLights = 0;
+     else if (sharedGuestView)
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1203,7 +1203,11 @@
+                 shot=true;
+             }
+             static bool late=false;
+-            if(!late && now-live>18500 && clients[0].snap.ps.pm_type==0 && clients[0].snap.ps.stats[0]>0){
++            static unsigned spawned=0;
++            if(clients[0].snap.ps.pm_type!=0 || clients[0].snap.ps.stats[0]<=0)spawned=0;
++            else if(!spawned)spawned=now;
++            // The first spawn snapshot can precede the last loading frame.
++            if(!late && now-live>18500 && spawned && now-spawned>=1800){
+                 char line[160];
+                 std::snprintf(line,sizeof line,"LAN playing slot=%d health=%d type=%d time=%d",
+                     clients[0].snap.ps.clientNum,clients[0].snap.ps.stats[0],clients[0].snap.ps.pm_type,clients[0].snap.serverTime);
+--- a/src/server_mp/sv_init_mp.cpp
++++ b/src/server_mp/sv_init_mp.cpp
+@@ -1047,7 +1047,10 @@
+ static int SV_EntityHistoryPerClient(int maxClients)
+ {
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+-    if (maxClients == 4) return 8192;
++    // Four players in Kino can write ~1,612 entity states per server
++    // tick. Keep 30 such ticks, including a slow client frame, within
++    // the existing packet history. The wire format is unchanged.
++    if (maxClients == 4) return 12288;
+ #endif
+     return 2688;
+ }

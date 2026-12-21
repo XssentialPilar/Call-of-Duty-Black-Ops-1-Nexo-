@@ -1,0 +1,193 @@
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -25,6 +25,7 @@
+ #include <ragdoll/ragdoll_controller.h>
+ #include "r_drawsurf.h"
+ #include "r_light.h"
++#include "r_utils.h"
+ #include "r_draw_method.h"
+ #include "r_dobj_skin.h"
+ #include <xanim/xmodel_utils.h>
+@@ -3727,6 +3728,57 @@
+     return -1;
+ }
+ 
++// Guest passes share the scene with P1. Use their own frustum and shader
++// constants without writing scene.isAddedLightCulled or the shadow lists.
++static int R_SelectGuestOmniLights(GfxViewInfo *view, const float *origin)
++{
++    // R_SetDLightsConstants packs three omni lights into the material shaders.
++    constexpr int slots = 3;
++    const int limit = r_dlightLimit->current.integer < slots ? r_dlightLimit->current.integer : slots;
++    const float exposure = view->exposureRemap.remapMul[0];
++    if (limit <= 0 || gfxDrawMethod.drawScene != GFX_DRAW_SCENE_STANDARD
++        || !(exposure > 0.0f) || !std::isfinite(exposure))
++        return 0;
++
++    const auto &camera = dpvsGlob.views[scene.dpvs.localClientNum][0];
++    const GfxLight *selected[slots];
++    float scores[slots];
++    int count = 0;
++    for (int i = 0; i < scene.addedLightCount; ++i)
++    {
++        const GfxLight &light = scene.addedLight[i];
++        if (light.type != GFX_LIGHT_TYPE_OMNI || !(light.radius > 0.0f)
++            || R_CullPointAndRadius(light.origin, light.radius, camera.frustumPlanes, camera.frustumPlaneCount))
++            continue;
++
++        // Match R_LightImportanceGreaterEqual, using this camera's origin.
++        // Keep earlier lights on ties and copy only the final selection.
++        const float radiusSq = light.radius * light.radius;
++        if (!(radiusSq > 0.0f) || !std::isfinite(radiusSq))
++            continue;
++        const float score = Vec3DistanceSq(light.origin, origin) / radiusSq;
++        if (!std::isfinite(score))
++            continue;
++        int pos = 0;
++        while (pos < count && scores[pos] <= score)
++            ++pos;
++        if (pos == limit)
++            continue;
++        if (count < limit)
++            ++count;
++        for (int j = count - 1; j > pos; --j)
++        {
++            scores[j] = scores[j - 1];
++            selected[j] = selected[j - 1];
++        }
++        scores[pos] = score;
++        selected[pos] = &light;
++    }
++    for (int i = 0; i < count; ++i)
++        view->visibleLights[i] = *selected[i];
++    return count;
++}
++
+ static void R_SelectViewShadowMaps(GfxViewInfo *viewInfo, bool sharedGuestView)
+ {
+     if (sharedGuestView)
+@@ -3984,8 +4036,10 @@
+     if (!sharedGuestView)
+         R_AddEmissiveSpotLight(viewInfo);
+     R_WaitForFXUpdateWorkerCmds();
+-    if ( forMissileCamView || sharedGuestView )
++    if (forMissileCamView)
+         VisibleDLights = 0;
++    else if (sharedGuestView)
++        VisibleDLights = R_SelectGuestOmniLights(viewInfo, viewParmsDraw->origin);
+     else
+         VisibleDLights = R_GetVisibleDLights(viewInfo->visibleLights);
+     viewInfo->visibleLightCount = VisibleDLights;
+@@ -4132,9 +4186,11 @@
+     }
+     
+     R_SortAllStaticModelSurfacesCamera();
+-    R_GetLightSurfs(viewInfo->visibleLights, viewInfo->visibleLightCount);
+     if (!sharedGuestView)
++    {
++        R_GetLightSurfs(viewInfo->visibleLights, viewInfo->visibleLightCount);
+         R_GetPointLightShadowSurfs(viewInfo, scene.visLightShadow, viewInfo->visibleLights, viewInfo->visibleLightCount);
++    }
+     if ( viewInfo->visibleLightCount )
+         R_SetDLightsConstants(&viewInfo->input, viewInfo, viewInfo->visibleLights, viewInfo->visibleLightCount);
+     else
+@@ -4246,7 +4302,8 @@
+             DrawLightDebug(viewInfo, &viewInfo->visibleLights[j], colorGreen);
+     }
+     pointLightCount = 0;
+-    if ( r_dlightLimit->current.integer && gfxDrawMethod.drawScene == GFX_DRAW_SCENE_STANDARD && !forMissileCamView )
++    if (!sharedGuestView && r_dlightLimit->current.integer
++        && gfxDrawMethod.drawScene == GFX_DRAW_SCENE_STANDARD && !forMissileCamView)
+     {
+         PROF_SCOPED("emit dlight surfs");
+         pointLightCount = R_EmitPointLightPartitionSurfs(
+@@ -5111,8 +5168,9 @@
+     float diffuseColor[4] = {};  // [1..3]=omni B-diffuse
+ 
+     // ---- Spot-light scratch (only populated if a spot is processed) ----
+-    float lightAttentuation[4] = {};                          // [0]=L.attenuation[3], [1..3]=pos view-rel
+-    float lightDir[3]          = {};                          // = L.attenuation[0..2]
++    bool hasSpot = false;
++    float spotOrigin[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
++    float spotAttenuation[4] = {};
+     float specularColor[3]     = {};                          // = L.diffuseColor * diffuseScale
+     float lightOrigin[4]       = { 1.0f, 0.0f, 0.0f, 0.0f };  // [2..3] = spec[0..1] scaled
+     float v60                  = 0.0f;                        // = spec[2] scaled
+@@ -5168,17 +5226,18 @@
+         {
+             iassert(L.type == GFX_LIGHT_TYPE_SPOT);
+ 
++            hasSpot = true;
+             spotDef = L.def;
+ 
+-            lightAttentuation[1] = L.origin[0] - viewInfo->cullViewInfo.viewParms.origin[0];
+-            lightAttentuation[2] = L.origin[1] - viewInfo->cullViewInfo.viewParms.origin[1];
+-            lightAttentuation[3] = L.origin[2] - viewInfo->cullViewInfo.viewParms.origin[2];
++            spotOrigin[0] = L.origin[0] - viewInfo->cullViewInfo.viewParms.origin[0];
++            spotOrigin[1] = L.origin[1] - viewInfo->cullViewInfo.viewParms.origin[1];
++            spotOrigin[2] = L.origin[2] - viewInfo->cullViewInfo.viewParms.origin[2];
+             lightCosHalfFovOuter = L.radius;
+ 
+-            lightDir[0] = L.attenuation[0] + 1.5287891e-5f;  // ~2^-16 epsilon
+-            lightDir[1] = L.attenuation[1];
+-            lightDir[2] = L.attenuation[2];
+-            lightAttentuation[0] = L.attenuation[3];
++            spotAttenuation[0] = L.attenuation[0] + 1.5287891e-5f;  // ~2^-16 epsilon
++            spotAttenuation[1] = L.attenuation[1];
++            spotAttenuation[2] = L.attenuation[2];
++            spotAttenuation[3] = L.attenuation[3];
+ 
+             lightCosHalfFovInner = L.dir[0];
+             spotShadowFade       = L.dir[1];
+@@ -5239,6 +5298,14 @@
+     R_SetInputCodeConstant(input, CONST_SRC_CODE_GLIGHT_BLUES,
+                            diffuseColor[1], diffuseColor[2], diffuseColor[3], blues[0]);
+ 
++    // Omni-only passes have no spot radius or cone to invert. Leave both
++    // spot samplers in the same state as a pass without dynamic lighting.
++    if (!hasSpot)
++    {
++        R_SetDLightsConstantsDefaults(input);
++        return;
++    }
++
+     // ===== Bind spot attenuation image (codeImages[17]) =====
+     if (spotDef)
+     {
+@@ -5296,8 +5363,7 @@
+         R_SetInputCodeImageSamplerState(input, 7u, 0x62u);
+     }
+ 
+-    // ===== DLIGHT_ATTENUATION (slot 0x95) — actually the spot direction =====
+-    R_SetInputCodeConstantFromVec4(input, CONST_SRC_CODE_DLIGHT_ATTENUATION, lightDir);
++    R_SetInputCodeConstantFromVec4(input, CONST_SRC_CODE_DLIGHT_ATTENUATION, spotAttenuation);
+ 
+     // ===== DLIGHT_FALLOFF (slot 0x96) — outer/inner slope+bias =====
+     // Outer edge spans falloff[0] -> falloff[2]; inner edge spans falloff[3] -> falloff[1].
+@@ -5322,7 +5388,7 @@
+     // ===== DLIGHT_SPOT_MATRIX_0..3 (slots 0x97-0x9A) — spot view*proj =====
+     // 1. Transform light position through the spot's view matrix; the result replaces the
+     //    view matrix's translation row (row 3).
+-    MatrixTransformVector44(&lightAttentuation[1],
++    MatrixTransformVector44(spotOrigin,
+                             (const float (*)[4])viewMatrix,
+                             viewMatrix[3]);
+     // 2. Negate the xyz of that translation row (leave w alone).
+@@ -5346,7 +5412,7 @@
+ 
+     // ===== DLIGHT_POSITION (slot 0x92) — xyz = pos rel view, w = 1/r^2 =====
+     R_SetInputCodeConstant(input, CONST_SRC_CODE_DLIGHT_POSITION,
+-        lightAttentuation[1], lightAttentuation[2], lightAttentuation[3],
++        spotOrigin[0], spotOrigin[1], spotOrigin[2],
+         1.0f / (lightCosHalfFovOuter * lightCosHalfFovOuter));
+ 
+     // ===== DLIGHT_DIFFUSE (slot 0x93) — specularColor[] really holds scaled diffuse =====
+@@ -5362,7 +5428,7 @@
+                            lightCosHalfFovInner, spotShadowFade, lightRadius, 0.0f);
+ 
+     // ===== DLIGHT_SPOT_FACTORS (slot 0x9C) — cone dot scale/bias, w = shadow fade bits =====
+-    const float spotDotScale = 1.0f / (cutOn - cutOff);
++    const float spotDotScale = cutOn != cutOff ? 1.0f / (cutOn - cutOff) : 0.0f;
+     const float spotDotBias  = -cutOff * spotDotScale;
+     R_SetInputCodeConstant(input, CONST_SRC_CODE_DLIGHT_SPOT_FACTORS,
+                            spotDotScale, spotDotBias, 0.0f, *(float *)&lightExponent);

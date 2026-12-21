@@ -1,0 +1,34 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -2340,7 +2340,9 @@
+             if(Party::page!=Party::Page::Name || Party::Osk::edit.list!=Party::Osk::List::None)
+                 N4_TestFailure("LAN keyboard list exit");
+             BO1_Trace("LAN keyboard layout, list and cursor OK");
+-            if(joining){
++            if(std::getenv("NEXO_QA_GUEST_IDS")){
++                Party::Osk::all();type("NEXO");
++            }else if(joining){
+                 for(int i=0;i<20;i++)press(K_BACKSPACE);
+                 type("D.P");
+             }else{
+@@ -2424,6 +2426,11 @@
+         case 37:
+                 checkMouse();BO1_CaptureMenu("lan_guest");step=38;return;
+         case 38:
++                if(std::getenv("NEXO_QA_GUEST_IDS")){
++                    type("NEXO");press(K_ENTER);type("NEXO");press(K_ENTER);
++                    if(Party::showing())N4_TestFailure("NEXO guest form");
++                    step=6;return;
++                }
+                 type("Guest.2");press(K_ENTER);
+                 if(host()!=2 || reserved(2))N4_TestFailure("Controller ownership guest 3");
+                 type("guest.2");press(K_ENTER);
+@@ -2440,7 +2447,7 @@
+                 for(int p:{1,2,3}){
+                     room.sample(p,true,0);room.sample(p,true,1);room.sample(p,true,0);
+                     if(!Party::guests())N4_TestFailure("MP LAN guest entry");
+-                    type(p==1?"Guest2":p==2?"Guest3":"Guest4");press(K_ENTER);
++                    type(std::getenv("NEXO_QA_GUEST_IDS")?"NEXO":p==1?"Guest2":p==2?"Guest3":"Guest4");press(K_ENTER);
+                 }
+                 if(room.count!=4 || Party::showing())N4_TestFailure("MP LAN guest roster");
+                 BO1_Trace("MP LAN four local players");

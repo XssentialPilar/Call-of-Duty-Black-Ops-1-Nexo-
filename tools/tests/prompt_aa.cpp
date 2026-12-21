@@ -1,4 +1,5 @@
 #include "../../engine/overlay/src/gfx_d3d/bo1_prompt_aa.h"
+#include "../../engine/overlay/src/ui/bo1_buttons.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -38,15 +39,17 @@ static int checkLevel(const PixelBytes& art, int n) {
     return changed;
 }
 
-int main(int argc, char **argv) {
-    assert(argc==2);
-    std::ifstream f(argv[1], std::ios::binary);
+static void testBank(const char *path,int first,int end,int expected) {
+    std::ifstream f(path, std::ios::binary);
     assert(f);
     int levels=0, changes=0, touched=0;
-    for (int tile=0; tile<160; ++tile) {
+    for (int tile=first; tile<end; ++tile) {
+        char tag[9];
+        bo1pad::encode(tile,tag);
+        assert(bo1pad::iconId(tag+1)==unsigned(tile));
         PixelBytes art;
         int edges=0;
-        for (int n=tile<52?128:64; n>=4; n/=2) {
+        for (int n=tile<bo1pad::fullTiles || tile>=bo1pad::legacyTiles?128:64; n>=4; n/=2) {
             if (n>=16) {
                 art.resize(n*n*4);
                 f.read(reinterpret_cast<char*>(art.data()), art.size());
@@ -73,6 +76,11 @@ int main(int argc, char **argv) {
         changes+=edges;
         touched+=edges>0;
     }
-    assert(f.peek()==std::char_traits<char>::eof() && levels==852 && changes>0);
-    std::printf("160 tiles, %d levels, %d edge updates on %d tiles. OK\n",levels,changes,touched);
+    assert(f.peek()==std::char_traits<char>::eof() && levels==expected && changes>0);
+    std::printf("%d tiles, %d levels, %d edge updates on %d tiles. OK\n",end-first,levels,changes,touched);
+}
+int main(int argc,char **argv){
+    assert(argc==2 || argc==3);
+    testBank(argv[1],0,bo1pad::legacyTiles,852);
+    if(argc==3)testBank(argv[2],bo1pad::legacyTiles,bo1pad::tiles,1728);
 }

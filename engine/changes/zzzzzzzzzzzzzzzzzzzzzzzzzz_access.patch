@@ -1,0 +1,20 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -407,6 +407,17 @@
+     if(slot || !BO1_Local() || !Named(event,"action") || !item || !item->parent)return false;
+     const char *parent=item->parent->window.name;
+     const char *id=item->window.name;
++    // Only explicit Online selections enter the account panel. LOCAL is a
++    // sibling of Play in MP and must stay independent of an online identity.
++    if(!N4_BackgroundTest() || std::getenv("NEXO_QA_T5")){
++#ifdef KISAK_SP
++        if(Named(parent,"main_online") && Named(id,"online_button1"))
++            return bo1pad::Online::Access::begin(item);
++#else
++        if(Named(parent,"main_text") && !Named(id,guestButton) && HasAction(item,"open live_flyout"))
++            return bo1pad::Online::Access::begin(item);
++#endif
++    }
+     if(Named(parent,"menu_xboxlive") || Named(parent,"live_flyout")){
+         if(Named(id,"directory_zombie_browser") || HasAction(item,"server_browser") ||
+            HasAction(item,"open server_browser_unranked"))return bo1pad::Online::open(0);

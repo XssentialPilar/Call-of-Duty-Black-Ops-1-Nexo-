@@ -1,0 +1,59 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -428,7 +428,6 @@
+ bool BO1_OnlineMenu(int slot, UiContext *dc,const char *name){
+     if(slot || !BO1_Local() || !name || !dc || NexoLan::gameTransportOwned())return false;
+     if(!std::strncmp(name,"server_browser_",15))return bo1pad::Online::open(0);
+-    if(Named(name,"openblops_zombie_host"))return bo1pad::Online::open(1);
+     if(Named(name,"menu_friends") && !bo1pad::room.active)return bo1pad::Online::open(2);
+     return false;
+ }
+@@ -2676,7 +2675,7 @@
+                 mouse(K_F2);step=40;return;
+             }
+             if(std::getenv("BO1_QA_CHART")) {
+-                mouse(K_F1);step=30;return;
++                mouse(K_F1);step=70;return;
+             }
+             if(!action(nullptr,"open options_graphics ;")) return;
+         } else if(step==2) {
+@@ -2794,12 +2793,23 @@
+                 bo1pad::poll();
+                 bo1pad::testDevices(p,false);
+             }
+-        } else if(step>=30 && step<30+bo1pad::pageCount){
+-            static const char *tags[]={"x360","one","series","ps3","ps4","v2","ps5","edge"};
++        } else if(step>=70 && step<70+bo1pad::pageCount){
++            static const char *tags[]={"x360","one","series","ps3","ps4","v2","ps5","edge","switchpro","joycon","switchpro2","joycon2","wiiupro","wiiugamepad","steamdeck","steamcontroller","steamcontroller2"};
+             static_assert(sizeof(tags)/sizeof(*tags)==bo1pad::pageCount);
+-            if(!bo1pad::guideOpen || bo1pad::guideIndex!=step-30)N4_TestFailure("guide page mismatch");
+-            BO1_CaptureMenu(tags[step-30]);
+-            mouse(step==29+bo1pad::pageCount?K_ESCAPE:K_RIGHTARROW);
++            if(!bo1pad::guideOpen || bo1pad::guideIndex!=step-70)N4_TestFailure("guide page mismatch");
++            static bool captured=false;
++            if(!captured){captured=true;BO1_CaptureMenu(tags[step-70]);return;}
++            captured=false;
++            if(step==69+bo1pad::pageCount){
++                mouse(K_F2);
++                if(!bo1pad::guideMore)N4_TestFailure("extra keys");
++                mouse(K_F2);
++                mouse(K_TAB);
++                if(bo1pad::guideIndex!=0)N4_TestFailure("brand wrap");
++                mouse(K_UPARROW);
++                if(bo1pad::guideIndex!=bo1pad::firstPage[3])N4_TestFailure("brand back");
++            }
++            mouse(step==69+bo1pad::pageCount?K_ESCAPE:K_RIGHTARROW);
+         } else if(step==9) BO1_CaptureMenu("speaker");
+         else if(step==10 || (step==11 && !std::getenv("NEXO_QA_SAVE_SKIP"))){
+             for(int k=0;k<menu->itemCount;++k){
+--- a/src/client_mp/cl_cgame_mp.cpp
++++ b/src/client_mp/cl_cgame_mp.cpp
+@@ -967,7 +967,7 @@
+             if(CL_SplitScreenSessionRequested()) {
+                 for(int s=0;s<N4_Count();++s) if(scrPlace==&scrPlaceView[s]){port=N4_Port(s);break;}
+             }
+-            if(port>=0)material=bo1pad::dpadTicket(material,bo1pad::promptFamily(port)!=bo1pad::Xbox);
++            if(port>=0)material=bo1pad::dpadTicket(material,bo1pad::sony(bo1pad::promptFamily(port)));
+         }
+ #endif
+         ScrPlace_ApplyRect(scrPlace, &x, &y, &w, &h, horzAlign, vertAlign);

@@ -32,16 +32,17 @@ static Material *getIcon(unsigned index) {
         DWORD length=GetModuleFileNameA(nullptr,name,MAX_PATH);
         if (!length || length>=MAX_PATH) return nullptr;
         char *slash=strrchr(name,'\\');
-        if (!slash || strcpy_s(slash+1, sizeof name-(slash+1-name),"NexoBO1\\BO1-Prompts.bgra")) return nullptr;
+        if (!slash || strcpy_s(slash+1, sizeof name-(slash+1-name),index>=legacyTiles?"NexoBO1\\BO1-Controls.bgra":"NexoBO1\\BO1-Prompts.bgra")) return nullptr;
         FILE *file=nullptr;
         if (fopen_s(&file,name,"rb") || !file) return nullptr;
-        const int bytes=index<fullTiles ? stride : smallStride;
-        const int side0=index<fullTiles ? 128 : 64;
-        const int supplied=index<fullTiles ? 4 : 3;
+        const bool extra=index>=legacyTiles,hd=extra || index<fullTiles;
+        const int bytes=hd ? stride : smallStride;
+        const int side0=hd ? 128 : 64;
+        const int supplied=hd ? 4 : 3;
         const int levels=supplied+2;
-        const long offset=index<fullTiles ? index*stride : fullTiles*stride+(index-fullTiles)*smallStride;
+        const long offset=extra ? (index-legacyTiles)*stride : index<fullTiles ? index*stride : fullTiles*stride+(index-fullTiles)*smallStride;
         unsigned char data[stride];
-        bool ok=!fseek(file,0,SEEK_END) && ftell(file)==atlasBytes &&
+        bool ok=!fseek(file,0,SEEK_END) && ftell(file)==(extra?controlsBytes:atlasBytes) &&
             !fseek(file,offset,SEEK_SET) && fread(data,1,bytes,file)==bytes;
         fclose(file);
         if (!ok) return nullptr;

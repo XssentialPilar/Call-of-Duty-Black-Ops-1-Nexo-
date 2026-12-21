@@ -1,0 +1,98 @@
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -4,6 +4,7 @@
+ #include "sv_client_mp.h"
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_lan.h>
++#include <client/bo1_guestid.h>
+ #endif
+ #ifdef KISAK_SP
+ #include <deque>
+@@ -837,6 +838,25 @@
+ }
+ #endif
+ 
++#ifdef BO1_LOCAL_MODULES
++// Work on the incoming copy only. Do not rewrite a local profile, or expose
++// a transient name to ClientConnect, scripts, the scoreboard or snapshots.
++static bool SV_ApplyLanGuestId(char *info, int slot)
++{
++    const char *requested = Info_ValueForKey(info, "name");
++    char scratch[NexoLan::maxName + 1];
++    const char *name = NexoLan::GuestId::assigned(requested, slot, scratch);
++    if (name == requested)
++        return true;
++    Info_RemoveKey(info, "name");
++    // The native setter needs room for the separator, key, value and NUL.
++    if (std::strlen(info) + sizeof("\\name\\") + std::strlen(name) > sizeof(svs.clients[0].userinfo))
++        return false;
++    Info_SetValueForKey(info, "name", name);
++    return !std::strcmp(Info_ValueForKey(info, "name"), name);
++}
++#endif
++
+ void __cdecl SV_DirectConnect(netadr_t from)
+ {
+     const char *BuildName; // eax
+@@ -1125,6 +1145,15 @@
+         clients->reliableSequence = 0;
+         Demo_ClientConnected(clients - svs.clients);
+     gotnewcl:
++#ifdef BO1_LOCAL_MODULES
++        // Resolve against the actual server seat, including local split players.
++        if (NexoLan::hosting() && (from.type == NA_LOOPBACK || from.type == NA_IP)
++            && !SV_ApplyLanGuestId(userinfo, static_cast<int>(newcl - svs.clients)))
++        {
++            NET_OutOfBandPrint(NS_SERVER, from, "error\nEXE_CANNOTUSENAME");
++            return;
++        }
++#endif
+         tempslot = newcl->reservedSlot;
+         memset(newcl, 0, sizeof(client_t));
+ #if defined(KISAK_DEDICATED) && defined(OPENBLOPS_NO_STEAM_AUTH)
+@@ -2852,6 +2881,18 @@
+         __debugbreak();
+     }
+     v1 = SV_Cmd_Argv(1);
++#ifdef BO1_LOCAL_MODULES
++    char staged[sizeof(cl->userinfo)];
++    if (NexoLan::hosting() && !cl->bIsTestClient && !cl->bIsDemoClient)
++    {
++        // The client may resend its original profile alias after a settings
++        // change. Use the same seat and keep the old record if it cannot fit.
++        I_strncpyz(staged, v1, sizeof(staged));
++        if (!SV_ApplyLanGuestId(staged, static_cast<int>(cl - svs.clients)))
++            return;
++        v1 = staged;
++    }
++#endif
+     I_strncpyz(cl->userinfo, v1, 1024);
+     SV_UserinfoChanged(cl);
+     ClientUserinfoChanged(cl - svs.clients);
+--- a/src/server_mp/sv_init_mp.cpp
++++ b/src/server_mp/sv_init_mp.cpp
+@@ -2,6 +2,7 @@
+ #include "sv_init_mp.h"
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_lan.h>
++#include <client/bo1_guestid.h>
+ #endif
+ 
+ #include <client/splitscreen.h>
+@@ -914,8 +915,14 @@
+         if(const char *alias=NexoLan::alias(0)){
+             char info[1024];
+             SV_GetUserinfo(0,info,sizeof info);
+-            Info_SetValueForKey(info,"name",alias);
+-            SV_SetUserinfo(0,info);
++            // The carried Zombies host does not go through SV_DirectConnect.
++            char scratch[NexoLan::maxName+1];
++            const char *name=NexoLan::GuestId::assigned(alias,0,scratch);
++            Info_RemoveKey(info,"name");
++            if(std::strlen(info)+sizeof("\\name\\")+std::strlen(name)<=sizeof(info)){
++                Info_SetValueForKey(info,"name",name);
++                SV_SetUserinfo(0,info);
++            }
+         }
+     }
+ #endif

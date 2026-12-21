@@ -1,6 +1,16 @@
 #include "bo1_buttons.h"
+#include <client/bo1_online.h>
+#include <openblops_directory/directory_engine.h>
+#include "bo1_fit.h"
+#include <client/bo1_guestid.h>
+#pragma comment(lib,"Advapi32.lib")
+#include <cgame_mp/cg_main_mp.h>
 #include <client/bo1_screens.h>
 #include <sound/bo1_audio.h>
+#include <sound/snd_bank.h>
+#include <client/bo1_secure.h>
+#include <client/bo1_return.h>
+#include <memory>
 #include "bo1_lobby_metrics.h"
 #include "ui_localvars.h"
 #include <universal/com_files.h>
@@ -18,31 +28,49 @@ void N4_SetRoom(int count,const int *ports);
 #include "bo1_progress.inl"
 #ifdef KISAK_MP
 #include <live/bo1_local_classes.h>
+#include <live/live_stats.h>
+#include <live/live_storage.h>
+#include <client/cl_rank.h>
 #endif
 namespace bo1pad {
 static bool preview() {
-    static const bool active=N4_BackgroundTest() && Named(std::getenv("BO1_MENU_TRACE"),"splitpads");
+    static const bool active=N4_BackgroundTest() && (Named(std::getenv("BO1_MENU_TRACE"),"splitpads") ||
+        (Named(std::getenv("BO1_MENU_TRACE"),"lan") && std::getenv("NEXO_QA_LAN_SPLIT")));
     return active;
 }
-static Family family(int port) {
-    if (port<0 || port>=4) return Xbox;
-    struct Catalog {
-        Family type[4]{};
-        Catalog() {
-            char path[MAX_PATH];
-            if (std::snprintf(path,sizeof path,"%s\\mandos.ini",BO1_Home())>=MAX_PATH) return;
-            for(int p=0;p<4;++p) {
-                char field[]="XInput0",s[32]{};
-                field[6]+=p;
-                GetPrivateProfileStringA("Prompts",field,"Xbox",s,sizeof s,path);
-                if (Named(s,"DS3") || Named(s,"PS3")) type[p]=DS3;
-                else if (Named(s,"DS4") || Named(s,"PS4") || Named(s,"DS4V2") || Named(s,"DualShock 4")) type[p]=DS4;
-                else if (Named(s,"DualSense") || Named(s,"PS5") || Named(s,"DualSense Edge") || Named(s,"Edge")) type[p]=DualSense;
-            }
+// Port-local artwork overrides for drivers which expose a virtual Xbox pad.
+// Never change SDL inputs, seat ownership or identity when previewing artwork.
+constexpr const char *promptKeys[]={"Xbox360","XboxOne","XboxSeries","DS3","DS4","DS4V2","DualSense","Edge",
+    "SwitchPro","JoyCon","SwitchPro2","JoyCon2","WiiUPro","WiiUGamePad","SteamDeck","SteamController","SteamController2"};
+constexpr Family promptTypes[]={Xbox,Xbox,Xbox,DS3,DS4,DS4,DualSense,DualSense,
+    SwitchPro,JoyCon,SwitchPro2,JoyCon2,WiiUPro,WiiUGamePad,SteamDeck,SteamController,SteamController2};
+struct PromptPrefs {
+    char path[MAX_PATH]{};
+    int page[4]={-1,-1,-1,-1};
+    PromptPrefs(){
+        if(std::snprintf(path,sizeof path,"%s\\mandos.ini",BO1_Home())>=MAX_PATH){path[0]=0;return;}
+        for(int p=0;p<4;++p){
+            char field[]="XInput0",s[48]{};field[6]+=p;
+            GetPrivateProfileStringA("Prompts",field,"Auto",s,sizeof s,path);
+            for(int j=0;j<int(sizeof promptKeys/sizeof *promptKeys);++j)if(Named(s,promptKeys[j]))page[p]=j;
+            if(Named(s,"PS3"))page[p]=3;
+            if(Named(s,"PS4") || Named(s,"DualShock 4"))page[p]=4;
+            if(Named(s,"PS5"))page[p]=6;
+            if(Named(s,"DualSense Edge"))page[p]=7;
         }
-    };
-    static const Catalog catalog;
-    return catalog.type[port]==Xbox ? detected(port) : catalog.type[port];
+    }
+    bool save(int p,int index){
+        if(unsigned(p)>=4 || !path[0] || index< -1 || index>=int(sizeof promptKeys/sizeof *promptKeys))return false;
+        char field[]="XInput0";field[6]+=p;
+        if(!WritePrivateProfileStringA("Prompts",field,index<0?"Auto":promptKeys[index],path))return false;
+        page[p]=index;return true;
+    }
+};
+static PromptPrefs &promptPrefs(){static PromptPrefs prefs;return prefs;}
+static Family family(int port){
+    if(unsigned(port)>=4)return Xbox;
+    const auto page=promptPrefs().page[port];
+    return page<0?detected(port):promptTypes[page];
 }
 Family promptFamily(int port){return family(port);}
 // Same order as MW3 Native Split Screen's split_pad_icons.hpp, mapped by T5 key.
@@ -166,7 +194,15 @@ bool binding(int client,const char *cmd,char *out,int bank) {
 }
 
 struct Room {
-    bool active=false, picker=false, needPad=false;
+    bool active=false, picker=false, needPad=false, lan=false;
+    NexoLan::LocalNames aliases{};
+    const char *display(int slot)const{
+        if(!lan)return records::names[records::chosen[slot]];
+        static thread_local char labels[4][NexoLan::maxName+1]{};
+        return NexoLan::GuestId::assigned(aliases.text[slot],slot,labels[slot]);
+    }
+    bool listed=true, joinInProgress=true, needNetwork=false;
+    int waitPlayers=2;
     int count=1, ports[4]={-1,-1,-1,-1}, focus=0;
     bool checked=false;
     Material *previewImage=nullptr;
@@ -183,15 +219,74 @@ struct Room {
         last[p]=held;
         if(k<0 && count<4 && edge==1 && !(held&2)) {
             records::select(count);
+            aliases.text[count][0]=0;
             ports[count++]=p;
             needPad=false;
         } else if(k>0 && (edge&2)) {
-            for(int j=k+1;j<count;++j) {ports[j-1]=ports[j];records::chosen[j-1]=records::chosen[j];}
+            for(int j=k+1;j<count;++j) {
+                ports[j-1]=ports[j];
+                records::chosen[j-1]=records::chosen[j];
+                strcpy_s(aliases.text[j-1],aliases.text[j]);
+            }
             ports[--count]=-1;
-        } else if(k>0 && edge==4) records::rotate(k,count);
+        } else if(!lan && k>0 && edge==4) records::rotate(k,count);
     }
 };
-static Room room;
+static Room room,returnRoom;
+static bool nexoGuest=false;
+// Text, icon materials and input use the same centred menu placement.
+// Never retain a modified placement across a transition or gameplay frame.
+struct PanelCanvas {
+    const ScreenPlacement before;
+    PanelCanvas():before(scrPlaceFull){scrPlaceFull=NexoFit::canvas(before);}
+    ~PanelCanvas(){scrPlaceFull=before;}
+    PanelCanvas(const PanelCanvas&)=delete;
+    PanelCanvas& operator=(const PanelCanvas&)=delete;
+};
+static bool retainedPassword(){
+    return NexoLan::Lobby::host() && NexoLan::Lobby::locked;
+}
+static int waitingPlayers(){
+    if(!room.lan || !NexoLan::Lobby::host())return 0;
+    int count=0;
+    for(auto &v:NexoLan::Lobby::visitors)if(v.present && count+room.count<NexoLan::seats)++count;
+    return count;
+}
+static const char *visitor(int n){
+    for(auto &v:NexoLan::Lobby::visitors)if(v.present && n--==0)return v.player.name;
+    return "";
+}
+// Never pass a password through dvars, console commands, LAN announcements or saves.
+struct LanSecret {
+    static constexpr size_t capacity=1024*1024;
+    std::unique_ptr<char[]> bytes;
+    size_t used=0;
+    const char *get()const{return used?bytes.get():"";}
+    void clear(){
+        if(bytes)SecureZeroMemory(bytes.get(),used+1);
+        bytes.reset();used=0;
+    }
+    bool append(const char *s,size_t n){
+        if(!n || n>capacity-used)return false;
+        if(!bytes)bytes.reset(new(std::nothrow) char[capacity+1]);
+        if(!bytes)return false;
+        std::memcpy(bytes.get()+used,s,n);
+        used+=n;bytes[used]=0;
+        return true;
+    }
+    void erase(){
+        if(!used)return;
+        size_t p=used-1;
+        while(p && (static_cast<unsigned char>(bytes[p])&0xc0)==0x80)--p;
+        SecureZeroMemory(bytes.get()+p,used-p);
+        used=p;
+    }
+    ~LanSecret(){clear();}
+};
+static LanSecret hostSecret;
+// Temporary input ownership only while naming a guest. Never replace primary.
+static int namePort=-1;
+int lanSeats(){return room.lan ? room.count : 0;}
 #ifdef KISAK_MP
 static int classSeat=-1;
 static unsigned classKeys[4]{};
@@ -207,7 +302,7 @@ static bool openClasses(int k) {
     return true;
 }
 static void guestClasses(int k,bool shortcut) {
-    if(!visible() || splitLobby->editing || classSeat>=0 || k<=0)return;
+    if(NexoLan::panel() || !visible() || splitLobby->editing || classSeat>=0 || k<=0)return;
     auto *dc=&UI_GetInfo(0)->uiDC;
     auto &menu=splitLobby->menu;
     for(int i=0;i<menu.itemCount;++i) {
@@ -236,7 +331,7 @@ static void classInput() {
             ((GPad_GetButton(p,GPAD_Y)>.15?2u:0u)|(GPad_GetButton(p,GPAD_A)>.15?1u:0u)):1u;
         unsigned edge=held&~classKeys[p];
         classKeys[p]=held;
-        if(k>0 && edge && visible())guestClasses(k,(edge&2)!=0);
+        if(!NexoLan::panel() && k>0 && edge && visible())guestClasses(k,(edge&2)!=0);
     }
 }
 #endif
@@ -257,6 +352,7 @@ int host() {
 #ifdef KISAK_MP
     if(room.active && classSeat>=0)return room.ports[classSeat];
 #endif
+    if(room.active && namePort>=0 && (preview() || GPad_IsActive(namePort)))return namePort;
     if(room.active) return room.ports[0];
     if(CL_SplitScreenSessionRequested()) return N4_Port(0);
     return primary;
@@ -292,6 +388,7 @@ static int pendingPad=-1;
 void resumePad(int token){pendingPad=token;}
 bool keyboard(bool intentional) {
     if(intentional)pendingPad=-1;
+    if(room.active && NexoLan::panel())return true;
     if(preview() && !std::getenv("BO1_QA_VIRTUAL")) return true;
     if(room.active || CL_SplitScreenSessionRequested()) return host()<0;
     if(intentional && gpad_enabled) selectHost(-1);
@@ -311,6 +408,14 @@ static void write(float x,float y,const char *text,float scale=.30f,bool black=f
     float c[]={v,gold?.72f:v,gold?.28f:v,1.f};
     if(auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale))
         UI_DrawText(&scrPlaceFull,const_cast<char *>(text),256,font,x,y,2,2,scale,c,0);
+}
+static void lanFooter(float x,float right,bool zm){
+    char privacy[12]="Tab",details[12]="F1";
+    const int port=room.ports[0];
+    if(port>=0){label(port,2,privacy);label(port,3,details);}
+    write(x,210,va("%s  Party Privacy",privacy),.31f);
+    if(zm)write(right-84,210,va("%s  LAN Info",details),.31f);
+    if(room.needNetwork)write(x,152,"Connect Ethernet or Wi-Fi to start.",.29f,false,true);
 }
 #include "bo1_screen_menu.inl"
 void clearVotes() {
@@ -346,6 +451,7 @@ static void syncPause(){
 }
 static void vote(int slot) {
     if(!playing() || slot<0 || slot>=N4_Count() || CL_SplitGuestOwnsMenu())return;
+    if(slot && *CL_SplitMenuFocus(slot))return;
     if(slot){menuState(slot,!paused(slot) && openGuest(slot));return;}
     if(paused(0)){
         if(hostMenu())UI_SetActiveMenu(0,UIMENU_NONE);
@@ -501,7 +607,7 @@ static bool connected(int p) {
 static void begin() {
     finishProfiles();
     records::setup();
-    room=Room{};
+    hostSecret.clear();namePort=-1;room=Room{};
     room.active=true;
     if(preview() && std::getenv("BO1_QA_VIRTUAL") && !std::getenv("BO1_QA_MIXED")) {
         room.active=false;
@@ -515,11 +621,24 @@ static void begin() {
 bool reserved(int port) {return port!=host();}
 static bool commit() {
     if (!room.active) return false;
-    room.needPad=room.count<2;
+    room.needPad=!room.lan && room.count<2;
+    if(room.lan)NexoLan::expect((std::max)(room.waitPlayers,room.count));
     for(int k=0;k<room.count;++k)
         if(!connected(room.ports[k])) room.needPad=true;
-    if(room.needPad) return false;
-
+    if(room.needPad)return false;
+    if(room.lan){
+        room.needNetwork=!NexoLan::Lobby::host() && !NexoLan::prepare();
+        if(room.needNetwork)return false;
+        NexoLan::setListed(room.listed && !NexoLan::Ice::active());
+        NexoLan::setJoinInProgress(room.joinInProgress);
+        for(int i=0;i<room.count;i++)if(!NexoLan::validName(room.aliases.text[i]))return false;
+        if(NexoLan::Lobby::host()){
+            if(NexoLan::secureState()!=NexoLan::SecureState::Ready){room.needNetwork=true;return false;}
+        }else if(!NexoLan::secureHost(hostSecret.get())){NexoLan::secureStop();room.needNetwork=true;return false;}
+        hostSecret.clear();
+        returnRoom=room;returnRoom.previewImage=nullptr;returnRoom.checked=false;
+        NexoLan::stage(room.aliases);
+    }
     room.active=false;
     return true;
 }
@@ -598,7 +717,7 @@ bool drawTitle(const char *caption,const float *color) {
     } else {
         auto *press=titleTicket(base,1);
         auto *button=titleTicket(base,2);
-        auto *key=titleTicket(base,family(port)==Xbox?3:4);
+        auto *key=titleTicket(base,3+int(family(port)));
         if(!press || !button || !key)return false;
         UI_DrawHandlePic(&scrPlaceFull,-68,101.5f,47,17,2,2,color,press);
         UI_DrawHandlePic(&scrPlaceFull,-16,97,26,26,2,2,color,key);
@@ -620,6 +739,8 @@ static void drawSeatBadge(int slot,float listX,float centerY) {
 static bool solo,options,aiEnabled;
 static int allies=1,training=1;
 static bool mouseMinus;
+static bool mapRejected=false;
+static unsigned mapRejectedAt=0;
 #include "bo1_zombie_lobby.inl"
 static bool choose(itemDef_s *it) {
     if(!room.active || !zombieSelection || !it->parent || !Named(it->parent->window.name,"levels_zombie")) return false;
@@ -637,6 +758,10 @@ static bool choose(itemDef_s *it) {
             if(!n || n>=sizeof room.map) return true;
             char map[64]{};
             memcpy(map,p,n);
+            if(room.lan && (std::strncmp(map,"zombie_",7) || !CL_SplitScreenCanStartMap(map))){
+                mapRejected=true;mapRejectedAt=GetTickCount();
+                return true;
+            }
             if(CL_SplitScreenCanStartMap(map)) {
                 strcpy_s(room.map,map);
                 room.checked=false;
@@ -694,7 +819,7 @@ static void lobbyPlayers() {
     };
     for(int i=0;i<room.count;++i) {
         const bool warn=!connected(room.ports[i]);
-        row(i,warn?UI_SafeTranslateString("OPENBLOPS_LOCAL_RECONNECT"):records::names[records::chosen[i]],warn);
+        row(i,warn?UI_SafeTranslateString("OPENBLOPS_LOCAL_RECONNECT"):room.display(i),warn);
         if(i>0 && !warn && !splitLobby->editing) {
             char icon[12],hint[64];
             label(room.ports[i],3,icon);
@@ -702,12 +827,14 @@ static void lobbyPlayers() {
             const float scale=.212f;
             const float w=UI_TextWidth(hint,64,font,scale);
             const float start=x+mpListWidth-w-6;
-            if(start>x+nameInset+UI_TextWidth(records::names[records::chosen[i]],64,font,nameScale)+4)
+            if(start>x+nameInset+UI_TextWidth(room.display(i),64,font,nameScale)+4)
                 UI_DrawText(&scrPlaceFull,hint,64,font,start,nameY(rowY(top,i)+rowHeight*.5f,scale,true),
                             2,2,scale,white,0);
         }
     }
-    int next=room.count;
+    const int total=room.count+waitingPlayers();
+    for(int i=room.count;i<total;i++)row(i,va("%s   (LAN)",visitor(i-room.count)),false);
+    int next=total;
     for(int port=0;port<4 && next<4;++port) {
         if(room.seat(port)>=0 || !connected(port)) continue;
         char icon[12]{},join[64]{};
@@ -715,15 +842,23 @@ static void lobbyPlayers() {
         snprintf(join,sizeof join,"Press %s To Play",icon);
         row(next++,join,false);
     }
-    if(next==room.count && next<4)
+    if(next==total && next<4)
         row(next,UI_SafeTranslateString("OPENBLOPS_LOCAL_CONNECT"),room.needPad);
     char text[128];
-    snprintf(text,sizeof text,"%d/4 %s",room.count,UI_SafeTranslateString("OPENBLOPS_LOCAL_PLAYERS"));
+    snprintf(text,sizeof text,room.lan?"%d/16 %s":"%d/4 %s",total,UI_SafeTranslateString("OPENBLOPS_LOCAL_PLAYERS"));
     const float tint[]={.92f,.96f,1,.36f};
     const float width=float(UI_TextWidth(text,128,countFont,.62f));
     UI_DrawText(&scrPlaceFull,text,128,countFont,x+mpListWidth-width,163.5f,2,2,.62f,tint,0);
+
     auto *bar=splitLobby->bar;
     if(bar)UI_DrawHandlePic(&scrPlaceFull,-80,167,right+80,15,2,2,white,bar);
+    if(room.lan && !splitLobby->editing){
+        lanFooter(-80,right,false);
+        char ip[32];NexoLan::address(ip,Dvar_GetInt("net_port"));
+        write(-75,179,NexoLan::Ice::active()?"P2P":room.listed?"OPEN":"UNLISTED",.25f,false,true);
+        write(-20,179,NexoLan::Ice::active()?va("%d PC   /   ICE",NexoLan::Ice::count()):*ip?ip:"No local network",.25f);
+        write(100,179,"Start Match to accept players.",.25f);
+    }
     if(room.ports[0]>=0){
         char a[12];
         label(room.ports[0],0,a);
@@ -738,7 +873,11 @@ static void lobbyPlayers() {
     }
 }
 #endif
+#include "bo1_lan_party.inl"
+#include "bo1_return.inl"
+#include "bo1_online.inl"
 bool mouse(int x,int y) {
+    if(Party::move(x,y) || Online::mouseMove(x,y))return true;
     if(guideOpen || MonitorMenu::state[0].open)return true;
 #ifdef KISAK_MP
     if(classSeat>0)return true;
@@ -746,13 +885,30 @@ bool mouse(int x,int y) {
 #ifdef KISAK_SP
     if(visible() && !room.picker) {
         int i=pointer(x,y);
-        if(i>=0 && i<(solo?3:2)) room.focus=i;
+        Party::hover(i);
+        if(i>=0 && i<(solo?3:2))room.focus=i;
         return true;
     }
 #endif
     return false;
 }
 bool key(int k,int down) {
+    if(Party::key(k,down) || Online::key(k,down))return true;
+    if(room.lan && visible() && !room.picker
+#ifndef KISAK_SP
+        && !splitLobby->editing
+#endif
+    ){
+        const bool privacy=k==K_TAB || k==K_BUTTON_X;
+        bool info=false;
+#ifdef KISAK_SP
+        info=k==K_F1 || k==K_BUTTON_Y;
+#endif
+        if(privacy || info || (k==K_MOUSE1 && down && Party::footerClick(info))){
+            if(down==1)Party::settings(info);
+            return true;
+        }
+    }
     if(!guideOpen && MonitorMenu::hostKey(k,down))return true;
     const ScreenPlacement before=scrPlaceFull;
     if(paused(0))scrPlaceFull=scrPlaceView[0];
@@ -764,7 +920,7 @@ bool key(int k,int down) {
        (k==K_BUTTON_B || k==K_ESCAPE || k==K_MOUSE2))return splitPage(&UI_GetInfo(0)->uiDC,false);
 #endif
     if(visible() && !room.picker && (k==K_BUTTON_X || k==K_TAB)) {
-        if(down==1) records::rotate(0,room.count);
+        if(!room.lan && down==1) records::rotate(0,room.count);
         return true;
     }
 #ifdef KISAK_SP
@@ -786,14 +942,21 @@ bool key(int k,int down) {
         if(i==4) back=true;
         else room.focus=i;
     }
-    if(back && options){options=false;room.focus=2;return true;}
-    if(back) { room.active=false; zombieSelection=false; return false; }
+    if(back && options){Party::sound(Party::Cue::Back);options=false;room.focus=2;return true;}
+    if(back) {
+        NexoLan::Lobby::leave();if(!NexoLan::gameTransportOwned())NexoLan::Ice::reset();hostSecret.clear();room.active=false;zombieSelection=false;
+        if(k==K_MOUSE1){
+            UI_KeyEvent(0,K_ESCAPE,1);UI_KeyEvent(0,K_ESCAPE,0);
+            return true;
+        }
+        return false;
+    }
     if(k==K_UPARROW || k==K_DOWNARROW || k==K_DPAD_UP || k==K_DPAD_DOWN ||
        k==K_APAD_UP || k==K_APAD_DOWN ||
        k==K_MWHEELUP || k==K_MWHEELDOWN) {
         const int n=solo?3:2;
         const bool up=k==K_UPARROW || k==K_DPAD_UP || k==K_APAD_UP || k==K_MWHEELUP;
-        room.focus=(room.focus+(up?n-1:1))%n;
+        Party::navigate(room.focus,(room.focus+(up?n-1:1))%n);
     }
     if(solo && options) {
         const bool left=k==K_LEFTARROW || k==K_DPAD_LEFT || k==K_APAD_LEFT || (k==K_MOUSE1 && mouseMinus);
@@ -803,15 +966,18 @@ bool key(int k,int down) {
             else if(!aiEnabled)return true;
             else if(room.focus==1)allies=1+(allies+(left?1:0))%3;
             else training=(training+(left?3:1))%4;
+            Party::sound(Party::Cue::Move);
         }
         return true;
     }
     if(k==K_ENTER || k==K_BUTTON_A || k==K_MOUSE1) {
+        Party::sound(Party::Cue::Click);
         if(solo && room.focus==2){
             if(soloSupported()){options=true;room.focus=0;}
             return true;
         }
         if(room.focus) {
+            mapRejected=false;
             room.picker=true;
             for(auto &last:room.last) last=7;
         }
@@ -847,6 +1013,7 @@ bool key(int k,int down) {
             Survivors::count=number;
             Cbuf_AddText(0,va("remapcontrollertoprimaryandactivate\nsetclientbeingusedandprimaryandactive\nmap %s\n",map));
         }
+        else if(room.lan && std::strncmp(room.map,"zombie_",7))return true;
         else if(CL_SplitScreenCanStartMap(room.map) && commit()) {
             zombieSelection=false;
             StartSelectedMap(&UI_GetInfo(0)->uiDC,room.map);
@@ -859,6 +1026,7 @@ bool key(int k,int down) {
 }
 bool paint() {
     if(!visible() || room.picker) return false;
+    if(Party::showing())return true;
     if(!preview() && !IN_IsForegroundWindow()) {
         for(auto &last:room.last) last=7;
     } else if(!preview())
@@ -872,6 +1040,7 @@ bool paint() {
 #endif
             room.sample(p,ok,held);
         }
+    if(Party::guests())return true;
 #ifdef KISAK_SP
     zombies();
     if(solo)soloInfo();else roster();
@@ -881,6 +1050,9 @@ bool paint() {
 #endif
 }
 void afterPaint() {
+    Party::restoreChild();
+    if(Party::showing()){Party::draw();return;}
+    if(Online::active()){Online::draw();return;}
     if(!CL_SplitGuestDrawingMenu()){
         const ScreenPlacement before=scrPlaceFull;
         if(paused(0))scrPlaceFull=scrPlaceView[0];
@@ -901,17 +1073,22 @@ void afterPaint() {
         }
     }
 #ifdef KISAK_SP
-    if(visible() && room.picker && room.ports[0]>=0) {
-        char a[12],b[12],s[80];
-        label(room.ports[0],0,a);label(room.ports[0],1,b);
-        snprintf(s,sizeof s,"%s Select     %s Back",a,b);
-        write(-278,208,s);
+    if(visible() && room.picker) {
+        // levels_zombie already renders a localized, clickable Back button.
+        if(mapRejected && GetTickCount()-mapRejectedAt<2500u){
+            write(-278,208,"Map unavailable in LAN Party.",.29f,false,true);
+        }else if(room.ports[0]>=0){
+            char a[12],s[48];
+            label(room.ports[0],0,a);
+            snprintf(s,sizeof s,"%s Select",a);
+            write(-278,208,s);
+        }
     }
 #else
-    if(visible()) { closeClasses(); paint(); lobbyPlayers(); }
+    if(visible()) { closeClasses(); paint(); if(Party::showing())Party::draw();else lobbyPlayers(); }
     else if(room.active && classSeat>=0) {
         char name[64];
-        snprintf(name,sizeof name,"P%d   %s",classSeat+1,records::names[records::chosen[classSeat]]);
+        snprintf(name,sizeof name,"P%d   %s",classSeat+1,room.display(classSeat));
         write(-279,-211,name,.26f);
     }
     if(CL_SplitGuestDrawingMenu()) {

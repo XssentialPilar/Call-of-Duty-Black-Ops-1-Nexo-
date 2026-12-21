@@ -63,9 +63,6 @@ struct Group {
         if (box.horzAlign==3 || (box.horzAlign==2 && box.x>0))box.x-=extra;
         else if (box.horzAlign==2 && fabsf(box.x+box.w*.5f)<3.f)box.x-=extra*.5f;
         box.w+=extra;
-        // The centered faction selector shares this baseline with Back in the PC editor.
-        if(key==K_BUTTON_B && item->parent && item->parent->window.name &&
-            !I_stricmp(item->parent->window.name,"cac_main"))box.x+=box.h*2.f;
         x=box.x+(box.w-group)*.5f;
         return true;
     }

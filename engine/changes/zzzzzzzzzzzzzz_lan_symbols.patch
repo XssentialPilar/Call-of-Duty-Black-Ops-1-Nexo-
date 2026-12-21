@@ -1,0 +1,39 @@
+--- a/cmake/windows.cmake
++++ b/cmake/windows.cmake
+@@ -217,6 +217,25 @@
+     endif()
+     target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/win32/bo1_seats.rc" "${SRC_DIR}/client/bo1_lan.cpp")
+     target_link_libraries(${BIN_NAME} PRIVATE iphlpapi.lib)
++    # Keep the release ABI and optimizer. Add line records only to the
++    # native entry points, LAN transport, and menus involved in handoff.
++    if(MSVC)
++        set_property(SOURCE
++            "${SRC_DIR}/win32/win_main.cpp" "${SRC_DIR}/ui/ui_shared.cpp"
++            "${SRC_DIR}/ui/ui_splitscreen.cpp" "${SRC_DIR}/client/bo1_lan.cpp"
++            APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:/Z7>")
++        target_link_options(${BIN_NAME} PRIVATE
++            "$<$<CONFIG:Release>:/MAP:${OPENBLOPS_PC_OUTPUT_DIR}/${OPENBLOPS_PC_NAME}.map>"
++            "$<$<CONFIG:Release>:/PDBALTPATH:${OPENBLOPS_PC_NAME}.pdb>")
++        if(TARGET BO1Host)
++            set_target_properties(BO1Host PROPERTIES PDB_OUTPUT_DIRECTORY "$<1:${OPENBLOPS_PC_OUTPUT_DIR}>")
++            target_compile_options(BO1Host PRIVATE "$<$<CONFIG:Release>:/Z7>")
++            target_link_options(BO1Host PRIVATE
++                "$<$<CONFIG:Release>:/DEBUG:FULL>" "$<$<CONFIG:Release>:/INCREMENTAL:NO>"
++                "$<$<CONFIG:Release>:/OPT:REF,ICF>" "$<$<CONFIG:Release>:/PDBALTPATH:BO1Host.pdb>"
++                "$<$<CONFIG:Release>:/MAP:${OPENBLOPS_PC_OUTPUT_DIR}/BO1Host.map>")
++        endif()
++    endif()
+ else()
+     set_target_properties(${BIN_NAME} PROPERTIES WIN32_EXECUTABLE TRUE)
+ endif()
+--- a/src/win32/win_main.cpp
++++ b/src/win32/win_main.cpp
+@@ -926,7 +926,7 @@
+     }
+     sprintf(
+         &g_ExceptionStr[strlen(g_ExceptionStr)],
+-        "Exception Address: %08x\n\n",
++        "Exception Address: %p\n\n",
+         ExceptionInfo->ExceptionRecord->ExceptionAddress);
+     if ((ExceptionInfo->ContextRecord->ContextFlags & 0x10001) != 0)
+         sprintf(

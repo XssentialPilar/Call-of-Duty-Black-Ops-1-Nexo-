@@ -1,0 +1,14 @@
+--- a/src/win32/win_main.cpp
++++ b/src/win32/win_main.cpp
+@@ -1072,9 +1072,9 @@
+ extern "C" __declspec(dllexport) unsigned __cdecl BO1_RuntimeVersion()
+ {
+ #ifdef KISAK_MP
+-    return 0x01010002u;
++    return 0x01020502u;
+ #else
+-    return 0x01010001u;
++    return 0x01020501u;
+ #endif
+ }
+ extern "C" __declspec(dllexport) int __cdecl BO1_RunLocal(HINSTANCE instance, char *command, int show)

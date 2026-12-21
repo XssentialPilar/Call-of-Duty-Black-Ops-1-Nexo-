@@ -1,0 +1,50 @@
+--- a/src/win32/win_net.cpp
++++ b/src/win32/win_net.cpp
+@@ -1,5 +1,8 @@
+ #include <openblops_directory/directory_engine.h>
+ #include "win_net.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_secure.h>
++#endif
+ #include <universal/q_shared.h>
+ #include <qcommon/net_chan_mp.h>
+ #include <game_mp/g_main_mp.h>
+@@ -481,6 +484,22 @@
+ #ifdef KISAK_NX
+             int queuedErr = 0;
+             ret = NxQueuedRecvFrom(net_socket, (char *)net_message->data, net_message->maxsize, &from, &fromlen, &queuedErr);
++#elif defined(BO1_LOCAL_MODULES)
++            // Drain a bounded number of handshake/control records. Neither
++            // socket waits nor DTLS negotiations block the simulation.
++            for (int consumed = 0; consumed < 32; ++consumed)
++            {
++                fromlen = sizeof from;
++                ret = recvfrom(net_socket, (char *)net_message->data, net_message->maxsize, 0, &from, &fromlen);
++                if (ret == SOCKET_ERROR) break;
++                if (fromlen != sizeof(sockaddr_in) || from.sa_family != AF_INET) { ret = 0; continue; }
++                const auto &peer = *reinterpret_cast<const sockaddr_in *>(&from);
++                ret = NexoLan::secureReceive({ntohl(peer.sin_addr.s_addr), ntohs(peer.sin_port)},
++                    net_message->data, ret, net_message->maxsize);
++                if (ret > 0) break;
++                if (consumed == 31) return 0;
++            }
++            if (ret == 0) return 0;
+ #else
+             ret = recvfrom(net_socket, (char *)net_message->data, net_message->maxsize, 0, &from, &fromlen);
+ #endif
+@@ -614,6 +633,15 @@
+     int ret; // [esp+14h] [ebp-Ch]
+     unsigned int net_socket; // [esp+18h] [ebp-8h]
+ 
++#ifdef BO1_LOCAL_MODULES
++    if (NexoLan::secureActive())
++    {
++        if (to.type != NA_IP) return 0;
++        const unsigned addrIp = unsigned(to.ip[0]) << 24 | unsigned(to.ip[1]) << 16 |
++            unsigned(to.ip[2]) << 8 | unsigned(to.ip[3]);
++        return NexoLan::secureSend({addrIp, ntohs(to.port)}, data, length) ? 1 : 0;
++    }
++#endif
+     net_socket = 0;
+     switch (to.type)
+     {

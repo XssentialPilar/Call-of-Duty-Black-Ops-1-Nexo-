@@ -1,0 +1,54 @@
+--- a/src/server_mp/sv_main_mp.cpp
++++ b/src/server_mp/sv_main_mp.cpp
+@@ -1198,6 +1198,32 @@
+     SV_ResetSkeletonCache();
+     CL_FlushDebugServerData();
+     G_RunFrame(svs.time);
++#ifdef BO1_LOCAL_MODULES
++    // On the simulation thread, latch the first playable spawn. The host
++    // may spectate, so observe every human rather than only the first seat.
++    if (NexoLan::hosting() && !NexoLan::inProgress() && sv.state == SS_GAME &&
++        svs.clients && com_maxclients && !Com_IsMenuLevel(nullptr))
++    {
++        int active = 0;
++        bool spawned = false;
++        for (int i = 0; i < com_maxclients->current.integer; ++i)
++        {
++            const auto &cl = svs.clients[i];
++            if (cl.header.state != CS_ACTIVE || cl.bIsTestClient) continue;
++            ++active;
++            if (cl.gentity && cl.gentity->client) {
++                const auto &ps = cl.gentity->client->ps;
++                if (ps.pm_type == 0 && ps.stats[0] > 0) spawned = true;
++            }
++        }
++        // Keep Zombies admission open while the requested group is forming.
++        if (spawned && (!NexoLan::zombies || active >= NexoLan::expected()))
++        {
++            NexoLan::markInProgress();
++            Com_Printf(15, "LAN match started, active=%d joinInProgress=%d\n", active, int(NexoLan::accepting()));
++        }
++    }
++#endif
+     sv.physicsTime = Phys_GetCurrentTime();
+     CL_UpdateDebugServerData();
+     v1 = Sys_Milliseconds();
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -960,6 +960,16 @@
+             NET_OutOfBandPrint(NS_SERVER, from, "error\nEXE_BAD_CHALLENGE");
+             return;
+         }
++#ifdef BO1_LOCAL_MODULES
++        // Only admission is gated. Existing netchannels, split seats and
++        // host traffic must continue even after a match stops advertising.
++        if (from.type == NA_IP && !NexoLan::accepting())
++        {
++            Com_Printf(15, "LAN join refused: match in progress\n");
++            NET_OutOfBandPrint(NS_SERVER, from, "error\nThis match has already started. Joining in progress is disabled.");
++            return;
++        }
++#endif
+         if (svs.challenges[i].firstPing)
+         {
+             ping = svs.challenges[i].firstPing;

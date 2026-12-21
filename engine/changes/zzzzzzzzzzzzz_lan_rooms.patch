@@ -1,0 +1,256 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -205,8 +205,15 @@
+         menuDef_t *source = dc->Menus[slot];
+         Menus_CloseAll(0, dc);
+         CL_SplitScreenResetSession();
+-        lobbyCopies.emplace_back();
+-        LobbyCopy &copy = lobbyCopies.back();
++        // Keep a fading lobby alive until the UI releases all references.
++        // Reopening a room should not permanently allocate another item tree.
++        auto unused=std::find_if(lobbyCopies.begin(),lobbyCopies.end(),[&](LobbyCopy &entry){
++            if(Menus_MenuIsInStack(dc,&entry.menu) || Window_IsVisible(0,&entry.menu.window))return false;
++            for(int i=0;i<dc->menuCount;++i)if(dc->Menus[i]==&entry.menu)return false;
++            return true;
++        });
++        auto &copy=unused==lobbyCopies.end()?lobbyCopies.emplace_back():*unused;
++        copy=LobbyCopy{};
+         copy.source = source;
+         copy.menu = *source;
+         copy.menu.window.dynamicFlags[0] = 0;
+@@ -584,6 +591,22 @@
+     if (localClientNum || !menu) return;
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
+     if(splitLobby && menu==&splitLobby->menu)bo1pad::closeClasses();
++    // Align the actual Back item, including mouse input, clear of the
++    // centered faction selector in the native list of custom classes.
++    if(BO1_Local() && Named(menu->window.name,"cac_main")){
++        for(int i=0;i<menu->itemCount;++i){
++            auto *button=menu->items[i];
++            if(button->type!=3 || !HasAction(button,"uploadstats") || !HasAction(button,"closeimmediate self"))continue;
++            auto &r=button->window.rectClient;
++            r.x=64.f;r.horzAlign=2;
++            auto *text=button->typeData.textDef;
++            auto *font=text?UI_GetFontHandle(&scrPlaceFull,0,text->textscale):nullptr;
++            const char *back=UI_SafeTranslateString("PLATFORM_BACK");
++            r.w=font && back?(std::max)(48.f,float(UI_TextWidth(back,0,font,text->textscale))+20.f):64.f;
++            button->window.rect=r;
++            button->rectExpData=nullptr;
++        }
++    }
+ #endif
+     if (BO1_Local() && menu->window.name) BO1_Trace(menu->window.name);
+     if (BO1_Local() && std::getenv("BO1_MENU_TRACE"))
+@@ -1170,7 +1193,7 @@
+                 shot=true;
+             }
+             static bool late=false;
+-            if(!late && now-live>18500){
++            if(!late && now-live>18500 && clients[0].snap.ps.pm_type==0 && clients[0].snap.ps.stats[0]>0){
+                 char line[160];
+                 std::snprintf(line,sizeof line,"LAN playing slot=%d health=%d type=%d time=%d",
+                     clients[0].snap.ps.clientNum,clients[0].snap.ps.stats[0],clients[0].snap.ps.pm_type,clients[0].snap.serverTime);
+@@ -1870,7 +1893,8 @@
+     if (!menu || !*name) return;
+     if (!when) when=now;
+     static const bool clicks=std::getenv("BO1_QA_CLICK")!=nullptr;
+-    if (now-when<(clicks ? (step==0 ? 1300u : 950u) : (step==0 ? 3800u : 1450u))) return;
++    const bool fastLan=Named(scenario,"lan") && step>1 && step!=5;
++    if (now-when<(fastLan ? 630u : clicks ? (step==0 ? 1300u : 950u) : (step==0 ? 3800u : 1450u))) return;
+     when=now;
+     auto action=[&](const char *id,const char *script) {
+         for(int i=0;i<menu->itemCount;++i) {
+@@ -1992,7 +2016,34 @@
+             if(!Party::showing())N4_TestFailure("No LAN menu");
+             checkMouse();BO1_CaptureMenu("lan_home");step=22;return;
+         case 22:
++#ifdef KISAK_MP
++            if(std::getenv("NEXO_QA_EDITORS")){
++                press(K_DOWNARROW);press(K_DOWNARROW);press(K_ENTER);step=40;return;
++            }
++#endif
+             press(K_ENTER);step=3;return;
++#ifdef KISAK_MP
++        case 40:
++            BO1_Trace(va("LAN class editor %s",name));
++            BO1_CaptureMenu("lan_classes");step=41;return;
++        case 41:
++            press(K_ESCAPE);step=42;return;
++        case 42:
++            BO1_Trace(va("LAN editor return menu=%s child=%d page=%d focus=%d",name,Party::child,int(Party::page),Party::focus));
++            if(Party::page!=Party::Page::Home || Party::focus!=2)N4_TestFailure("LAN class return");
++            press(K_DOWNARROW);press(K_ENTER);step=43;return;
++        case 43:
++            BO1_Trace(va("LAN streak editor %s",name));
++            BO1_CaptureMenu("lan_streaks");step=44;return;
++        case 44:
++            press(K_ESCAPE);step=45;return;
++        case 45:
++            BO1_Trace(va("LAN editor return menu=%s child=%d page=%d focus=%d",name,Party::child,int(Party::page),Party::focus));
++            if(Party::page!=Party::Page::Home || Party::focus!=3)N4_TestFailure("LAN streak return");
++            BO1_CaptureMenu("lan_return");step=46;return;
++        case 46:
++            Cbuf_AddText(0,"quit\n");step=102;return;
++#endif
+         case 3:
+             if(joining && !NexoLan::servers().count)return;
+             checkMouse();BO1_CaptureMenu("lan_list");step=23;return;
+@@ -2003,22 +2054,33 @@
+                     NexoLan::servers().rows[0].address.format(ip);
+                     press(K_TAB);type(ip);
+                     if(std::strcmp(ip,Party::manual))N4_TestFailure("LAN address input");
+-                    BO1_CaptureMenu("lan_ip");step=24;return;
++                    step=24;return;
+                 }
+                 press(K_ENTER);step=25;return;
+             }
+             press(K_TAB);step=4;return;
+         case 24:
+-            checkMouse();press(K_ENTER);step=25;return;
++            checkMouse();BO1_CaptureMenu("lan_ip");step=33;return;
++        case 33:
++            press(K_ENTER);step=25;return;
+         case 4:
+             if(Party::page!=Party::Page::Direct)N4_TestFailure("No manual LAN page");
+-            checkMouse();
+-            press(K_ESCAPE);press(K_ESCAPE);press(K_DOWNARROW);press(K_ENTER);step=25;return;
++            checkMouse();BO1_CaptureMenu("lan_ip");step=34;return;
++        case 34:
++            press(K_ENTER);
++            if(Party::page!=Party::Page::Direct || !*Party::message)N4_TestFailure("Empty IP accepted");
++            press(K_ESCAPE);press(K_ESCAPE);press(K_DOWNARROW);step=35;return;
++        case 35:
++            BO1_CaptureMenu("lan_create");step=36;return;
++        case 36:
++            press(K_ENTER);step=25;return;
+         case 25:
+             if(Party::page!=Party::Page::Name)N4_TestFailure("No LAN name page");
+             press(K_ENTER);
+             if(Party::page!=Party::Page::Name || !Party::message[0])N4_TestFailure("Blank LAN name");
+-            press(K_BUTTON_A);press(K_BUTTON_X);
++            press(K_BUTTON_A);
++            if(std::strcmp(Party::draft,"A"))N4_TestFailure("LAN controller typing");
++            press(K_BUTTON_X);
+             type("  ^");if(*Party::draft)N4_TestFailure("Invalid LAN name");
+             type("Nexo-Host_1234567890z");
+             if(std::strcmp(Party::draft,"Nexo-Host_1234567890"))N4_TestFailure("LAN name limit");
+@@ -2044,26 +2106,109 @@
+                     room.sample(p,true,0);room.sample(p,true,1);room.sample(p,true,0);
+                 }
+                 if(!Party::guests())N4_TestFailure("LAN guest names");
+-                checkMouse();
++                if(host()!=1 || reserved(1))N4_TestFailure("Controller ownership guest 2");
++                step=37;return;
++        case 37:
++                checkMouse();BO1_CaptureMenu("lan_guest");step=38;return;
++        case 38:
+                 type("Guest.2");press(K_ENTER);
++                if(host()!=2 || reserved(2))N4_TestFailure("Controller ownership guest 3");
+                 type("guest.2");press(K_ENTER);
+                 if(!Party::showing() || !Party::message[0])N4_TestFailure("Duplicate guest name");
+                 for(int i=0;i<7;i++)press(K_BACKSPACE);
+                 type("Guest-3");press(K_ENTER);
+                 if(Party::showing())N4_TestFailure("LAN guest form");
+-                press(K_DOWNARROW);press(K_DOWNARROW);
+-                press(K_RIGHTARROW);press(K_RIGHTARROW);press(K_DOWNARROW);
+-                if(room.waitPlayers!=4 || room.count!=3 || room.focus)N4_TestFailure("LAN mixed roster setup");
+-            }
+-#endif
+-#ifndef KISAK_SP
++                if(host()!=0)N4_TestFailure("Host not restored");
++            }
++#else
+             Dvar_SetStringByName("ui_mapname",const_cast<char*>("mp_nuked"));
+             Dvar_SetStringByName("ui_gametype",const_cast<char*>("tdm"));
+ #endif
+-            break;
++            step=6;return;
+         case 6:
+-            checkMouse();BO1_CaptureMenu("lan_room");
+-            break;
++            checkMouse();BO1_CaptureMenu("lan_room");step=50;return;
++        case 50:
++#ifdef KISAK_SP
++            press(K_UPARROW);
++            if(room.focus!=1)N4_TestFailure("Unexpected private match option");
++            press(K_DOWNARROW);
++            if(room.focus!=0)N4_TestFailure("Private match wrap");
++#endif
++            press(K_TAB);
++            if(Party::page!=Party::Page::Settings || !room.listed)N4_TestFailure("LAN privacy entry");
++            press(K_RIGHTARROW);
++            if(room.listed)N4_TestFailure("LAN privacy switch");
++            step=51;return;
++        case 51:
++            checkMouse();BO1_CaptureMenu("lan_privacy");step=52;return;
++        case 52:
++            press(K_LEFTARROW);
++            if(!room.listed)N4_TestFailure("LAN open switch");
++#ifdef KISAK_SP
++            press(K_DOWNARROW);
++            if(std::getenv("NEXO_QA_LAN_SPLIT")){
++                press(K_RIGHTARROW);press(K_RIGHTARROW);
++                if(room.waitPlayers!=4 || room.count!=3 || room.focus)N4_TestFailure("LAN mixed roster setup");
++            }
++#endif
++            step=53;return;
++        case 53:
++            BO1_CaptureMenu("lan_options");step=54;return;
++        case 54:
++            press(K_ESCAPE);
++            if(Party::showing() || !visible())N4_TestFailure("Settings return");
++#ifdef KISAK_SP
++            press(K_DOWNARROW);press(K_ENTER);
++            if(!room.picker)N4_TestFailure("ZM Change Map");
++            step=55;return;
++        case 55:
++            checkMouse();BO1_CaptureMenu("lan_maps");step=56;return;
++        case 56:
++            if(!action(nullptr,"zombietron") || !room.picker || !mapRejected || !Named(room.map,"zombie_theater"))
++                N4_TestFailure("ZM LAN unsupported map");
++            step=58;return;
++        case 58:
++            BO1_CaptureMenu("lan_unavailable");step=59;return;
++        case 59:
++            if(!action(nullptr,"zombie_theater"))N4_TestFailure("ZM Kino selection");
++            step=57;return;
++        case 57:
++            if(!visible() || room.picker || room.focus || !Named(room.map,"zombie_theater"))
++                N4_TestFailure("ZM map return");
++#else
++            step=60;return;
++        case 60:
++        case 63:{
++            if(!visible() || splitLobby->editing)N4_TestFailure("MP picker parent");
++            int row=step==60?1:2;
++            for(int i=0;i<menu->itemCount;++i){
++                auto *item=menu->items[i];
++                const auto &r=item->window.rectClient;
++                if(item->type==3 && r.x==mpActionX && r.y==mpActionY(row)-240){
++                    Item_RunEventScript(0,dc,item,"action");++step;return;
++                }
++            }
++            N4_TestFailure("MP picker row");return;
++        }
++        case 61:
++        case 64:
++            BO1_Trace(va("LAN MP picker %s",name));
++            if(visible())N4_TestFailure("MP picker not opened");
++            BO1_CaptureMenu(step==61?"lan_maps":"lan_modes");++step;return;
++        case 62:
++        case 65:
++            press(K_ESCAPE);++step;return;
++        case 66:
++            if(!visible() || !action(nullptr,"open custom_game_create") || !splitLobby->editing)
++                N4_TestFailure("MP LAN options");
++            step=67;return;
++        case 67:
++            BO1_CaptureMenu("lan_rules");step=68;return;
++        case 68:
++            press(K_ESCAPE);
++            if(!visible() || splitLobby->editing)N4_TestFailure("MP LAN options return");
++#endif
++            step=7;return;
+         case 7:
+ #ifdef KISAK_SP
+             press(K_ENTER);

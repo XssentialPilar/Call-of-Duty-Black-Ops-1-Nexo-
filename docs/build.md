@@ -1,6 +1,6 @@
 [Nexo BO1](../README.md) / Developer guide
 
-# Build Nexo BO1 1.1.0
+# Build Nexo BO1 1.2.9
 
 The release uses a **pinned upstream tree plus Nexo's changes**. The preparation step retrieves [OpenBLOPS-NX at f4231e4](https://github.com/HDErick/OpenBLOPS-NX/tree/f4231e41fcef1cb565462d90a49d83ef75195a62), applies the subsystem patches in filename order and copies the added source files. This keeps both the precise base and the local changes identifiable.
 
@@ -19,7 +19,7 @@ The release was built on Windows with Visual Studio 2026, MSVC 19.51, Windows SD
 
 ## Compile the modules
 
-From the root of the 1.1.0 source tree, run these commands in PowerShell.
+From the root of the 1.2.9 source tree, run these commands in PowerShell.
 
 ```powershell
 $Out = 'C:\NexoBuild'
@@ -28,7 +28,33 @@ python .\tools\build.py $Out
 
 Use an empty destination. The initial Git fetch requires Internet access. For a source-only review, append `--prepare-only`. After reviewing the expanded `engine` directory, rerun with `--resume`. To select another installed CMake generator, pass `--generator`. Other toolchains are untested.
 
+The Windows build prepares Mbed TLS 4.1.2 LTS with TF-PSA-Crypto 1.1.2 in the sibling directory `$Out\dtls\install` before compilation. See [the SDK preparation script](../tools/prepare_dtls.py) for the release archive digest and Win32 build options. Keep the SDK together with the binaries when packaging so that the build can include verified license notices. [LAN protocol and test procedure, in Spanish](seguridad-lan.md).
+
+The build also runs [prepare_ice.py](../tools/prepare_ice.py) for the pinned Win32 [libjuice 1.7.6](https://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e) dependency. The installer includes the [MPL 2.0 license](libjuice-MPL-2.0.txt) in its notices. Keep the SDK folders together when running the transport fixture.
+
+From the repository root, run these checks after the build. The first command runs both native modules' transport tests on this machine. Use a C++17 compiler with assertions enabled for the standalone clock and profile tests. The profile test creates a temporary directory, checks Windows data protection and exercises recovery, concurrent saves and legacy data. Supply a new directory for every run.
+
+```powershell
+python .\tools\qa\validate_secure_lan.py "$Out\dtls\install" --json "$Out\channels.json"
+g++ -std=c++17 -O2 .\tools\tests\lan.cpp -o "$Out\lan-clock.exe"
+& "$Out\lan-clock.exe"
+g++ -std=c++17 -O2 -static .\tools\tests\protected_profiles.cpp -o "$Out\profiles.exe" -lcrypt32
+& "$Out\profiles.exe" (Join-Path $Out ([guid]::NewGuid().ToString("N")))
+```
+
 Both modules use Win32 Release, `BO1_LOCAL_MODULES`, `KISAK_DIRECT_CONNECT`, `KISAK_EXPERIMENTAL_SPLITSCREEN` and the offline menu overrides. `KISAK_SP` distinguishes Story from Multiplayer. Look in `$Out\bin` for `BO1Host.exe`, `BO1-Story.dll` and `BO1-Multiplayer.dll`. Keep symbols private for crash diagnosis. The build may emit upstream compiler warnings.
+
+## LAN diagnostics on Windows
+
+The LAN build links a separate MAP and PDB for each of the three Release images. The host and selected source files for startup, LAN transport and menus have line records through MSVC /Z7. Other engine units retain the normal Release settings. Use the same build of the image and its symbol files to diagnose an issue. Keep a private copy of these files before rebuilding.
+
+Install pefile as listed above. Pass `--verify-symbols` to the build or check an existing output without compiling it again.
+
+```powershell
+python .\tools\symbols.py "$Out\bin" --output "$Out\symbols.json"
+```
+
+The check compares each Win32 image with its CodeView record and PDB identifier and revision. It checks the MAP name, timestamp, base and entry point against the image. The report records hashes of all nine files. Keep MAP and PDB files out of the playable package.
 
 ## Package the installer
 
@@ -49,7 +75,7 @@ python .\tools\package.py $Out 'C:\NexoDependencies'
 Get-ChildItem -LiteralPath "$Out\package\Entrega"
 ```
 
-The packager stages 24 game payload files, verifies dependency hashes, validates controller image headers, checks PE imports and builds the installer and test harness. It writes the executable and `SHA256SUMS.txt` to the delivery directory. Package into a clean output tree. Build timestamps, compiler versions and paths can change the resulting digest. Compare the published checksum only with the published file.
+The packager stages 34 game payload files, verifies dependency hashes, validates controller image headers, checks PE imports and builds the installer and test harness. It writes the executable and `SHA256SUMS.txt` to the delivery directory. Package into a clean output tree. Build timestamps, compiler versions and paths can change the resulting digest. Compare the published checksum only with the published file.
 
 ## Runtime and storage
 
@@ -65,7 +91,7 @@ Steam libraries use a separate `NexoBO1.exe`. Elsewhere the launcher preserves t
 
 ## Installer localization
 
-The installer, launcher and both engine modules must be updated together. The launcher checks the release and mode exported by each engine before passing control to it. See [local validation](validation-1.1.0.md) for the current checks.
+Update the installer, launcher and both engine modules together. The launcher checks the release and mode exported by each engine before passing control to it. The packager derives the installer filename from the manifest and checks the file and product versions of the launcher, installer and test harness. See [LAN validation](validation-1.2.9.md) and [earlier local checks](validation-1.1.0.md).
 
 - [Languages and messages](../installer/Localization.cs) map the current Windows user's UI language to a bundled catalog. The language selector keeps the override in memory. Workers report message keys and arguments so changing language can redraw the active status without running the operation again.
 - [Main window](../installer/Ventana.cs) and [dialogs](../installer/Dialogs.cs) share the same language. The file picker, prompts and actions all use bundled strings. Windows and DirectX own any external permission and setup dialogs.
@@ -87,17 +113,31 @@ In a Visual Studio Developer PowerShell session, run the standalone programs fro
 $Tests = Join-Path $env:TEMP ("nexo-tests-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $Tests | Out-Null
 foreach ($Source in Get-ChildItem -Path 'tools/tests/*.cpp') {
+    if ($Source.BaseName -eq 'dtls') { continue }
     $Test = Join-Path $Tests $Source.BaseName
     cl.exe /nologo /EHsc /std:c++17 /UNDEBUG $Source.FullName "/Fo$Test.obj" "/Fe$Test.exe"
     if ($LASTEXITCODE) { throw "Build failed for $Test" }
     $TestArgs = @()
-    if ($Source.BaseName -eq 'prompt_aa') { $TestArgs += 'assets/BO1-Prompts.bgra' }
+    if ($Source.BaseName -eq 'prompt_aa') { $TestArgs += @('assets/BO1-Prompts.bgra','assets/BO1-Controls.bgra') }
+    if ($Source.BaseName -eq 'protected_profiles') { $TestArgs += (Join-Path $Tests 'profiles') }
     & "$Test.exe" @TestArgs
     if ($LASTEXITCODE) { throw "Test failed for $Test" }
 }
 ```
 
-The [prompt test](../tools/tests/prompt_aa.cpp) covers 160 tiles and 852 texture levels. The [XP test](../tools/tests/xp_footer.cpp) covers 128 placements in the pause menu and After Action Report. The [split-screen test](../tools/tests/split_policies.cpp) checks save scheduling, timer wraparound, distance weighting and texture budgets.
+The transport unit test requires the x86 SDK. In an x86 Developer PowerShell, reuse the output folder from the build.
+
+```powershell
+$SDK = Join-Path $Out 'dtls\install'
+cl.exe /nologo /MD /EHsc /O2 /std:c++17 /UNDEBUG "/I$SDK\include" tools/tests/dtls.cpp engine/overlay/src/client/bo1_dtls.cpp "/Fo$Out\\" "/Fe$Out\dtls-test.exe" /link "/LIBPATH:$SDK\lib" mbedtls.lib mbedx509.lib tfpsacrypto.lib bcrypt.lib advapi32.lib
+if ($LASTEXITCODE) { throw "DTLS test build failed" }
+& "$Out\dtls-test.exe"
+python -B tools/qa/validate_keyboard.py "$Out\engine"
+```
+
+To check individual camera projection, pass a split-screen trace from the relevant build to [check_ads.py](../tools/tests/check_ads.py) with the correct local seat count. The script compares camera FOV with the weapon values recorded in the trace. The [shadow](../tools/qa/verificar_sombras.py) and [visibility](../tools/qa/verificar_culling.py) scripts cover separate rendering decisions. Keep traces private.
+
+The [prompt test](../tools/tests/prompt_aa.cpp) covers 448 tiles and 2,580 texture levels. The [XP test](../tools/tests/xp_footer.cpp) covers 128 placements in the pause menu and After Action Report. The [split-screen test](../tools/tests/split_policies.cpp) checks save scheduling, timer wraparound, distance weighting and texture budgets.
 
 The [bot test](../tools/tests/split_bots.cpp) checks team and solo capacities over 39,600 inputs. To verify a recorded split-screen QA match, keep the matching `bots-<pid>.csv` and `roster-<pid>.csv` together and run `python tools/tests/check_split_bots.py path/to/bots-1234.csv coop 2`. The checker compares the final two seconds of server membership with the local client roster. Available cases are `coop`, `manual`, `dom`, `ffa`, `full` and `off`.
 
@@ -131,7 +171,7 @@ The renderer integrates the embedded image in premultiplied alpha at the target 
 
 Build `tools/tests/player_badges.cpp` as C++17 with assertions enabled. Run it to check row alignment, separation, diagonal edges, transparency and padded texture rows. In both Zombies and Multiplayer QA runs, compare the reported `target` and `texture` sizes for each seat. A single mip level indicates the exact-size path. The PNG previews illustrate the source artwork. Use the in-game captures to inspect runtime filtering.
 
-Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](release-1.1.0.md#verification) for expected behavior.
+Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](validation-1.2.9.md) for expected behavior.
 
 The harness also checks locale matching, interface changes during a simulated busy state, nested errors and manual file selection. It captures the main window, file picker and both confirmations in all 14 languages. Treat the resulting screenshots as private until you check the paths and drive names.
 

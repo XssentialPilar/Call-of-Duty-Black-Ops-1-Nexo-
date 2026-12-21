@@ -1,12 +1,13 @@
 // Included by bo1_sampling.inl in bo1pad. Only the backend owns GPU objects.
 // Rasterize small snippets at 4x the *actual* output size, then average the
 // mask in coverage space. White RGB at zero alpha avoids a dark fringe.
-static Material titleTickets[5];
-static bool titleQueued[5];
+static constexpr int titleCount=3+FamilyCount;
+static Material titleTickets[titleCount];
+static bool titleQueued[titleCount];
 static Filtered titleArt[3];
 static volatile LONG titleUnavailable;
 Material *titleTicket(Material *base,int id) {
-    if(!base || id<0 || id>=5 || InterlockedCompareExchange(&titleUnavailable,0,0)) return nullptr;
+    if(!base || id<0 || id>=titleCount || InterlockedCompareExchange(&titleUnavailable,0,0)) return nullptr;
     if(!titleQueued[id]) {
         titleTickets[id]=*base;
         titleTickets[id].info.name="bo1_title";
@@ -55,7 +56,7 @@ struct TitleMask {
     }
 };
 static Material *titleTexture(int id,int w,int h) {
-    if(id>=3)return getIcon(id==3 ? xboxBase : 0);
+    if(id>=3)return getIcon(keyTile(Family(id-3),0));
     auto *white=rgp.whiteMaterial;
     if(!dx.device || !white || white->textureCount!=1 || !white->textureTable ||
        !white->textureTable->u.image || w<1 || h<1 || w>4096 || h>300)return nullptr;

@@ -4,12 +4,12 @@ title: "[Bug] "
 body:
   - type: markdown
     attributes:
-      value: Remove personal file paths, account IDs and names. Do not attach saves, executable files or memory dumps.
+      value: Remove personal file paths, account IDs, names, addresses and passwords. Do not attach saves, executable files or memory dumps.
   - type: input
     id: version
     attributes:
       label: Nexo version and Windows version
-      placeholder: Nexo 1.0.4, Windows 11
+      placeholder: Nexo 1.2.9, Windows 11
     validations:
       required: true
   - type: dropdown
@@ -24,6 +24,8 @@ body:
         - Campaign
         - Multiplayer
         - Zombies
+        - LAN Party
+        - Local profiles or statistics
         - Split-screen pause
         - Gamepad layouts or feedback
         - Input or display
@@ -33,7 +35,7 @@ body:
     id: setup
     attributes:
       label: Setup
-      description: Include the map, number of players, controller models, connection type and display settings where relevant. For installation issues, include the Windows display language and the language you selected in Nexo.
+      description: Include the map, number of players, controller models, connection type and display settings where relevant. For LAN Party, include the host and guest versions, join method and whether the match had already started. For installation issues, include the Windows display language and the language you selected in Nexo.
   - type: textarea
     id: steps
     attributes:

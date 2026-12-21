@@ -11,20 +11,24 @@
 - Use a local, writable folder with a short path. Avoid network shares, redirected folders and junctions. The installer checks both the game drive and the backup drive for available space.
 - Keep the original `main` and `zone` folders, `localization.txt` and the matching `binkw32.dll`. DLC requires its own installed files. A custom executable name alone is insufficient to establish compatibility.
 
+## Updating from an earlier release
+
+Install the launcher and both game modules together. Back up your existing Windows profile and the game saves before upgrading. Local statistics now use two protected generations in the `BO1 Local\profiles` folder. Keep existing `.bin` files. Another Windows account or PC may be unable to open protected `.nxp` files. Reverting the program does not convert these files into an older format. [Profile details](play.md#saved-statistics).
+
 ## Verify the download
 
-Download [Nexo-BO1-1.1.0.exe](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.1.0/Nexo-BO1-1.1.0.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.1.0/SHA256SUMS.txt) from the same release. GitHub's automatically generated source archives are for developers.
+Download [Nexo-BO1-1.2.9.exe](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.2.9/Nexo-BO1-1.2.9.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.2.9/SHA256SUMS.txt) from the same release. GitHub's automatically generated source archives are for developers.
 
 Open PowerShell in the download folder and run
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.1.0.exe').Hash
+(Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.2.9.exe').Hash
 ```
 
 Expected SHA-256, ignoring letter case
 
 ```text
-6986d9793469d159440691aa347815d13dbc20edb89aca1c1bc52314f335fb18
+a7f861b6bc2fa3add909d15522109967e6c3b3b4c94fef7f3c55217006bcbe05
 ```
 
 If it differs, stop and download the official release asset again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
@@ -35,7 +39,7 @@ Open the installer from outside the game directory. It reads your Windows displa
 
 [![Nexo BO1 with the language menu and installation actions](media/installer.webp)](languages.md)
 
-[See all 14 languages and localized button names](languages.md). This setting only affects the installer. Version 1.1.0 updates the launcher and both game modules. Use the installer to upgrade them together.
+[See all 14 languages and localized button names](languages.md). This setting only affects the installer. Version 1.2.9 updates the launcher and both game modules. Use the installer to upgrade them together.
 
 <a id="steam-libraries-in-103"></a>
 

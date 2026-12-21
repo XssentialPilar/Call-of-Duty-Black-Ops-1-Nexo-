@@ -1,7 +1,13 @@
 // Shared 480-line coordinates for the Zombies menu, mouse targets and roster.
 // Keep the native level picker, live backdrop and selected map material.
-static constexpr float zmLeft=-84.f, zmButtonX=zmLeft-180.5f, zmFirst=-167.f;
-static constexpr float zmCardX=-284.f, zmCardY=21.f, zmCardW=202.f, zmCardH=135.f;
+// Preserve ordinary split and solo geometry. LAN uses the wider private-match column.
+static float zmSeam(){
+    const float half=scrPlaceFull.realViewportSize[0]*scrPlaceFull.scaleRealToVirtual[0]*.5f;
+    return room.lan?(std::max)(-124.f,211.f-half):-84.f;
+}
+static constexpr float zmFirst=-169.f;
+static float zmCardLeft(){return room.lan?zmSeam()-192.f:-278.f;}
+static constexpr float zmCardY=46.f, zmCardW=181.f, zmCardH=135.f;
 static float zmRight() {
     const float half=scrPlaceFull.realViewportSize[0]*scrPlaceFull.scaleRealToVirtual[0]*.5f;
     return (std::min)(380.f,half-12.f);
@@ -21,8 +27,8 @@ static void zmText(float x,float baseline,const char *text,float scale,float lim
                 2,2,scale,color,0);
 }
 static void zmFrame(float right) {
-    // The room sits above the live background. Leave the centre transparent.
-    const float wash[]={.67f,.086f,.012f,.032f};
+    const float zmLeft=zmSeam();
+    const float wash[]={.74f,.18f,.044f,room.lan?.097f:.032f};
     UI_FillRect(&scrPlaceFull,0,0,640,480,4,4,wash);
     for(float x : {zmLeft,right}) {
         const float sign=x==zmLeft ? 1.f : -1.f;
@@ -38,22 +44,26 @@ static void roster() {
     char line[160],icon[12]{};
     const float x=listX(zmRight()), top=-183.f;
     snprintf(line,sizeof line,"%d player(s) in party.",room.count);
-    zmText(x,top-.9f,line,.261f,235);
+    if(!room.lan)zmText(x,top-.9f,line,.261f,235);
+    const int total=room.count+waitingPlayers();
     int open=0;
     for(int i=0;i<4;++i) {
         const float y=rowY(top,i);
         const float centerY=y+rowHeight*.5f;
         const char *text=nullptr;
         if(i<room.count) {
-            text=connected(room.ports[i]) ? records::names[records::chosen[i]]
+            text=connected(room.ports[i]) ? room.display(i)
                                           : UI_SafeTranslateString("OPENBLOPS_LOCAL_RECONNECT");
+        } else if(i<total){
+            snprintf(line,sizeof line,"%s   (LAN)",visitor(i-room.count));
+            text=line;
         } else {
             while(open<4 && (room.seat(open)>=0 || !connected(open))) ++open;
             if(open<4) {
                 label(open++,0,icon);
                 snprintf(line,sizeof line,"Press %s To Play",icon);
                 text=line;
-            } else if(i==room.count) text=UI_SafeTranslateString("OPENBLOPS_LOCAL_CONNECT");
+            } else if(i==total) text=UI_SafeTranslateString("OPENBLOPS_LOCAL_CONNECT");
             else break;
         }
         // Alternate warm, translucent grey strips on both occupied and open rows.
@@ -61,22 +71,40 @@ static void roster() {
         const float pale[]={.73f,.68f,.655f,.28f};
         UI_FillRect(&scrPlaceFull,x,y,listWidth,rowHeight,2,2,i%2 ? pale : deep);
         drawSeatBadge(i,x,centerY);
-        zmText(x+nameInset,nameY(centerY,nameScale),text,nameScale,nameWidth);
+        const float baseline=nameY(centerY,nameScale,true);
+        if(room.lan && !i && connected(room.ports[0])){
+            float scale=nameScale;
+            auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale);
+            const int width=font?UI_TextWidth(text,256,font,scale):0;
+            if(width>nameWidth)scale*=nameWidth/width;
+            write(x+nameInset,baseline,text,scale,false,true);
+        }else zmText(x+nameInset,baseline,text,nameScale,nameWidth);
     }
+    if(room.lan && std::strncmp(room.map,"zombie_",7))
+        zmText(x,rowY(top,5),"Choose a co-op Zombies map.",.27f,235);
     if(room.needPad)write(x,rowY(top,5),"Connect players before starting",.28f,false,true);
-    snprintf(line,sizeof line,"%d/4 %s",room.count,UI_SafeTranslateString("OPENBLOPS_LOCAL_PLAYERS"));
-    zmText(x+listWidth,158,line,.262f,235,true);
+    snprintf(line,sizeof line,"%d/4 %s",total,UI_SafeTranslateString("OPENBLOPS_LOCAL_PLAYERS"));
+    if(room.lan){
+        zmText(x+listWidth,137,NexoLan::Ice::active()?va("P2P   /   %d PC",NexoLan::Ice::count()):room.listed?"PARTY PRIVACY: OPEN":"PARTY PRIVACY: UNLISTED",.295f,235,true);
+        zmText(x+listWidth,159,line,.65f,235,true,6,false,.42f);
+    }else zmText(x+listWidth,158,line,.262f,235,true);
 }
 
 static void zmCard() {
     const float white[]={1,1,1,1};
     if(room.previewImage)
-        UI_DrawHandlePic(&scrPlaceFull,zmCardX,zmCardY,zmCardW,zmCardH,2,2,white,room.previewImage);
-    // Keep the existing left-aligned two-line caption and amber mode label.
-    box(zmCardX,zmCardY+85,zmCardW,50,.69f);
+        UI_DrawHandlePic(&scrPlaceFull,zmCardLeft(),zmCardY,zmCardW,zmCardH,2,2,white,room.previewImage);
+    if(room.lan){
+        auto *title=UI_GetMapDisplayName(room.map);
+        box(zmCardLeft(),zmCardY+99,zmCardW,36,.46f);
+        zmText(zmCardLeft()+zmCardW-7,zmCardY+113,title && *title?title:room.map,.38f,169,true,6);
+        zmText(zmCardLeft()+zmCardW-7,zmCardY+129,"ZOMBIES",.27f,188,true);
+        return;
+    }
+    box(zmCardLeft(),zmCardY+85,zmCardW,50,.69f);
     auto *title=UI_GetMapDisplayName(room.map);
-    zmText(zmCardX+9,zmCardY+107,title && *title ? title : room.map,.34f,182);
-    write(zmCardX+9,zmCardY+126,"ZOMBIES",.245f,false,true);
+    zmText(zmCardLeft()+9,zmCardY+107,title && *title ? title : room.map,.34f,182);
+    write(zmCardLeft()+9,zmCardY+126,"ZOMBIES",.245f,false,true);
 }
 static bool soloSupported() { return !Named(room.map,"zombietron"); }
 static void soloInfo(){
@@ -106,8 +134,14 @@ static void soloInfo(){
 }
 static void zmControls() {
     using namespace LobbyMetrics;
+    const float zmLeft=zmSeam(),zmButtonX=zmLeft-181.f;
     zmFrame(zmRight());
-    zmText(zmLeft-9,-170,options?"AI SURVIVORS":solo?"SOLO":"SPLIT SCREEN",.65f,171,true,6);
+    if(room.lan){
+        lanFooter(zmLeft,zmRight(),true);
+        write(zmLeft+4,179,"COD",.25f,false,true);
+        zmText(zmLeft+26,179,"Zombies! Play back to back with friends in co-op to survive endless waves of the undead. Good luck.",.253f,zmRight()-zmLeft-35);
+    }
+    zmText(zmLeft-9,-170,options?"AI SURVIVORS":solo?"SOLO":room.lan?"PRIVATE MATCH":"SPLIT SCREEN",room.lan?.71f:.65f,room.lan?187.f:171.f,true,6);
     char icon[12]{};
     int port=room.ports[0];
     if(port>=0)label(port,0,icon);
@@ -137,6 +171,7 @@ static void zmControls() {
     write(zmButtonX,210,back,.315f);
 }
 static int hit(float x,float y) {
+    const float zmLeft=zmSeam(),zmButtonX=zmLeft-181.f;
     if(x>=zmButtonX && x<zmLeft) {
         mouseMinus=x>=zmLeft-98 && x<zmLeft-21;
         for(int k=0;k<(solo?3:2);++k) {
@@ -145,6 +180,6 @@ static int hit(float x,float y) {
         }
         if(y>=193 && y<=214 && x<zmButtonX+85)return 4;
     }
-    if(!options && x>=zmCardX && x<zmCardX+zmCardW && y>=zmCardY && y<zmCardY+zmCardH)return 1;
+    if(!options && x>=zmCardLeft() && x<zmCardLeft()+zmCardW && y>=zmCardY && y<zmCardY+zmCardH)return 1;
     return -1;
 }

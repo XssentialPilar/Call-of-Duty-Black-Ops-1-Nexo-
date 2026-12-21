@@ -1,0 +1,526 @@
+--- a/src/client/splitscreen.h
++++ b/src/client/splitscreen.h
+@@ -74,6 +74,10 @@
+ bool CL_SplitGuestMenuResponse(const char *menu, const char *response);
+ void CL_SplitGuestHandleMenuCommand(const char *text);
+ void CL_SplitGuestMenuFrame();
++struct uiInfo_s;
++uiInfo_s *CL_SplitGuestContext();
++const char *CL_SplitMenuFocus(int slot);
++float CL_SplitGuestMenuBlur();
+ void CL_SplitGuestRegisterInputDvars();
+ void CL_SplitGuestResetInput();
+ void CL_SplitGuestSelectWeapon(unsigned int weapon);
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -172,6 +172,9 @@
+     {
+         __debugbreak();
+     }
++#if defined(KISAK_EXPERIMENTAL_SPLITSCREEN) && !defined(KISAK_SP)
++    if (auto *seat = CL_SplitGuestContext()) return seat;
++#endif
+     return &uiInfoArray[contextIndex];
+ }
+ 
+@@ -2020,9 +2023,8 @@
+     // HUD elements hidden by menus belong to the player using the shared UI.
+     // P1's class prompt must not hide P2's HUD, or P2's pause hide P1's HUD.
+ #ifndef KISAK_SP
+-    extern int N4_MenuOwner();
+-    if (CL_SplitScreenSessionRequested() && localClientNum != N4_MenuOwner())
+-        return false;
++    if (CL_SplitScreenSessionRequested() && localClientNum > 0)
++        return *CL_SplitMenuFocus(localClientNum) != 0;
+ #endif
+ #endif
+     return UI_GetInfo(localClientNum)->uiDC.openMenuCount != 0;
+@@ -2276,6 +2278,38 @@
+     return 0;
+ }
+ 
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++// A PC class popup can retain a cursor index after its focused row lost
++// visibility or the pointer moved away. Native Enter/A needs an actual
++// focused item. Leave any valid selection (including Back) untouched.
++static void UI_RestoreClassFocus(int localClientNum, UiContext *dc, menuDef_t *menu)
++{
++    if (!menu || !menu->window.name || strncmp(menu->window.name, "changeclass", 11))
++        return;
++    for (int i = 0; i < menu->itemCount; ++i)
++    {
++        auto *it = menu->items[i];
++        if (it && Window_HasFocus(dc->contextIndex, &it->window) &&
++            Item_IsVisible(localClientNum, dc->contextIndex, it) &&
++            (!(it->dvarFlags & 3) || Item_EnableShowViaDvar(it, 1))) return;
++    }
++    for (int i = 0; i < menu->itemCount; ++i)
++    {
++        auto *it = menu->items[i];
++        if (!it || (it->window.staticFlags & 0x100000)) continue;
++        bool classAction = false;
++        for (auto *event = it->onEvent; event; event = event->next)
++            if (event->name && !I_stricmp(event->name, "action"))
++                for (auto *script = event->eventScript; script; script = script->next)
++                    if (script->action && strstr(script->action, "scriptMenuResponse") &&
++                        strstr(script->action, ",0"))
++                        classAction = true;
++        if (classAction && Item_SetFocus(localClientNum, dc, it, it->window.rect.x, it->window.rect.y))
++            return;
++    }
++}
++#endif
++
+ int __cdecl UI_PopupScriptMenu(int localClientNum, const char *menuName, bool useMouse)
+ {
+     int UIContextIndex; // eax
+@@ -2302,6 +2336,9 @@
+         UIContextIndex = Com_LocalClient_GetUIContextIndex(localClientNum);
+         Key_ContextIndex_SetCatcher(UIContextIndex, 16);
+     }
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    UI_RestoreClassFocus(localClientNum, &uiInfo->uiDC, Menu_GetFocused(&uiInfo->uiDC));
++#endif
+     return 1;
+ }
+ 
+@@ -3977,7 +4014,11 @@
+         if ( !menu )
+             goto LABEL_24;
+ #ifdef BO1_LOCAL_MODULES
+-        if (!localClientNum && bo1pad::key(key,down)) return;
++        if (!localClientNum &&
++#ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
++            !CL_SplitGuestOwnsMenu() &&
++#endif
++            bo1pad::key(key,down)) return;
+ #ifdef KISAK_SP
+         if(!localClientNum && menu->ui3dWindowId>=0 && menu->window.name && !I_stricmp(menu->window.name,"main_online")){
+             if(key==K_MWHEELUP)key=K_UPARROW;
+@@ -3998,6 +4039,14 @@
+                     break;
+             }
+         }
++#ifdef KISAK_MP
++        if (down == 1 && uiInfo->currentMenuType == UIMENU_SCRIPT_POPUP &&
++            (key == K_ENTER || key == K_BUTTON_A || key == K_UPARROW || key == K_DOWNARROW))
++        {
++            UI_RestoreClassFocus(localClientNum, &uiInfo->uiDC, menu);
++            if (Menu_GetFocused(&uiInfo->uiDC) != menu) return;
++        }
++#endif
+         // Route only menu events. Physical mouse buttons must remain bindable.
+         if (key==K_MOUSE1 && down && BO1_Local() && menu->ui3dWindowId<0 &&
+             !Display_KeyBindPending() && !UI_KeysBypassMenu(localClientNum) &&
+@@ -4042,6 +4091,15 @@
+             if ( Key_IsCatcherActive(localClientNum, 16) && Com_LocalClient_IsBeingUsed(localClientNum) )
+             {
+                 Key_RemoveCatcher(localClientNum, -17);
++#if defined(KISAK_EXPERIMENTAL_SPLITSCREEN) && !defined(KISAK_SP)
++                if (CL_SplitGuestOwnsMenu())
++                {
++                    // Only the current guest lost focus. Never release the
++                    // host's held buttons or unpause the shared simulation.
++                    uiInfo->currentMenuType = UIMENU_NONE;
++                    return;
++                }
++#endif
+                 if ( !bypassKeyClear )
+                     Key_ClearStates(localClientNum);
+                 bypassKeyClear = 0;
+--- a/src/ui/ui_viewer.cpp
++++ b/src/ui/ui_viewer.cpp
+@@ -434,7 +434,7 @@
+             int port = Com_LocalClient_GetControllerIndex(localClientNum);
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+             if (CL_SplitGuestOwnsMenu())
+-                port = Dvar_GetInt("splitguest_controller");
++                port = N4_Port(N4_Slot());
+ #endif
+             if (port >= 0 && port < GPAD_PORT_COUNT && GPad_IsActive(port))
+             {
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -267,7 +267,7 @@
+         && (clients[N4_Slot()].snap.ps.clientNum == clientConnections[N4_Slot()].clientNum
+             || ((clients[N4_Slot()].snap.ps.otherFlags & 2) && clients[N4_Slot()].snap.ps.clientNum < 32)
+ #ifndef KISAK_SP
+-            || CL_SplitGuestOwnsMenu() /* waiting spectators still need a menu draw target */
++            || CL_SplitGuestMenuBlocksInput() /* waiting spectators still need a menu draw target */
+ #endif
+             )
+         && Dvar_GetBool("splitguest_view")
+@@ -439,7 +439,9 @@
+ #ifdef BO1_LOCAL_MODULES
+     view.blurRadius = bo1pad::pauseBlur(N4_Slot());
+ #ifdef KISAK_MP
+-    if (player.pm_type==5 || (host->nextSnap && host->nextSnap->ps.pm_type==5))
++    const float selectorBlur = CL_SplitGuestMenuBlur();
++    if (selectorBlur > 0.f) view.blurRadius = selectorBlur;
++    else if (player.pm_type==5 || (host->nextSnap && host->nextSnap->ps.pm_type==5))
+         view.blurRadius = host->refdef.blurRadius;
+ #endif
+ #else
+--- a/src/cgame/cg_splitscreen_hud.cpp
++++ b/src/cgame/cg_splitscreen_hud.cpp
+@@ -321,7 +321,7 @@
+     if(bo1pad::paused(N4_Slot()) || CL_SplitGuestMenuBlocksInput())drawHud=false;
+     game->drawHud=drawHud;
+ #endif
+-    if (!drawHud && !CL_SplitGuestOwnsMenu()
++    if (!drawHud && !CL_SplitGuestMenuBlocksInput()
+ #ifdef BO1_LOCAL_MODULES
+         && !bo1pad::paused(N4_Slot())
+ #endif
+@@ -400,7 +400,7 @@
+         CG_DrawReviveIndicators_SP(N4_Slot());
+ #endif
+     }
+-    if (CL_SplitGuestOwnsMenu()) ++s_guestMenuPaints[N4_Slot()];
++    if (*CL_SplitMenuFocus(N4_Slot())) ++s_guestMenuPaints[N4_Slot()];
+     CL_SplitGuestDrawMenu();
+ #ifdef BO1_LOCAL_MODULES
+     bo1pad::drawPause(N4_Slot());
+--- a/src/client/splitscreen_input.cpp
++++ b/src/client/splitscreen_input.cpp
+@@ -279,9 +279,8 @@
+         && (IN_IsForegroundWindow() || bo1pad::virtualInput(port))
+         && (bo1pad::paused(0)
+ #ifndef KISAK_SP
+-            // Team/class menus borrow P1's catcher. Only their owner is
+-            // blocked above by CL_SplitGuestMenuBlocksInput().
+-            || CL_SplitGuestOwnsMenu() || UI_GetActiveMenu(0)==UIMENU_SCOREBOARD
++            // P1 may still be picking a team after this seat has spawned.
++            || UI_GetActiveMenu(0)==UIMENU_SCRIPT_POPUP || UI_GetActiveMenu(0)==UIMENU_SCOREBOARD
+ #endif
+             || (!Key_IsCatcherActive(0,-1) && !UI_IsFullscreen(0) && !Dvar_GetInt("cl_paused")))
+ #else
+--- a/src/client/splitscreen_menu.cpp
++++ b/src/client/splitscreen_menu.cpp
+@@ -21,8 +21,11 @@
+ #include <cstdlib>
+ 
+ #ifndef KISAK_SP
+-// Loaded PC menu assets have one mutable UI context. Lend it to P2 while
+-// its menu is open; profile, clientscript and world ownership stay with P1.
++#include <ui/ui_atoms.h>
++#include <database/db_registry.h>
++#include <cmath>
++#include "bo1_team_menus.inl"
++
+ struct SplitGuestMenuState
+ {
+     bool owner = false, dispatching = false;
+@@ -41,54 +44,67 @@
+ const char *CL_SplitGuestScriptMainMenu() { return s_guestMenu.mainMenu; }
+ bool CL_SplitGuestScriptHud() { return s_guestMenu.scriptHud; }
+ 
++float CL_SplitGuestMenuBlur()
++{
++    const auto &seat = s_seatMenus[N4_Slot()];
++    if (!s_guestMenu.owner || !seat || !seat->ui.uiDC.openMenuCount) return 0.f;
++    const float blur = seat->ui.uiDC.blurRadiusOut;
++    const float background = seat->backgroundBlur;
++    return std::sqrt(blur * blur + background * background);
++}
++
+ void CL_SplitGuestDrawMenu()
+ {
+-    if (!s_guestMenu.owner) return;
++    if (!s_guestMenu.owner || !s_seatMenus[N4_Slot()]) return;
++    SeatMenuScope context(*s_seatMenus[N4_Slot()]);
+     const ScreenPlacement saved = scrPlaceView[0];
+     const ScreenPlacement savedFull = scrPlaceFull;
+     scrPlaceView[0] = scrPlaceView[N4_Slot()];
+     scrPlaceFull = scrPlaceView[N4_Slot()];
+     s_guestMenuDrawing = true;
+     UI_UpdateTime(0, cls.realtime);
+-    UI_Refresh(0);
++    // Draw only this seat's menu. Global server refresh and toast handling
++    // run once in P1's UI_Refresh, not once per viewport.
++    // The stock pausedbkgnd visibility scripts follow P1's global UI state.
++    // Submit the same materials explicitly, clipped to this viewport. The
++    // Back prompt belongs to the native selector and is drawn exactly once.
++    const auto &seat = context.seat;
++    const float dim[] = {0.f, 0.f, 0.f, .50f};
++    const float white[] = {1.f, 1.f, 1.f, 1.f};
++    UI_FillRect(&scrPlaceView[0], 0, 0, 640, 480, 4, 4, dim);
++    for (int edge = 0; edge != 2; ++edge)
++    {
++        const float height = seat.heights[edge];
++        Material *material = seat.gradient[edge];
++        if (!material) material = seat.gradient[1 - edge];
++        if (material) UI_DrawHandlePic(&scrPlaceView[0], 0, edge ? 480.f - height : 0,
++            640, seat.gradient[edge] ? height : -height, 4, 4, white, material);
++    }
++    Menu_PaintAll(0, &context.seat.ui.uiDC);
+     s_guestMenuDrawing = false;
+     scrPlaceFull = savedFull;
+     scrPlaceView[0] = saved;
+ }
+ 
+ 
+-int N4_MenuOwner()
+-{
+-    for (int k = 1; k < MAX_LOCAL_CLIENTS; ++k)
+-        if (s_guestMenuSlots[k].owner) return k;
+-    return 0;
+-}
+ bool CL_SplitGuestOwnsMenu() { return N4_MenuOwner() != 0; }
+ bool CL_SplitGuestMenuAcceptsUiInput() { return !N4_MenuOwner() || s_guestMenu.dispatching; }
+ bool CL_SplitGuestMenuBlocksInput()
+ {
+-    return s_guestMenu.owner || s_guestMenu.blockedFrame == cls.realtime;
++    return s_guestMenu.owner || s_guestMenu.pending >= 0 || s_guestMenu.blockedFrame == cls.realtime;
+ }
+ 
+ void CL_SplitGuestResetMenu()
+ {
+-    s_guestMenu.pending = -1;
+-    // Keep ownership through onClose so a stale response cannot reach P1.
+-    if (s_guestMenu.owner)
+-    {
+-        s_guestMenu.serverId = 0;
+-        UI_SetActiveMenu(0, UIMENU_NONE);
+-    }
++    // Drop each private stack without running stale onClose scripts.
++    s_seatMenus[N4_Slot()].reset();
+     s_guestMenu = SplitGuestMenuState{};
+ }
+ 
+ bool CL_SplitGuestMenuResponse(const char *menu, const char *response)
+ {
+-    if (!s_guestMenu.owner)
+-        return N4_MenuOwner() != 0;
+-    // Only P2's dispatched input may select/cancel its menu. Deferred onClose
+-    // scripts from P1's outgoing menu must not send "back" on P2's connection.
+-    if (!s_guestMenu.dispatching)
++    if (!s_boundSeat) return false; // P1 always keeps its own connection.
++    if (s_boundSeat != N4_Slot() || !s_guestMenu.owner || !s_guestMenu.dispatching)
+         return true;
+     // Consume invalid/stale replies instead of falling through to P1.
+     if (!CL_IsSplitGuest(N4_Slot()) || !clients || !clients[N4_Slot()].serverId
+@@ -111,7 +127,7 @@
+ {
+     const int k=N4_Slot();
+     if(k<1 || k>=N4_Count() || !CL_IsSplitGuest(k) || !clients ||
+-       !clients[k].serverId || !response || CL_SplitGuestOwnsMenu())return false;
++       !clients[k].serverId || !response || s_guestMenu.owner || s_guestMenu.pending >= 0)return false;
+     bool allowed=false;
+     for(auto name:{"changeclass_custom","changeclass_barebones","changeclass_marines","changeclass_opfor","changeteam"})
+         if(!I_stricmp(response,name))allowed=true;
+@@ -147,8 +163,9 @@
+     if ((text[0] == 'u' || text[0] == 'L') && (!text[1] || text[1] == ' ' || text[1] == '\t'))
+     {
+         s_guestMenu.pending = -1;
+-        if (s_guestMenu.owner)
+-        {
++        if (s_guestMenu.owner && s_seatMenus[N4_Slot()])
++        {
++            SeatMenuScope context(*s_seatMenus[N4_Slot()]);
+             if (text[0] == 'u') UI_ClosePopupScriptMenu(0, false);
+             else UI_CloseInGameMenu(0);
+         }
+@@ -162,14 +179,10 @@
+         || (*end && *end != ' ' && *end != '\t') || !clients[N4_Slot()].serverId)
+         return;
+     const char *menu = CL_GetConfigString(2548 + static_cast<int>(index));
+-    if (I_stricmp(menu, "team_marinesopfor") && I_stricmp(menu, "class")
+-        && I_stricmp(menu, "class_marines") && I_stricmp(menu, "class_opfor")
+-        && I_stricmp(menu, "changeclass") && I_stricmp(menu, "changeclass_offline")
+-        && I_stricmp(menu, "changeclass_barebones") && I_stricmp(menu, "changeclass_custom"))
+-        return;
++    if (!SplitSelector(menu)) return;
+     s_guestMenu.pending = static_cast<int>(index);
+     s_guestMenu.serverId = clients[N4_Slot()].serverId;
+-    CL_SplitGuestLog("Guest team/class menu queued; waiting for shared UI");
++    CL_SplitGuestLog(va("Guest selector requested %s", menu));
+ }
+ 
+ static void SplitGuestMenuKey(int key)
+@@ -180,13 +193,19 @@
+     s_guestMenu.dispatching = false;
+ }
+ 
++static bool SplitManualQA()
++{
++    static const bool manual = std::getenv("NEXO_QA_SIMULTANEO") != nullptr;
++    return manual;
++}
++
+ static void Native4MenuFrameOne()
+ {
+     SplitGuestMenuState &state = s_guestMenu;
+     if (!CL_IsSplitGuest(N4_Slot()) || !clients || CL_GetLocalClientConnectionState(N4_Slot()) != CA_ACTIVE
+         || CL_GetLocalClientConnectionState(0) != CA_ACTIVE)
+     {
+-        if (state.owner) CL_SplitGuestResetMenu();
++        if (state.owner || s_seatMenus[N4_Slot()]) CL_SplitGuestResetMenu();
+         return;
+     }
+     if (state.serverId && state.serverId != clients[N4_Slot()].serverId)
+@@ -196,10 +215,12 @@
+     }
+     const int port = N4_Port(N4_Slot());
+     static const bool test = std::getenv("BO1_N4_QA") != nullptr;
+-    if (!test && (static_cast<unsigned int>(port) >= GPAD_PORT_COUNT || !GPad_IsActive(port)
+-        || (N4_Port(0) >= 0 && !Dvar_GetBool("gpad_enabled")) || !IN_IsForegroundWindow()))
+-    {
+-        if (state.owner) CL_SplitGuestResetMenu();
++    const bool readPad = !test || SplitManualQA();
++    if (readPad && (unsigned(port) >= GPAD_PORT_COUNT || !GPad_IsActive(port)
++        || (!test && ((N4_Port(0) >= 0 && !Dvar_GetBool("gpad_enabled")) || !IN_IsForegroundWindow()))))
++    {
++        // A transient disconnect or Alt-Tab must not discard a server prompt.
++        state.direction = 0;
+         state.previous = state.suppressed = ~0u;
+         return;
+     }
+@@ -207,7 +228,7 @@
+         GPAD_UP, GPAD_DOWN, GPAD_LEFT, GPAD_RIGHT};
+     unsigned int held = 0;
+     for (unsigned int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i)
+-        if (!test && GPad_GetButton(port, buttons[i]) > 0.15) held |= 1u << i;
++        if (readPad && GPad_GetButton(port, buttons[i]) > 0.15) held |= 1u << i;
+     if (state.port != port)
+     {
+         state.port = port;
+@@ -217,6 +238,17 @@
+     held &= ~state.suppressed;
+     const unsigned int pressed = held & ~state.previous;
+     state.previous = held;
++    if (!state.owner && state.pending < 0 && !(pressed & 4u)) return;
++#ifdef BO1_LOCAL_MODULES
++    if (bo1pad::paused(N4_Slot()) || (!state.owner && state.pending < 0 && CL_SplitScreenSessionRequested())) return;
++#endif
++    auto &menus = s_seatMenus[N4_Slot()];
++    if (!menus)
++    {
++        menus.reset(new SeatMenus);
++        menus->init(uiInfoArray[0].uiDC);
++    }
++    SeatMenuScope context(*menus);
+     if (state.owner)
+     {
+         state.blockedFrame = cls.realtime;
+@@ -229,14 +261,9 @@
+     }
+     if (!state.owner)
+     {
+-        // A queued P2 class prompt waits until P1 finishes its own menu.
+-        if (Key_IsCatcherActive(0, -1) || Menu_GetFocused(&UI_GetInfo(0)->uiDC)) return;
+-#ifdef BO1_LOCAL_MODULES
+-        if (bo1pad::paused(N4_Slot()) || (state.pending < 0 && CL_SplitScreenSessionRequested())) return;
+-#endif
+         if (state.pending < 0 && !(pressed & 4u)) return;
+ #ifdef BO1_LOCAL_MODULES
+-        // Resolve the host's actual side after the host's menu has closed.
++        // Only explicit "join host team" waits for the host's side.
+         // Each guest still receives their own native class picker. Never
+         // replay this answer on rejection or on Change Team during play.
+         if (state.pending >= 0 && !state.triedHostTeam && CL_SplitScreenSessionRequested()
+@@ -269,7 +296,7 @@
+         if (state.pending >= 0)
+         {
+             const char *name = CL_GetConfigString(2548 + state.pending);
+-            if (!Menus_FindByName(&UI_GetInfo(0)->uiDC, name) || !UI_PopupScriptMenu(0, name, false))
++            if (!Menus_FindByName(&UI_GetInfo(0)->uiDC, name) || !UI_PopupScriptMenu(0, name, true))
+             {
+                 state.owner = false;
+                 return;
+@@ -278,14 +305,20 @@
+         }
+         else UI_SetActiveMenu(0, UIMENU_INGAME);
+         state.previous = state.suppressed = held;
+-        CL_SplitGuestLog("Guest owns shared native menu; A select, B back, Start back");
++        CL_SplitGuestLog(va("Guest native selector %s | J1 %s", CL_SplitMenuFocus(N4_Slot()), CL_SplitMenuFocus(0)));
+         return;
+     }
+     if (state.pending >= 0)
+     {
+         const char *name = CL_GetConfigString(2548 + state.pending);
+-        if (Menus_FindByName(&UI_GetInfo(0)->uiDC, name) && UI_PopupScriptMenu(0, name, false))
++        if (Menus_FindByName(&UI_GetInfo(0)->uiDC, name) && UI_PopupScriptMenu(0, name, true))
++        {
+             state.pending = -1;
++            state.previous = state.suppressed = held;
++            state.direction = 0;
++            CL_SplitGuestLog(va("Guest native selector %s | J1 %s", CL_SplitMenuFocus(N4_Slot()), CL_SplitMenuFocus(0)));
++        }
++        return;
+     }
+ #ifdef KISAK_NX
+     constexpr int back = K_BUTTON_A;
+@@ -296,7 +329,19 @@
+     constexpr int dpad[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW};
+     constexpr int stick[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW};
+ #endif
+-    if (test) return;
++    if (!readPad)
++    {
++        static int lastChoice[MAX_LOCAL_CLIENTS]{};
++        int &last = lastChoice[N4_Slot()];
++        const char *name = CL_SplitMenuFocus(N4_Slot());
++        if (SplitSelector(name) && cls.realtime - last > 500)
++        {
++            last = cls.realtime;
++            CL_SplitGuestLog(va("QA menu J%d %s", N4_Slot() + 1, name));
++            SplitGuestMenuKey(K_BUTTON_A);
++        }
++        return;
++    }
+     if (pressed & 4u) { SplitGuestMenuKey(back); return; }
+     if (pressed & 3u)
+     {
+@@ -326,40 +371,34 @@
+     // scripts still generate the real response for the owning connection.
+     static const bool test = std::getenv("BO1_N4_QA") != nullptr;
+     static int lastChoice;
+-    if (test && CL_SplitScreenSessionRequested() && CL_IsSplitGuest(1)
++    if (s_boundSeat) return;
++    if (test && !SplitManualQA() && CL_SplitScreenSessionRequested() && CL_IsSplitGuest(1)
+ #ifdef BO1_LOCAL_MODULES
+         && !bo1pad::paused(0)
+ #endif
+         && cls.realtime - lastChoice > 500 && CL_GetLocalClientConnectionState(0) == CA_ACTIVE)
+     {
+-        const auto *menu = Menu_GetFocused(&UI_GetInfo(0)->uiDC);
+-        const char *name = menu ? menu->window.name : nullptr;
+-        if (name && (!I_stricmp(name, "team_marinesopfor") || !std::strncmp(name, "class", 5)
+-            || !std::strncmp(name, "changeclass", 11)))
++        const char *name = CL_SplitMenuFocus(0);
++        if (SplitSelector(name))
+         {
+             lastChoice = cls.realtime;
+-            const int owner = N4_MenuOwner();
+-            Native4GuestScope scope(owner ? owner : 1);
+-            CL_SplitGuestLog(va("QA menu J%d %s", owner + 1, name));
+-            SplitGuestMenuKey(K_BUTTON_A);
+-            return;
+-        }
+-    }
+-    for (int slot = 1; slot < N4_Count(); ++slot)
+-    {
+-        Native4GuestScope scope(slot);
+-        if (s_guestMenu.owner) { Native4MenuFrameOne(); return; }
++            CL_SplitGuestLog(va("QA menu J1 %s", name));
++            UI_KeyEvent(0, K_BUTTON_A, 1);
++            UI_KeyEvent(0, K_BUTTON_A, 0);
++        }
+     }
+     for (int slot = 1; slot < N4_Count(); ++slot)
+     {
+         Native4GuestScope scope(slot);
+         Native4MenuFrameOne();
+-        if (s_guestMenu.owner) return;
+     }
+ }
+ #else
++uiInfo_s *CL_SplitGuestContext() { return nullptr; }
++const char *CL_SplitMenuFocus(int) { return ""; }
+ const char *CL_SplitGuestScriptMainMenu() { return ""; }
+ bool CL_SplitGuestDrawingMenu() { return false; }
++float CL_SplitGuestMenuBlur() { return 0.f; }
+ void CL_SplitGuestDrawMenu() {}
+ bool CL_SplitGuestOwnsMenu() { return false; }
+ bool CL_SplitGuestMenuAcceptsUiInput() { return true; }

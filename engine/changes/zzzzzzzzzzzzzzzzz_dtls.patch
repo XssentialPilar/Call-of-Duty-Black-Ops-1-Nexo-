@@ -1,0 +1,16 @@
+--- a/cmake/windows.cmake
++++ b/cmake/windows.cmake
+@@ -216,7 +216,12 @@
+         set(OPENBLOPS_PC_NAME BO1-Multiplayer)
+     endif()
+     target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/win32/bo1_seats.rc" "${SRC_DIR}/client/bo1_lan.cpp")
+-    target_link_libraries(${BIN_NAME} PRIVATE iphlpapi.lib)
++    set(BO1_TLS "${SRC_DIR}/../../dtls/install")
++    target_sources(${BIN_NAME} PRIVATE "${SRC_DIR}/client/bo1_dtls.cpp" "${SRC_DIR}/client/bo1_secure.cpp")
++    set_property(SOURCE "${SRC_DIR}/client/bo1_dtls.cpp"
++        APPEND PROPERTY INCLUDE_DIRECTORIES "${BO1_TLS}/include")
++    target_link_libraries(${BIN_NAME} PRIVATE iphlpapi.lib ws2_32.lib bcrypt.lib
++        "${BO1_TLS}/lib/mbedtls.lib" "${BO1_TLS}/lib/mbedx509.lib" "${BO1_TLS}/lib/tfpsacrypto.lib")
+     # Keep the release ABI and optimizer. Add line records only to the
+     # native entry points, LAN transport, and menus involved in handoff.
+     if(MSVC)

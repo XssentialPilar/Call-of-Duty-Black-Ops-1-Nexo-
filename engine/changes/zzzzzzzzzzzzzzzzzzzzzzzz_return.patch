@@ -1,0 +1,44 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1175,6 +1175,27 @@
+         BO1_Trace("LAN waiting match accepted");
+         step=96;
+     }
++    if(step==196 && Named(scenario,"lan")){
++        static unsigned last=0;
++        if(now-last>1800){
++            BO1_Trace(va("LAN returning menu=%s state=%d retained=%d",name,int(CL_GetLocalClientConnectionState(0)),int(NexoLan::Lobby::side.load())));
++            last=now;
++        }
++        const bool guest=std::getenv("NEXO_QA_LAN_JOIN")!=nullptr;
++        if(now-when>61000){N4_TestFailure("LAN return timeout");return;}
++        if(guest){
++            if(!NexoLan::Lobby::guest() || bo1pad::Party::page!=bo1pad::Party::Page::Ready ||
++               !bo1pad::Party::showing() || !bo1pad::Party::currentRoom() || !bo1pad::Party::currentRoom()->inLobby)return;
++        }else if(!NexoLan::Lobby::host() || !bo1pad::room.active || !bo1pad::visible())return;
++        static unsigned readyTime=now;if(now-readyTime<2000)return;
++        if(!NexoLan::secureActive() || NexoLan::gameTransportOwned())N4_TestFailure("LAN lobby ownership");
++        BO1_CaptureMenu(guest?"lan_return_guest":"lan_return_host");
++        BO1_Trace("LAN lobby return PASS");step=197;when=now;return;
++    }
++    if(step==197 && Named(scenario,"lan")){
++        if(now-when<2200)return;
++        Cbuf_AddText(0,"quit\n");step=102;return;
++    }
+     if(step==96 && Named(scenario,"lan")){
+         if(clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE &&
+            !Com_IsMenuLevel(nullptr)){
+@@ -1263,6 +1284,13 @@
+                 }
+ #endif
+                 BO1_CaptureMenu("lan_together");together=true;
++            }
++            if(std::getenv("NEXO_QA_RETURN")){
++                if(now-live>(std::getenv("NEXO_QA_LAN_JOIN")?26000u:42000u)){
++                    BO1_Trace("LAN returning to lobby");
++                    Cbuf_AddText(0,"disconnect\n");step=196;when=now;
++                }
++                return;
+             }
+             if(now-live>(std::getenv("NEXO_QA_LAN_LONG")?63000u:29000u)){
+                 Cbuf_AddText(0,"quit\n");step=102;

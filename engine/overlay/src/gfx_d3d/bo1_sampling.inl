@@ -17,7 +17,7 @@ struct Filtered {
         *this=Filtered{};
     }
 };
-static constexpr int chartCount = 9;
+static constexpr int chartCount = 18;
 static Filtered buttonsHD[24], diagrams[7],chartArt[chartCount];
 static Material dpads[2];
 static bool dpadQueued[2]{};
@@ -339,7 +339,8 @@ static const Material *readChart(int n) {
     auto *white=rgp.whiteMaterial;
     if(!white || !white->textureTable || !white->textureTable[0].u.image)return nullptr;
     static const wchar_t *const files[]={L"Xbox360.png",L"DualShock3.png",L"DualShock4.png",
-        L"DualSense.png",L"XboxDpad.png",L"DualSenseEdge.png",L"XboxOne.png",L"XboxSeries.png",L"DualShock4V2.png"};
+        L"DualSense.png",L"XboxDpad.png",L"DualSenseEdge.png",L"XboxOne.png",L"XboxSeries.png",L"DualShock4V2.png",
+        L"SwitchPro.png",L"JoyCon.png",L"SwitchPro2.png",L"JoyCon2.png",L"WiiUPro.png",L"WiiUGamePad.png",L"SteamDeck.png",L"SteamController.png",L"SteamController2.png"};
     static_assert(sizeof(files)/sizeof(*files)==chartCount);
     wchar_t path[MAX_PATH]{};
     const auto len=GetModuleFileNameW(nullptr,path,MAX_PATH);
@@ -459,7 +460,7 @@ static const Material *hudHD(const Material *mat,float &x,float &y,float &w,floa
 static const Material *chartHD(const Material *mat,float &x,float &y,float &w,float &h) {
 #ifdef KISAK_SP
     if(mat && mat->info.name && mat->info.name[0]=='b')
-        for(int id=0;id<5;++id)if(mat==&titleTickets[id]) {
+        for(int id=0;id<titleCount;++id)if(mat==&titleTickets[id]) {
             x=floorf(x+.5f); y=floorf(y+.5f);
             w=floorf(w+.5f); h=floorf(h+.5f);
             auto *result=titleTexture(id,int(w),int(h));

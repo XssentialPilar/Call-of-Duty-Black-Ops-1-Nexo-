@@ -1,0 +1,96 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1177,14 +1177,10 @@
+     static DWORD when=0;
+     const DWORD now=GetTickCount();
+ #ifdef BO1_LOCAL_MODULES
+-    // A waiting game can close all frontend menus in pollGuest() on
+-    // the very frame its encrypted reply arrives. No menu remains for
+-    // case 72 to observe, so resume QA on the confirmed game connection.
++    // A waiting server must use the same explicit confirmation as a late join.
+     if(step==72 && Named(scenario,"lan") && !Com_IsMenuLevel(nullptr) &&
+        !NexoLan::panel() && NexoLan::alias(0) && CL_GetLocalClientConnectionState(0)==CA_ACTIVE){
+-        if(std::getenv("NEXO_QA_LATE"))N4_TestFailure("LAN guest skipped lobby");
+-        BO1_Trace("LAN waiting match accepted");
+-        step=96;
++        N4_TestFailure("LAN guest skipped lobby");return;
+     }
+     if(step==196 && Named(scenario,"lan")){
+         static unsigned last=0;
+@@ -1229,7 +1225,11 @@
+             }
+             static unsigned frames=0,snapshots=0,sampled=0;
+             static bool checkedActive=false;
+-            if(!checkedActive && clients[0].snap.ps.pm_type==0 && clients[0].snap.ps.stats[0]>0){
++            const auto &view=clients[0].snap.ps;
++            const int seat=clientConnections[0].clientNum;
++            const bool own=seat>=0 && seat<NexoLan::seats && view.clientNum==seat && !(view.otherFlags & 2);
++            const bool playing=own && view.pm_type==0 && view.stats[0]>0;
++            if(!checkedActive && playing){
+                 if(NexoLan::modal() || !NexoLan::alias(0))N4_TestFailure("LAN in-game state");
+                 BO1_Trace(va("LAN control restored slot=%d name=%s health=%d",clients[0].snap.ps.clientNum,NexoLan::alias(0),clients[0].snap.ps.stats[0]));
+                 checkedActive=true;
+@@ -1271,13 +1271,20 @@
+             }
+             static bool late=false;
+             static unsigned spawned=0;
+-            if(clients[0].snap.ps.pm_type!=0 || clients[0].snap.ps.stats[0]<=0)spawned=0;
+-            else if(!spawned)spawned=now;
++            static int firstTick=0,firstSeat=-1;
++            if(!playing || seat!=firstSeat){spawned=0;firstSeat=seat;}
++            if(playing && !spawned){spawned=now;firstTick=clients[0].snap.serverTime;}
++            static bool spectatorShot=false;
++            if(!spectatorShot && !own && now-live>9000 && (view.otherFlags & 2)){
++                BO1_Trace(va("LAN spectator seat=%d following=%d",seat,view.clientNum));
++                BO1_CaptureMenu("lan_spectating");spectatorShot=true;
++            }
+             // The first spawn snapshot can precede the last loading frame.
+-            if(!late && now-live>18500 && spawned && now-spawned>=1800){
++            if(!late && now-live>18500 && spawned && now-spawned>=1800 &&
++               clients[0].snap.serverTime-firstTick>=1000){
+                 char line[160];
+-                std::snprintf(line,sizeof line,"LAN playing slot=%d health=%d type=%d time=%d",
+-                    clients[0].snap.ps.clientNum,clients[0].snap.ps.stats[0],clients[0].snap.ps.pm_type,clients[0].snap.serverTime);
++                std::snprintf(line,sizeof line,"LAN playing slot=%d health=%d type=%d time=%d seat=%d ownMs=%d",
++                    view.clientNum,view.stats[0],view.pm_type,clients[0].snap.serverTime,seat,clients[0].snap.serverTime-firstTick);
+                 BO1_Trace(line);BO1_CaptureMenu("lan_playing");late=true;
+             }
+             static bool together=false;
+@@ -2382,12 +2389,13 @@
+                 BO1_Trace(Party::message);N4_TestFailure("LAN inspection failed");return;
+             }
+             if(Party::page==Party::Page::Closed){
+-                if(std::getenv("NEXO_QA_LATE"))N4_TestFailure("LAN guest skipped lobby");
+-                step=96;return;
++                N4_TestFailure("LAN guest skipped lobby");return;
+             }
+             if(Party::page!=Party::Page::Ready || !Party::currentRoom() || !Party::currentRoom()->server.players)
+                 N4_TestFailure("LAN guest roster");
+             if(std::getenv("NEXO_QA_DENY_LATE"))N4_TestFailure("LAN guest admitted");
++            if(!Party::canEnter(Party::currentRoom()) || NexoLan::gameTransportOwned())
++                N4_TestFailure("LAN invalid confirmation state");
+             checkMouse();BO1_CaptureMenu("lan_guest_lobby");step=73;return;
+         case 73:
+ #ifndef KISAK_SP
+@@ -2524,7 +2532,8 @@
+             if(std::getenv("NEXO_QA_LATE"))press(K_LEFTARROW);
+             if(std::getenv("NEXO_QA_LAN_SPLIT")){
+                 press(K_RIGHTARROW);press(K_RIGHTARROW);
+-                if(room.waitPlayers!=4 || room.count!=3 || room.focus)N4_TestFailure("LAN mixed roster setup");
++                const int expected=std::getenv("NEXO_QA_LATE")?3:4;
++                if(room.waitPlayers!=expected || room.count!=3 || room.focus)N4_TestFailure("LAN mixed roster setup");
+             }
+ #endif
+             step=53;return;
+--- a/src/server_mp/sv_main_mp.cpp
++++ b/src/server_mp/sv_main_mp.cpp
+@@ -1213,7 +1213,8 @@
+             ++active;
+             if (cl.gentity && cl.gentity->client) {
+                 const auto &ps = cl.gentity->client->ps;
+-                if (ps.pm_type == 0 && ps.stats[0] > 0) spawned = true;
++                if (ps.clientNum == i && !(ps.otherFlags & 2) && ps.pm_type == 0 && ps.stats[0] > 0)
++                    spawned = true;
+             }
+         }
+         // Keep Zombies admission open while the requested group is forming.

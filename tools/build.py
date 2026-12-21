@@ -25,6 +25,12 @@ def prepare(folder):
     return src
 
 def build(folder, generator):
+    if __package__:
+        from . import prepare_dtls, prepare_ice
+    else:
+        import prepare_dtls, prepare_ice
+    prepare_dtls.prepare(folder, generator)
+    prepare_ice.prepare(folder, generator)
     for mode, story in [("story", "ON"), ("multiplayer", "OFF")]:
         build_dir = folder / mode
         run("cmake", "-S", folder / "engine", "-B", build_dir, "-G", generator,
@@ -38,14 +44,21 @@ if __name__ == "__main__":
     p.add_argument("output", type=Path)
     p.add_argument("--generator", default="Visual Studio 18 2026")
     p.add_argument("--prepare-only", action="store_true")
+    p.add_argument("--verify-symbols", action="store_true",
+                   help="Verify matching private Release PDB/MAP files after building (requires pefile)")
     p.add_argument("--resume", action="store_true", help="Use an already prepared source tree")
     args = p.parse_args()
+    if args.prepare_only and args.verify_symbols:
+        p.error("--verify-symbols requires a build")
     path = args.output.resolve()
     if path.is_relative_to(PROJECT) or str(path).startswith("\\\\"):
         sys.exit("Choose a short, local output path outside the checkout.")
     if not args.resume:
-        if path.exists() and any(path.iterdir()):
+        if path.exists() and any(f.name != "dtls" or not f.is_dir() for f in path.iterdir()):
             sys.exit("Output directory is not empty. Use a new directory or --resume.")
         prepare(path)
     if not args.prepare_only:
         build(path, args.generator)
+        if args.verify_symbols:
+            run(sys.executable, PROJECT / "tools" / "symbols.py", path / "bin",
+                "--output", path / "symbols.json")
