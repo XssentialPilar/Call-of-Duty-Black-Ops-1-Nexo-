@@ -4,7 +4,7 @@ title: "[Bug] "
 body:
   - type: markdown
     attributes:
-      value: Remove personal file paths, account IDs, names, addresses and passwords. Do not attach saves, executable files or memory dumps.
+      value: Hide room links and remove personal file paths, account IDs, names, addresses and passwords. Do not attach saves, executable files or memory dumps.
   - type: input
     id: version
     attributes:
@@ -24,6 +24,7 @@ body:
         - Campaign
         - Multiplayer
         - Zombies
+        - NEXO Online P2P
         - LAN Party
         - Local profiles or statistics
         - Split-screen pause
@@ -35,7 +36,7 @@ body:
     id: setup
     attributes:
       label: Setup
-      description: Include the map, number of players, controller models, connection type and display settings where relevant. For LAN Party, include the host and guest versions, join method and whether the match had already started. For installation issues, include the Windows display language and the language you selected in Nexo.
+      description: Include the map, number of players, controller models, connection type and display settings where relevant. For NEXO Online P2P or LAN Party, include the host and guest versions, join method and whether the match had already started. For installation issues, include the Windows display language and the language you selected in Nexo.
   - type: textarea
     id: steps
     attributes:

@@ -1,27 +1,42 @@
 <p align="center">
-  <img src="docs/media/cover.webp" width="100%" alt="Nexo BO1 1.3.0 — Split-screen and LAN Party for Call of Duty Black Ops on PC">
+  <img src="docs/media/cover.webp" width="100%" alt="NEXO BO1 1.3.0 · Online P2P, split-screen and LAN Party for Call of Duty Black Ops on Windows">
 </p>
 
 <p align="center">
   <strong><a href="https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.0/Nexo-BO1-1.3.0.exe">Download for Windows</a></strong>　·　<a href="docs/install.md">Installation &amp; restore</a>　·　<a href="docs/play.md">Player guide</a>　·　<a href="docs/gallery.md">Full gallery</a>　·　<a href="docs/build.md">Build from source</a>
 </p>
 
-# Nexo BO1
+# NEXO BO1 · Online P2P, LAN Party and split-screen
 
-Play **Multiplayer and Zombies on one PC or across a local network**. Two to four players can share a screen. In LAN Party, a host can bring local players into the same match as guests on other PCs. Campaign remains single-player.
+Play **Multiplayer and Zombies online with NEXO P2P**. Host a private room on your PC and invite friends with one shared link. You can also play across a LAN or share one screen with two to four players. Campaign is single-player.
 
 Nexo is an unofficial Windows patch built on [OpenBLOPS-NX](https://github.com/HDErick/OpenBLOPS-NX). It uses the maps, videos and language files in your existing **Call of Duty: Black Ops (2010)** PC installation. You need the game and any DLC you want to play.
 
-**[What's new in 1.3.0](docs/release-1.3.0.md)** · Return to the same LAN lobby after the host ends a match. Check the detected controller and switch prompts per port. [New screenshots](docs/gallery-1.3.0.md) · [Guía en español](docs/guia-1.3.0.md) · [Test results](docs/validation-1.3.0.md)
+**[What’s new in 1.3.0](docs/release-1.3.0.md)** · [NEXO Online P2P](docs/play.md#nexo-online-p2p) · [LAN lobby return](docs/lan-party.md#play-again-with-the-same-group) · [Controller detection](docs/controllers.md) · [Gallery](docs/gallery-1.3.0.md) · [Guía en español](docs/guia-1.3.0.md)
 
 > [!IMPORTANT]
 > Back up your saves and close the game. The [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.0/Nexo-BO1-1.3.0.exe) is unsigned. [Check its SHA-256](docs/install.md#verify-the-download) before running it.
+
+## NEXO Online P2P
+
+In **Multiplayer** or **Zombies**, open **Online**. Private NEXO rooms work without a Plutonium account. Use the same game mode and version as your friends.
+
+| Multiplayer · Online | NEXO P2P · Zombies |
+| :---: | :---: |
+| [![Private match actions in the Multiplayer Online menu](docs/media/v130/online-mp.png)](docs/media/v130/online-mp.png) | [![Kino der Toten with a host and guest ready in NEXO P2P](docs/media/v130/nexo-p2p-zm-lobby.png)](docs/media/v130/nexo-p2p-zm-lobby.png) |
+
+- **Host** — Choose **Host Match → NEXO → Create Lobby**. Press **F1** in the lobby, select **Copy Link** and send it privately. Start when a guest joins.
+- **Guest** — Copy the invitation, then choose **Join by Link → Paste Link**. Enter your name and the room password if requested.
+
+[Room links and connection help](docs/play.md#nexo-online-p2p) · [See both modes](docs/gallery-1.3.0.md#nexo-online-p2p) · [Test coverage](docs/validation-1.3.0.md#nexo-online-p2p)
 
 ## Play on a local network
 
 Use **1.3.0 on every PC**. In Multiplayer, open **Local → LAN Party**. In Zombies, choose **LAN Party** on the TV. One player selects **Create Match** and sets the map and privacy. Everyone else uses **Find Match** or **Join by IP**. Set a unique password if the network is shared with others.
 
-[![Guest back in the LAN lobby on Nuketown](docs/media/v130/mp-return.png)](docs/lan-party.md)
+| Multiplayer · Nuketown | Zombies · Kino der Toten |
+| :---: | :---: |
+| [![Multiplayer guest back in the LAN lobby with the host and two of 18 seats occupied](docs/media/v130/mp-return.png)](docs/media/v130/mp-return.png) | [![Zombies guest back in the LAN lobby with the host and two of four seats occupied](docs/media/v130/zm-return.png)](docs/media/v130/zm-return.png) |
 
 LAN Party supports up to **18 players in Multiplayer** and **four in Zombies**, with up to four local views on the host PC. The roster shows who is hosting and who has entered the match. Multiplayer guests can set up classes and killstreaks before selecting **Join Match**. A late Zombies guest may spectate until the next round. [Host and guest guide](docs/lan-party.md) · [Screenshots](docs/gallery-1.3.0.md#lan-party) · [Guía en español](docs/guia-1.3.0.md)
 
@@ -73,7 +88,9 @@ In **Zombies → Solo → AI Survivors**, bring one to three companions and choo
 
 Before confirming seats, move between mouse, keyboard and gamepads. The lobby locks each device to its player. Back out to choose a different host device. **F1** opens the layout guide in Settings. **F2** opens Gamepad options.
 
-[![Steam Deck and Switch 2 Pro button assignments](docs/media/pads129.webp)](docs/gallery-1.2.9.md#nintendo)
+| Nintendo · Switch 2 Pro | Steam Deck |
+| :---: | :---: |
+| [![Switch 2 Pro diagram with GL and GR](docs/media/v130/switchpro2.png)](docs/media/v130/switchpro2.png) | [![Steam Deck showing L4, R4, L5 and R5](docs/media/v130/steamdeck.png)](docs/media/v130/steamdeck.png) |
 
 Choose **Stick Layout** or **Button Layout** to see live assignments. [Compare four stick presets and five button presets](docs/gallery-1.0.3.md#controller-layouts). In the F1 guide, switch among Xbox, PlayStation, Nintendo and Steam. Use **F3** to choose the prompts for your port and **F4** to restore automatic detection. Model detection, vibration and light bars depend on what the device and driver report. [See mappings and hardware limits](docs/play.md#controllers).
 
@@ -97,6 +114,7 @@ Set resolution, refresh rate and frame sync in Graphics. In Game, choose whether
 
 | Looking for | Start here |
 | --- | --- |
+| NEXO P2P invitations and connection status | [Online guide](docs/play.md#nexo-online-p2p) · [Screenshots](docs/gallery-1.3.0.md#nexo-online-p2p) |
 | Screenshots in all 14 languages | [Installer languages](docs/languages.md) |
 | Installation, repair or removal | [Windows guide](docs/install.md) |
 | Controls, profiles and pause rules | [Player guide](docs/play.md) |
@@ -105,6 +123,6 @@ Set resolution, refresh rate and frame sync in Graphics. In Game, choose whether
 | Source, dependencies and build steps | [Developer guide](docs/build.md) |
 | Authors, artwork and third-party notices | [Credits](docs/credits.md) |
 
-When reporting a problem, redact player names, network addresses and personal paths. [Report a reproducible issue](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/issues/new/choose).
+When reporting a problem, hide room links, passwords, player names, network addresses and personal paths. [Report a reproducible issue](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/issues/new/choose).
 
 Code is distributed under [GPL-3.0](LICENSE). Game content, trademarks and third-party components retain their respective rights. This community project is independent of Activision and Treyarch.

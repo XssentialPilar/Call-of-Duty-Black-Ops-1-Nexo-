@@ -1,8 +1,12 @@
 [Nexo BO1](../README.md) / Screenshot gallery
 
-# Nexo in play
+# NEXO BO1 in play · Online P2P, LAN Party and split-screen
 
-**[Explore the 1.3.0 gallery](gallery-1.3.0.md)** · Returning to the LAN lobby, controller diagrams and the Windows installer.
+**[Explore the 1.3.0 gallery](gallery-1.3.0.md)** · [NEXO Online P2P](gallery-1.3.0.md#nexo-online-p2p) · [LAN Party](gallery-1.3.0.md#lan-party) · [Controller layouts](gallery-1.3.0.md#controllers) · [Windows installer](gallery-1.3.0.md#installer)
+
+| NEXO P2P · Multiplayer | Zombies · Online |
+| :---: | :---: |
+| [![Nuketown host with a guest in the NEXO P2P lobby and the Room Link shortcut](media/v130/nexo-p2p-mp-lobby.png)](media/v130/nexo-p2p-mp-lobby.png) | [![Host Match and Join by Link in the Zombies Online menu](media/v130/online-zm.png)](media/v130/online-zm.png) |
 
 **[Explore the 1.2.9 gallery](gallery-1.2.9.md)** · LAN Party, the on-screen keyboard, independent aiming and 17 controller layouts. [See the installer in 14 languages](languages.md).
 

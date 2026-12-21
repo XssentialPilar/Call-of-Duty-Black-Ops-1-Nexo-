@@ -18,6 +18,17 @@ The 32-bit Windows game package was built from the patched engine and the reposi
 
 `3d468366f80365e7adc48721d01fc8bf5fe2c250f9810916fce898150d2de9c7`
 
+## NEXO Online P2P
+
+The 1.3.0 game modules ran as host and guest on one Windows PC. The [private room test](../engine/overlay/src/ui/bo1_online_qa.inl) passed a generated invitation between the two processes without using the Windows clipboard. It exercised the same join handler as **Paste Link** with a password, checked both seats and renewed the invitation with a guest present. The host ended gameplay first and stayed in the lobby.
+
+| Mode | Guest admitted | Both returned to the room | Both entered the second match |
+| --- | --- | --- | --- |
+| [Multiplayer · Nuketown](media/v130/nexo-p2p-mp-lobby.png) | Passed | Passed | Passed |
+| [Zombies · Kino der Toten](media/v130/nexo-p2p-zm-lobby.png) | Passed | Passed | Passed |
+
+Both runs used direct local routes without STUN. They confirm the in-game flow on this setup. They do not establish connection times or success rates between separate Internet connections. The [retry and room closure screens](play.md#connection-status) come from separate tests with an unavailable host.
+
 ## LAN sessions
 
 Two Windows game instances ran on **one PC** with separate host and guest data. The guest joined by address with a password. In both modes the host ended the first match before the guest. Each side had to report a return to the lobby and entry into a second match. Both processes exited successfully in both tests.

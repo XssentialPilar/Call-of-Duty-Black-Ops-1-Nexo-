@@ -1,10 +1,30 @@
 [Nexo BO1](../README.md) / Guía en español
 
-# Jugar con Nexo BO1 1.3.0
+# NEXO BO1 1.3.0 · Online P2P, LAN y pantalla dividida
 
 [Instalador de Windows](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.0/Nexo-BO1-1.3.0.exe) · [Comprobar la descarga](install.md#verify-the-download) · [Galería](gallery-1.3.0.md) · [Pruebas](validation-1.3.0.md)
 
 Cerrá el juego y guardá una copia de tus partidas antes de actualizar. El instalador requiere el juego de PC y los mapas que quieras usar. Elegí el ejecutable original y revisá el destino. En una biblioteca de Steam, abrí `NexoBO1.exe` para jugar con el parche. En otra instalación compatible, usá tu acceso habitual.
+
+## Online P2P de NEXO
+
+Podés jugar **Multijugador y Zombis por Internet** con una sala privada de NEXO. El anfitrión aloja la partida en su PC y comparte un enlace con el grupo. Esta opción funciona sin cuenta de Plutonium. OpenBLOPS tiene su propia configuración para crear partidas.
+
+| Anfitrión | Invitado |
+| --- | --- |
+| En **Online → Crear partida**, elegí **NEXO → Crear sala**. | Abrí **Online** en el mismo modo de juego y usá la misma versión. |
+| Si querés contraseña, configurala en **Privacidad** antes de invitar. Abrí **Enlace** con **F1**, elegí **Copiar enlace** y compartilo por privado. | Copiá la invitación completa y elegí **Unirse por enlace → Pegar enlace**. Confirmá tu nombre y, si te la pide, la contraseña. |
+| Cuando veas al menos un invitado en la sala, podés iniciar la partida. | Esperá a que aparezca la lista de jugadores. Cuando empiece la partida, elegí **Unirse**. |
+
+| Enlace de sala · Zombis | Unirse por enlace · Multijugador |
+| :---: | :---: |
+| [![Enlace oculto y opciones para copiarlo o renovarlo](media/v130/nexo-p2p-zm-link.png)](media/v130/nexo-p2p-zm-link.png) | [![Pegar la invitación del anfitrión](media/v130/nexo-p2p-mp-join.png)](media/v130/nexo-p2p-mp-join.png) |
+
+**Una invitación sirve para el grupo** hasta completar 18 jugadores en Multijugador o 4 en Zombis, incluido el anfitrión. Podés copiarla varias veces. La vigencia puede ser de un minuto o sin límite mientras la sala siga abierta. Si generás otro enlace, el anterior deja de funcionar y quienes ya entraron siguen conectados. Ocultalo antes de sacar capturas.
+
+**Si el anfitrión no responde**, el primer intento dura hasta 30 segundos y hay un único reintento automático de hasta 90 segundos. Podés cancelar en cualquier momento. Si la sala se cerró, pedí otra invitación. Si el enlace sigue vigente, revisá que ambos estén en el mismo modo. Algunas redes impiden la conexión directa.
+
+[Ver capturas de Online P2P](gallery-1.3.0.md#nexo-online-p2p) · [Estados de conexión](play.md#connection-status)
 
 ## Compartir una pantalla
 
@@ -12,7 +32,9 @@ Cerrá el juego y guardá una copia de tus partidas antes de actualizar. El inst
 2. En Multijugador o Zombis, entrá a **Pantalla dividida**. Cuando aparezca el aviso para añadir un mando, pulsá **A** en Xbox o Steam, **cruz** en PlayStation o **B** en Nintendo. Repetí con cada invitado, hasta cuatro jugadores en la misma PC.
 3. Confirmá que cada mando mueve a un solo jugador. Elegí el mapa e iniciá la partida. La campaña es para un jugador.
 
-## Conectar las PCs
+<a id="conectar-las-pcs"></a>
+
+## Conectar las PCs por LAN
 
 El límite de la sala es de **18 jugadores en Multijugador** o **4 en Zombis**. Cada puesto local ocupado en la PC anfitriona cuenta para ese total.
 

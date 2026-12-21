@@ -1,8 +1,8 @@
 [Nexo BO1](../README.md) / Player guide
 
-# Play on one PC or a local network
+# Play with NEXO Online P2P, LAN Party or split-screen
 
-[Set up LAN Party](lan-party.md) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.3.0.md)
+[NEXO Online P2P](#nexo-online-p2p) · [Set up LAN Party](lan-party.md) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.3.0.md)
 
 Start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam. [Installation and upgrades](install.md).
 
@@ -21,6 +21,37 @@ Open [AI Survivors](solo-survivors.md) under **Zombies → Solo**. You can turn 
 Use any key on the keyboard, **A** on Xbox, or **Cross** on PlayStation. The title follows the active input. Select **Solo**, **Split Screen** or **LAN Party** on the Zombies television for local play. Removing the custom map entry leaves map files on disk.
 
 Local split-screen scoreboards omit ping and the server footer. Zombies still shows points, kills, downs, revives and headshots. Network games keep their ping display.
+
+## NEXO Online P2P
+
+Open **Online** in Multiplayer or Zombies on every PC. Choose the same mode and version, and make sure everyone has the selected map. The host's PC runs the match. NEXO room links work independently of Plutonium. **OpenBLOPS** opens its own host settings.
+
+### Host a room
+
+1. Select **Host Match → NEXO → Create Lobby** and choose a name. You can wait here while friends connect.
+2. Before inviting anyone, open **Party Privacy** if you want to set a room password or change **Join in Progress**.
+3. Press **F1** in the lobby to open **Room Link**. Select **Copy Link** and send the same invitation privately to your group. You can copy it again without generating another one.
+4. Once a guest appears in the lobby, choose **Start Match**. Multiplayer allows up to 18 players and Zombies up to four, including the host.
+
+| Host Match · Choose NEXO | Room Link · Host |
+| :---: | :---: |
+| [![Choice of NEXO room link or OpenBLOPS settings](media/v130/nexo-p2p-mp-host.png)](media/v130/nexo-p2p-mp-host.png) | [![Copy Link, Link Lifetime and Generate New Link in Zombies with the invitation hidden](media/v130/nexo-p2p-zm-link.png)](media/v130/nexo-p2p-zm-link.png) |
+
+**Link Lifetime** offers one minute or **No expiry** while the room stays open. **Generate New Link** replaces the current invitation. Connected players stay in the room. If you plan to share a screenshot, use **Hide Link** first.
+
+### Join a room
+
+Copy the complete invitation. Select **Online → Join by Link → Paste Link**. Confirm your name and enter the password if prompted. Wait for the roster, then choose **Join Match** when the host starts. If the host ends the match and stays in the lobby, wait there for the next start. Use **Back** from the lobby to leave the group.
+
+### Connection status
+
+The first attempt lasts up to **30 seconds**. If the host does not answer, one automatic retry can run for up to **90 seconds**. You can cancel either attempt. Time spent entering your details is separate. The connection timer does not extend the invitation's lifetime.
+
+| Retrying | Room unavailable |
+| :---: | :---: |
+| [![Final connection attempt with Cancel available](media/v130/nexo-p2p-zm-retry.png)](media/v130/nexo-p2p-zm-retry.png) | [![Host closed the room and the guest can paste a new link](media/v130/nexo-p2p-mp-closed.png)](media/v130/nexo-p2p-mp-closed.png) |
+
+If the host closed the room, ask for a new invitation. If you see no response, check the game mode, ask the host to confirm the link is still valid and try **Paste Link Again**. Network restrictions can prevent a direct connection even with a valid link. [Screenshots](gallery-1.3.0.md#nexo-online-p2p) · [What was tested](validation-1.3.0.md#nexo-online-p2p)
 
 ## Join and choose profiles
 
