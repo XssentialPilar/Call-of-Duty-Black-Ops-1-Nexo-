@@ -2,7 +2,7 @@
 
 # Play across a local network
 
-Install **Nexo 1.3.0 on every PC**. Choose the same mode on all machines and make sure each installation has the selected map. In Multiplayer use **Local → LAN Party**. In Zombies select **LAN Party** on the TV.
+Install **Nexo 1.3.1 on every PC**. Choose the same mode on all machines and make sure each installation has the selected map. In Multiplayer use **Local → LAN Party**. In Zombies select **LAN Party** on the TV.
 
 [![Guest lobby after returning from a match](media/v130/mp-return.png)](gallery-1.3.0.md#lan-party)
 
@@ -49,4 +49,4 @@ Local discovery uses IPv4 multicast on UDP 47741. The listing includes a room la
 | The room rejects a join | Check the version, selected map, password, open slots and Join in Progress. Refresh the room before retrying. |
 | The host has ended the session | Return to LAN Party and ask the host to start a new room. |
 
-[View screenshots](gallery-1.3.0.md) · [Controllers and local profiles](play.md) · [Guía en español](guia-1.3.0.md)
+[View screenshots](gallery-1.3.0.md) · [Controllers and local profiles](play.md) · [Guía en español](guia-1.3.1.md)

@@ -16,7 +16,18 @@ inline Endpoint peer{};
 inline int seat=-1;
 inline char nick[maxName+1]{};
 inline RoomInfo last{};
-struct Visitor { Endpoint endpoint; RoomPlayer player; unsigned seen;bool present; };
+struct Visitor {
+    Endpoint endpoint; RoomPlayer player; unsigned seen;bool present;
+    unsigned offered=0,offeredAt=0;
+    // The client keeps the same ticket through losses. Only a validated
+    // response advances it. A replay or one-way flow cannot refresh a seat.
+    void answered(unsigned ticket,unsigned now){
+        if(!ticket || ticket==offered)return;
+        if(offered && now-offeredAt<expireMs){seen=now;present=true;}
+        else present=false;
+        offered=ticket;offeredAt=now;
+    }
+};
 inline Visitor visitors[seats]{};
 inline void remember(int slot,Endpoint endpoint,const RoomPlayer &player){
     if(unsigned(slot)>=seats || !endpoint.port)return;
@@ -26,12 +37,14 @@ inline void remember(int slot,Endpoint endpoint,const RoomPlayer &player){
     visitors[slot]={endpoint,player,0,false};
     visitors[slot].player.loading=false;
 }
-inline void heard(Endpoint endpoint,unsigned now){
+inline void heard(Endpoint endpoint,unsigned now,unsigned ticket=0){
     // During gameplay, an authenticated query only inspects the roster.
     // A retained guest confirms presence again after the host returns.
     if(!host() || !endpoint.port)return;
     for(auto &v:visitors)if(v.endpoint==endpoint){
-        v.seen=now;v.present=true;return;
+        if(ticket)v.answered(ticket,now);
+        else{v.seen=now;v.present=true;}
+        return;
     }
 }
 inline void reset(){

@@ -51,7 +51,7 @@
  
  #ifdef BO1_LOCAL_MODULES
 +    if (to.type == NA_IP && to.ip[0] == 192 && to.ip[1] == 0 && to.ip[2] == 2 &&
-+        to.ip[3] >= 1 && to.ip[3] <= 16 && !NexoLan::secureActive()) return 0;
++        to.ip[3] >= 1 && to.ip[3] <= 18 && !NexoLan::secureActive()) return 0;
      if (NexoLan::secureActive())
      {
          if (to.type != NA_IP) return 0;

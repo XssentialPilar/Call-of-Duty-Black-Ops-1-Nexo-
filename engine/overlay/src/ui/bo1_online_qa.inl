@@ -34,7 +34,7 @@ if(step==318 && std::getenv("NEXO_QA_ICE")){
 }
 if(step==319){
     press(K_DOWNARROW);press(K_ENTER);
-    if(!Online::Pair::expanded || Online::Pair::rows()!=4)N4_TestFailure("advanced options");
+    if(!Online::Pair::expanded || Online::Pair::rows()!=(joining && !Online::Pair::personal?6:4))N4_TestFailure("advanced options");
     press(K_ENTER);press(K_UPARROW);
     if(Online::Pair::expanded || Online::row)N4_TestFailure("collapse options");
     step=320;return;
@@ -60,6 +60,62 @@ if(step>=320 && step<=327){
     static bool retried=false;
     static unsigned pastedAt=0;
     if(std::getenv("NEXO_QA_SHARED") && (step==320 || step>=326)){
+        if(std::getenv("NEXO_QA_REVERSE")){
+            const bool both=std::getenv("NEXO_QA_BOTH")!=nullptr;
+            if(joining && step==320){
+                if(both){
+                    if(InterlockedCompareExchange(&exchange->answerReady,1,1)!=1)return;
+                    press(K_DOWNARROW);press(K_ENTER);press(K_UPARROW);
+                    Online::Pair::pasteShared(exchange->answer);
+                    if(!ice::sharedGuest() || Online::Pair::rows()!=2)N4_TestFailure("simultaneous option");
+                    press(K_DOWNARROW);press(K_ENTER);
+                }else{
+                    press(K_DOWNARROW);press(K_ENTER);press(K_END);press(K_ENTER);
+                    if(!ice::waitingForHost())N4_TestFailure("open guest link");
+                    press(K_DOWNARROW);press(K_ENTER);
+                    if(ice::waitingForHost() || ice::active() || ice::roomCode())N4_TestFailure("cancel guest link");
+                    BO1_Trace("Guest link cancellation PASS");
+                    press(K_DOWNARROW);press(K_ENTER);press(K_END);press(K_ENTER);
+                }
+                if(!ice::waitingForHost() || ice::sharedHost())N4_TestFailure("guest listener");
+                step=326;return;
+            }
+            if(joining && step==326){
+                const auto *link=ice::roomCode();
+                if(!link)return;
+                I_strncpyz(exchange->offer,link,sizeof exchange->offer);
+                InterlockedExchange(&exchange->offerReady,1);
+                BO1_Trace("Guest invitation sent to host");step=323;return;
+            }
+            if(!joining && step==326){
+                if(both && !InterlockedCompareExchange(&exchange->answerReady,0,0)){
+                    const auto *link=ice::roomCode();
+                    if(!link)return;
+                    I_strncpyz(exchange->answer,link,sizeof exchange->answer);
+                    // Make the original route unusable. Keep the room's socket.
+                    if(!ice::renewRoom())N4_TestFailure("withhold direct response");
+                    InterlockedExchange(&exchange->answerReady,1);
+                    BO1_Trace("Testing simultaneous ICE checks");
+                }
+                if(InterlockedCompareExchange(&exchange->offerReady,1,1)!=1)return;
+                if(waitingPlayers())N4_TestFailure("premature guest");
+                press(K_F1);
+                if(Party::page!=Party::Page::Link)N4_TestFailure("missing room link panel");
+                Party::testGuestLink=ice::roomCode();
+                CL_CharEvent(0,22);
+                if(ice::linkIssue()!=ice::LinkIssue::NeedGuest || !*Party::message)
+                    N4_TestFailure("wrong link not explained");
+                Party::testGuestLink=exchange->offer;
+                CL_CharEvent(0,22);
+                Party::testGuestLink=nullptr;
+                if(Party::focus!=4 || *Party::message || ice::guestContact()!=ice::Contact::Checking)
+                    N4_TestFailure("paste guest shortcut");
+                press(K_ESCAPE);
+                BO1_Trace("Guest paste shortcut PASS");
+                if(waitingPlayers())N4_TestFailure("unauthenticated guest listed");
+                BO1_Trace("Host initiated outbound contact");step=327;return;
+            }
+        }
         if(step==327){
             if(std::getenv("NEXO_QA_OFFLINE") && !retried){
                 if(!InterlockedCompareExchange(&exchange->answerReady,1,1))return;
@@ -84,6 +140,7 @@ if(step>=320 && step<=327){
             if(std::getenv("NEXO_QA_SHARED_CLOSED"))room.joinInProgress=false;
             BO1_CaptureMenu("shared_host_ready");
             BO1_Trace(va("Shared lobby ready visitors=%d",waitingPlayers()));
+            BO1_Trace(va("Bridge guests=%u",ice::relayCount()));
             SecureZeroMemory(exchange->offer,sizeof exchange->offer);
             UnmapViewOfFile(exchange);CloseHandle(handle);handle=nullptr;exchange=nullptr;
             step=7;return;
@@ -91,6 +148,8 @@ if(step>=320 && step<=327){
         if(step==326){
             if(waitingPlayers() || commit())N4_TestFailure("started without guest");
             if(!ice::roomCode())N4_TestFailure("missing room code");
+            if(ice::inboundContact()!=ice::Contact::Idle)N4_TestFailure("unexpected inbound request");
+            BO1_Trace(va("Online room lease=%d public_candidate=%d",int(ice::roomPort()==ice::PortState::Temporary),int(ice::publicRoute())));
             I_strncpyz(exchange->offer,ice::roomCode(),sizeof exchange->offer);
             if(std::getenv("NEXO_QA_OFFLINE") && !ice::renewRoom())N4_TestFailure("revoke link");
             InterlockedExchange(&exchange->offerReady,1);
@@ -106,6 +165,9 @@ if(step>=320 && step<=327){
         pastedAt=GetTickCount();
         Online::Pair::pasteShared(exchange->offer);
         if(!ice::sharedGuest() || Online::Pair::notice!=Online::Notice::None)N4_TestFailure("shared link");
+        if(Online::Pair::rows()!=1 || Online::Pair::advancedJoin || ice::waitingForHost())
+            N4_TestFailure("ordinary paste must not request a reply");
+        BO1_Trace("Single room link PASS");
         Online::Pair::copied=true;
         step=323;return;
     }
@@ -194,7 +256,13 @@ if(step>=320 && step<=327){
         BO1_CaptureMenu("ice_connected");
         if(Online::row!=0 || ice::count()!=1)N4_TestFailure("ICE result");
         UnmapViewOfFile(exchange);CloseHandle(handle);handle=nullptr;exchange=nullptr;
-        BO1_Trace(Online::Pair::stun?"ICE paired with STUN":"ICE paired without STUN");step=324;return;
+        BO1_Trace(ice::relayCount()?"Bridge paired":Online::Pair::stun?"ICE paired in automatic mode":"ICE paired without STUN");
+        step=324;return;
+    }
+    if(ice::sharedGuest() && !Online::Pair::askName){
+        if(!ice::active() || !Party::showing() || (Party::page!=Party::Page::Inspect &&
+            Party::page!=Party::Page::Ready && Party::page!=Party::Page::GuestKey))N4_TestFailure("automatic shared join");
+        step=72;return;
     }
     if(!ice::sharedGuest())press(K_ENTER);
     if(!Party::showing() || Party::page!=Party::Page::Name || !ice::active())N4_TestFailure("P2P name");

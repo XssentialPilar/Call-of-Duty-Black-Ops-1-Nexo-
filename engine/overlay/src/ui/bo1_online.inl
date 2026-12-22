@@ -106,8 +106,8 @@ static void frame(){
     auto *dc=&UI_GetInfo(0)->uiDC;
     if(!parent || !Menus_MenuIsInStack(dc,parent) || Menu_GetFocused(dc)!=parent ||
        NexoLan::gameTransportOwned()){close();return;}
-    // The route is only the first step. Ask for the player name and
-    // authenticate the room before displaying any connected state.
+    // A route alone is insufficient. Authenticate and fetch the roster
+    // before displaying any connected state.
     if(Pair::open && !Pair::hosting && !Pair::personal &&
        NexoLan::Ice::sharedGuest() && NexoLan::Ice::active())activate(false);
 }
@@ -160,6 +160,7 @@ static void activate(bool copy){
         if(!Pair::open && (row==0 || row==2)){Pair::start(row==0);return;}
         if(Pair::open){
             const bool guest=!Pair::hosting;
+            const bool autoName=!Pair::askName;
             if(!Pair::choose())return;
             if(Named(parent->window.name,flyout))Menus_CloseByName(0,dc,flyout);
             auto *focus=Menu_GetFocused(dc);
@@ -174,6 +175,7 @@ static void activate(bool copy){
             if(guest && NexoLan::Ice::sharedGuest()){
                 if(N4_BackgroundTest())BO1_Trace(va("Shared route ready ms=%u",Party::joiningRoom.elapsed(GetTickCount())));
                 if(!NexoLan::secureBegin(Party::selected))Party::leaveLink(Notice::NoReply);
+                else if(autoName)Party::confirm();
             }
             return;
         }

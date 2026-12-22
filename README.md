@@ -1,21 +1,19 @@
-<p align="center">
-  <img src="docs/media/v130/nexo-bo1-online-p2p.webp" width="100%" alt="NEXO BO1 1.3.0 · Online P2P, split-screen and LAN Party for Call of Duty Black Ops on Windows">
-</p>
+# NEXO BO1 1.3.1 · Online P2P, LAN Party and split-screen
 
 <p align="center">
-  <strong><a href="https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.0/Nexo-BO1-1.3.0.exe">Download for Windows</a></strong>　·　<a href="docs/install.md">Installation &amp; restore</a>　·　<a href="docs/play.md">Player guide</a>　·　<a href="docs/gallery.md">Full gallery</a>　·　<a href="docs/build.md">Build from source</a>
+  <strong><a href="https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.1/Nexo-BO1-1.3.1.exe">Download for Windows</a></strong>　·　<a href="docs/install.md">Installation &amp; restore</a>　·　<a href="docs/play.md">Player guide</a>　·　<a href="docs/gallery.md">Full gallery</a>　·　<a href="docs/build.md">Build from source</a>
 </p>
 
-# NEXO BO1 · Online P2P, LAN Party and split-screen
+**NEXO Online is live for Multiplayer and Zombies.** Host a private match on your PC and send one link to the group. With **Automatic** selected, guests can join directly or through an encrypted bridge if their network blocks direct connections. No Plutonium account or return link is required.
 
-Play **Multiplayer and Zombies online with NEXO P2P**. Host a private room on your PC and invite friends with one shared link. You can also play across a LAN or share one screen with two to four players. Campaign is single-player.
+NEXO sets no time limit on active sessions. An invitation can expire without interrupting play. You can also play over a LAN or share a screen with two to four players. Campaign is single-player.
 
 Nexo is an unofficial Windows patch built on [OpenBLOPS-NX](https://github.com/HDErick/OpenBLOPS-NX). It uses the maps, videos and language files in your existing **Call of Duty: Black Ops (2010)** PC installation. You need the game and any DLC you want to play.
 
-**[What’s new in 1.3.0](docs/release-1.3.0.md)** · [NEXO Online P2P](docs/play.md#nexo-online-p2p) · [LAN lobby return](docs/lan-party.md#play-again-with-the-same-group) · [Controller detection](docs/controllers.md) · [Gallery](docs/gallery-1.3.0.md) · [Guía en español](docs/guia-1.3.0.md)
+**[What’s new in 1.3.1](docs/release-1.3.1.md)** · [NEXO Online P2P](docs/play.md#nexo-online-p2p) · [LAN lobby return](docs/lan-party.md#play-again-with-the-same-group) · [Controller detection](docs/controllers.md) · [Gallery](docs/gallery.md) · [Guía en español](docs/guia-1.3.1.md)
 
 > [!IMPORTANT]
-> Back up your saves and close the game. The [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.0/Nexo-BO1-1.3.0.exe) is unsigned. [Check its SHA-256](docs/install.md#verify-the-download) before running it.
+> Back up your saves and close the game. The [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.1/Nexo-BO1-1.3.1.exe) is unsigned. [Check its SHA-256](docs/install.md#verify-the-download) before running it.
 
 ## NEXO Online P2P
 
@@ -25,20 +23,26 @@ In **Multiplayer** or **Zombies**, open **Online**. Private NEXO rooms work with
 | :---: | :---: |
 | [![Private match actions in the Multiplayer Online menu](docs/media/v130/online-mp.png)](docs/media/v130/online-mp.png) | [![Kino der Toten with a host and guest ready in NEXO P2P](docs/media/v130/nexo-p2p-zm-lobby.png)](docs/media/v130/nexo-p2p-zm-lobby.png) |
 
-- **Host** — Choose **Host Match → NEXO → Create Lobby**. Press **F1** in the lobby, select **Copy Link** and send it privately. Start when a guest joins.
-- **Guest** — Copy the invitation, then choose **Join by Link → Paste Link**. Enter your name and the room password if requested.
+- **Host** — Choose **Host Match → NEXO → Create Lobby**. Press **F1** in the lobby, select **Copy Room Link** and send it privately. Start when a guest joins.
+- **Guest** — Copy the invitation, then choose **Join by Link → Paste Link**. Enter the room password if prompted. Wait for the roster and choose **Join Match** when the host starts.
 
-[Room links and connection help](docs/play.md#nexo-online-p2p) · [See both modes](docs/gallery-1.3.0.md#nexo-online-p2p) · [Test coverage](docs/validation-1.3.0.md#nexo-online-p2p)
+| F1 · Host | Join by Link · Guest |
+| :---: | :---: |
+| [![Copy a hidden room link and set its lifetime](docs/media/v130/nexo-p2p-bridge-room.png)](docs/media/v130/nexo-p2p-bridge-room.png) | [![Paste the invitation once](docs/media/v130/nexo-p2p-bridge-join.png)](docs/media/v130/nexo-p2p-bridge-join.png) |
+
+**Privacy** · Automatic mode contacts itty.ws and can use Cloudflare STUN and a temporary router port. The bridge can see connection metadata and has [service limits](https://ittysockets.com/terms). Keep the link private. [Connection options](docs/play.md#network-options-and-privacy)
+
+[Room links and connection help](docs/play.md#nexo-online-p2p) · [Online screenshots](docs/gallery.md) · [Test coverage](docs/validation-1.3.1.md#nexo-online-p2p)
 
 ## Play on a local network
 
-Use **1.3.0 on every PC**. In Multiplayer, open **Local → LAN Party**. In Zombies, choose **LAN Party** on the TV. One player selects **Create Match** and sets the map and privacy. Everyone else uses **Find Match** or **Join by IP**. Set a unique password if the network is shared with others.
+Use **1.3.1 on every PC**. In Multiplayer, open **Local → LAN Party**. In Zombies, choose **LAN Party** on the TV. One player selects **Create Match** and sets the map and privacy. Everyone else uses **Find Match** or **Join by IP**. Set a unique password if the network is shared with others.
 
 | Multiplayer · Nuketown | Zombies · Kino der Toten |
 | :---: | :---: |
 | [![Multiplayer guest back in the LAN lobby with the host and two of 18 seats occupied](docs/media/v130/mp-return.png)](docs/media/v130/mp-return.png) | [![Zombies guest back in the LAN lobby with the host and two of four seats occupied](docs/media/v130/zm-return.png)](docs/media/v130/zm-return.png) |
 
-LAN Party supports up to **18 players in Multiplayer** and **four in Zombies**, with up to four local views on the host PC. The roster shows who is hosting and who has entered the match. Multiplayer guests can set up classes and killstreaks before selecting **Join Match**. A late Zombies guest may spectate until the next round. [Host and guest guide](docs/lan-party.md) · [Screenshots](docs/gallery-1.3.0.md#lan-party) · [Guía en español](docs/guia-1.3.0.md)
+LAN Party supports up to **18 players in Multiplayer** and **four in Zombies**, with up to four local views on the host PC. The roster shows who is hosting and who has entered the match. Multiplayer guests can set up classes and killstreaks before selecting **Join Match**. A late Zombies guest may spectate until the next round. [Host and guest guide](docs/lan-party.md) · [Screenshots](docs/gallery-1.3.0.md#lan-party) · [Guía en español](docs/guia-1.3.1.md)
 
 ## Install in your language
 
@@ -114,12 +118,12 @@ Set resolution, refresh rate and frame sync in Graphics. In Game, choose whether
 
 | Looking for | Start here |
 | --- | --- |
-| NEXO P2P invitations and connection status | [Online guide](docs/play.md#nexo-online-p2p) · [Screenshots](docs/gallery-1.3.0.md#nexo-online-p2p) |
+| NEXO P2P invitations and connection status | [Online guide](docs/play.md#nexo-online-p2p) · [Screenshots](docs/gallery.md) |
 | Screenshots in all 14 languages | [Installer languages](docs/languages.md) |
 | Installation, repair or removal | [Windows guide](docs/install.md) |
 | Controls, profiles and pause rules | [Player guide](docs/play.md) |
 | Real captures and controller comparisons | [Screenshot gallery](docs/gallery.md) |
-| Compatibility and test coverage | [Release notes](docs/release-1.3.0.md) · [Test coverage](docs/validation-1.3.0.md) |
+| Compatibility and test coverage | [Release notes](docs/release-1.3.1.md) · [Test coverage](docs/validation-1.3.1.md) |
 | Source, dependencies and build steps | [Developer guide](docs/build.md) |
 | Authors, artwork and third-party notices | [Credits](docs/credits.md) |
 

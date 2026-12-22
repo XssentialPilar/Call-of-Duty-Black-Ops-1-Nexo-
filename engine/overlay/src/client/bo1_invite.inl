@@ -94,7 +94,9 @@ bool unseal(const Pass &pass,Device &device,Sealed &in,Ticket &out,DWORD &n){
 }
 // One independent return key inside each OAEP envelope, a fresh IV per copy.
 // The IV and tag prefix the ciphertext. Neither ICE password goes into a URL in the clear.
-bool response(bool encrypt,ReturnKey &key,Byte *wire,Byte *plain,unsigned size){
+template<size_t Length>
+bool response(bool encrypt,std::array<Byte,Length> &key,Byte *wire,Byte *plain,unsigned size){
+    static_assert(Length==16 || Length==32);
     if(encrypt && !randomBytes(wire,12))return false;
     BCRYPT_ALG_HANDLE aes=nullptr;
     BCRYPT_KEY_HANDLE handle=nullptr;

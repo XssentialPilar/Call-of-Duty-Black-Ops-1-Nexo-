@@ -2,7 +2,7 @@
 
 ## Qué cambia para jugar
 
-Usá **la misma versión en todos los equipos**. En ZM y MP, tanto la lista de partidas como la conexión por IP conducen al mismo intercambio por el puerto UDP del juego. El invitado y el anfitrión establecen una clave para esa conexión. Solo después de verificar los mensajes `Finished` de DTLS se habilitan la consulta de ocupantes, las respuestas de sala y los datos de la partida. Si la negociación falla, Nexo cancela la conexión.
+Usa **la misma versión en todos los equipos**. En ZM y MP, tanto la lista de partidas como la conexión por IP conducen al mismo intercambio por el puerto UDP del juego. El invitado y el anfitrión establecen una clave para esa conexión. Solo después de verificar los mensajes `Finished` de DTLS se habilitan la consulta de ocupantes, las respuestas de sala y los datos de la partida. Si la negociación falla, Nexo cancela la conexión.
 
 **Compatibilidad con 1.2.4.** El [anuncio de descubrimiento](../engine/overlay/src/client/bo1_lan_protocol.h) conserva el prefijo `NXL1`, pero el byte de versión en la posición 4, contando desde cero, ahora vale `2`. El buscador de 1.2.5 descarta los anuncios de 1.2.4. La versión 1.2.4 usaba el saludo anterior y la suite DHE-PSK `0x00AA`. La 1.2.5 exige el saludo `NXD2`, el intercambio `NXJ2` y la suite PSK `0x00A8` con una clave nueva por conexión. Los dos perfiles son incompatibles. Escribir la IP evita depender del anuncio multicast, pero sigue exigiendo el mismo protocolo.
 
@@ -16,7 +16,7 @@ Usá **la misma versión en todos los equipos**. En ZM y MP, tanto la lista de p
 
 En la lista, `KEY 12AB34CD` indica una sala con contraseña y `LAN 12AB34CD` una abierta. Los ocho dígitos hexadecimales corresponden a los primeros cuatro bytes de la sal. Al [elegir una fila](../engine/overlay/src/ui/bo1_lan_party.inl), el invitado conserva la etiqueta y la compara con la que reconstruye a partir de la oferta recibida. Descarta la oferta si difieren. Esto ayuda a evitar confundir salas que comparten dirección en momentos distintos. La etiqueta es pública y carece de valor como prueba de identidad. Al escribir la IP manualmente, el invitado desconoce la etiqueta previa.
 
-Para limitar el acceso, elegí una contraseña larga y exclusiva para la sala y compartila por un canal de confianza. Si esperabas una sala con contraseña y el juego propone entrar directamente, cancelá y comprobá con el anfitrión que elegiste la sala correcta. El anuncio y la indicación inicial de contraseña todavía carecen de autenticación. El protocolo prescinde de certificados personales. Las direcciones IP, puertos, tamaños de los datagramas y tiempos de transmisión siguen siendo observables.
+Para limitar el acceso, elige una contraseña larga y exclusiva para la sala y compártela por un canal de confianza. Si esperabas una sala con contraseña y el juego propone entrar directamente, cancela y comprueba con el anfitrión que elegiste la sala correcta. El anuncio y la indicación inicial de contraseña todavía carecen de autenticación. El protocolo prescinde de certificados personales. Las direcciones IP, puertos, tamaños de los datagramas y tiempos de transmisión siguen siendo observables.
 
 El [directorio LAN](../engine/overlay/src/client/bo1_lan.cpp) usa IPv4 en la subred local. Ethernet y Wi-Fi pueden compartir esa subred. El aislamiento entre clientes del punto de acceso puede impedir incluso el acceso por IP. El equipo y el punto de acceso eligen la banda inalámbrica. Validar el rendimiento en 2,4, 5 y 6 GHz requiere pruebas físicas por banda.
 
@@ -57,6 +57,6 @@ La [integración de WinSock](../engine/changes/zzzzzzzzzzzzzzzzzz_dtls_socket.pa
 
 ## Cómo comprobarlo
 
-Usá la [guía de compilación](build.md#testing) para reconstruir el SDK completo y ejecutar la prueba Win32. La [validación de esta publicación](validation-1.3.0.md) distingue entre los ensayos dentro del juego y las pruebas del transporte con procesos locales. Para verificar una red física hay que repetir la partida en dos equipos distintos.
+Usa la [guía de compilación](build.md#testing) para reconstruir el SDK completo y ejecutar la prueba Win32. La [validación de esta publicación](validation-1.3.0.md) distingue entre los ensayos dentro del juego y las pruebas del transporte con procesos locales. Para verificar una red física hay que repetir la partida en dos equipos distintos.
 
-[Volver a la guía en español](guia-1.3.0.md)
+[Volver a la guía en español](guia-1.3.1.md)

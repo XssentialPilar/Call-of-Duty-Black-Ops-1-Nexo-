@@ -1,8 +1,8 @@
 [Nexo BO1](../README.md) / [Player guide](play.md) / Controllers
 
-# Set up controllers in 1.3.0
+# Set up controllers in 1.3.1
 
-[Guía en español](guia-1.3.0.md#elegir-mando-y-teclado) · [Layout screenshots](gallery-1.3.0.md#controllers) · [Test coverage](validation-1.3.0.md#controllers)
+[Guía en español](guia-1.3.1.md#elegir-mando-y-teclado) · [Layout screenshots](gallery-1.3.0.md#controllers) · [Test coverage](validation-1.3.0.md#controllers)
 
 ## First connection
 

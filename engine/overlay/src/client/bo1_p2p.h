@@ -40,7 +40,33 @@ struct JoinClock {
 unsigned checkRemainingMs();
 enum class Phase { Idle, Gathering, Code, Checking, Connected, Failed, Pass, Receipt, Blocked };
 // Shared lobby invitations. Service and menu operations run on the main thread.
-bool createRoom(bool stun);
+// RouterOnly permits requests solely to the on-link gateway. Internet
+// allows an automatic bridge only when both PCs use that policy.
+enum class AddressMode { Local, RouterOnly, Internet };
+enum class BridgeState { Off, Connecting, Unavailable, Listening, Relayed };
+BridgeState bridgeState();
+unsigned relayCount();
+bool createRoom(AddressMode mode);
+inline bool createRoom(bool internet){return createRoom(internet?AddressMode::Internet:AddressMode::Local);}
+bool publicRoute();
+// Inverse connection setup only. The original host still runs the match.
+bool createGuestLink(AddressMode mode);
+bool reversePending(AddressMode mode);
+inline bool createGuestLink(bool internet){return createGuestLink(internet?AddressMode::Internet:AddressMode::Local);}
+inline bool reversePending(bool internet){return reversePending(internet?AddressMode::Internet:AddressMode::Local);}
+bool waitingForHost();
+bool pollGuestLink();
+bool contactGuest(const char *link,int capacity);
+bool pasteGuestLink(int capacity);
+enum class LinkIssue { None, Clipboard, Invalid, Multiple, WrongMode, NeedRoom, NeedGuest, Busy, Capacity, Duplicate, Transport };
+LinkIssue linkIssue();
+const char *linkMessage(bool spanish);
+#ifdef NEXO_TEST_KEY
+bool testClipboard(const wchar_t *text,size_t length,char (&code)[maxCode]);
+#endif
+enum class Contact { Idle, Checking, Verifying, Failed, Previous };
+Contact guestContact();
+Contact inboundContact();
 bool sharedHost();
 bool sharedGuest();
 void service(int capacity);
@@ -49,6 +75,9 @@ void clearParty();
 void includePlayer(Endpoint peer);
 bool inParty(uint32_t ip);
 bool roomUnavailable();
+enum class PortState { Direct, Checking, Temporary, Unconfirmed, LocalOnly, Changed };
+PortState roomPort();
+bool refreshRoomRoute();
 bool renewRoom();
 bool setUnlimited(bool enabled);
 bool unlimited();
@@ -57,7 +86,7 @@ const char *roomCode();
 bool joinRoom(const char *link,bool stun);
 bool retryRoomRoute(unsigned remainingMs);
 bool pasteRoom(bool stun);
-bool copyRoom();
+bool copyRoom(unsigned expectedSequence=0);
 bool begin(bool asHost,bool stun,const char *offer=nullptr);
 Phase phase();
 // Main-thread only. The view is valid only during the current exchange stage.

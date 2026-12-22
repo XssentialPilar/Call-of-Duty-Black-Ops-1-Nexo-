@@ -302,8 +302,12 @@ void frame(){
         auto &row=view.server;
         const unsigned now=GetTickCount();
         for(auto &v:Lobby::visitors){
-            if(!v.present)continue;
+            if(!v.endpoint.port)continue;
             if(!secureReady(v.endpoint)){v={};continue;}
+            if(!v.present){
+                if(v.offered && now-v.offeredAt>=expireMs)v={};
+                continue;
+            }
             if(now-v.seen>=expireMs){v.present=false;continue;}
             if(row.players<seats)view.players[row.players++]=v.player;
         }

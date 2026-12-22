@@ -1,0 +1,167 @@
+// Standalone fixture only. Replace the remote ICE candidates with one
+// loopback gateway. The game, its invitations and its credentials are unchanged.
+#ifndef NEXO_TEST_KEY
+#error This file belongs to the loopback test only.
+#endif
+#define JUICE_STATIC
+#include <juice/juice.h>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+// Never send a real STUN query from this fixture. The loopback gateway
+// returns a synthetic mapped endpoint and learns the real listener port.
+static juice_agent_t *localCreate(const juice_config_t *config){
+    auto fixed=*config;
+    if(std::getenv("NEXO_TEST_BRIDGE") && !std::getenv("NEXO_TEST_DISCOVERY_PORT"))
+        fixed.stun_server_host=nullptr;
+    if(fixed.stun_server_host){
+        auto env=std::getenv("NEXO_TEST_DISCOVERY_PORT");
+        int port=env?std::atoi(env):0;
+        if(port<1024 || port>65535 || (!std::getenv("NEXO_TEST_MAPPED") && !std::getenv("NEXO_TEST_UPGRADE")))return nullptr;
+        fixed.stun_server_host="127.0.0.1";
+        fixed.stun_server_port=static_cast<uint16_t>(port);
+    }
+    return juice_create(&fixed);
+}
+static int localGateway(juice_agent_t *agent,const char *sdp){
+    const char *port=std::getenv("NEXO_TEST_LOOPBACK_PORT");
+    if(!port || !sdp)return JUICE_ERR_INVALID;
+    const auto n=std::atoi(port);
+    if(n<1024 || n>65535)return JUICE_ERR_INVALID;
+    std::string description=sdp;
+    const auto first=description.find("a=candidate:");
+    if(first!=std::string::npos){
+        auto mapped=std::getenv("NEXO_TEST_MAPPED");
+        // Forward only the actual public candidate from the invitation.
+        // Discard all host candidates so a LAN shortcut cannot mask failure.
+        if(mapped && description.find(" 8.8.8.8 "+std::to_string(n)+" typ srflx\r")==std::string::npos &&
+           description.find(" 8.8.8.8 "+std::to_string(n)+" typ srflx raddr")==std::string::npos)
+            return JUICE_ERR_INVALID;
+        description.resize(first);
+        description+="a=candidate:1 1 UDP 2130706431 127.0.0.1 "+std::to_string(n)+
+                     (mapped?" typ srflx raddr 0.0.0.0 rport 0":" typ host");
+        description+="\r\na=end-of-candidates\r\na=ice-options:ice2\r\n";
+    }
+    return juice_set_remote_description(agent,description.c_str());
+}
+static int localHint(juice_agent_t *agent,const char *sdp){
+    if(!sdp || !std::getenv("NEXO_TEST_UPGRADE"))return JUICE_ERR_INVALID;
+    const char *port=std::getenv("NEXO_TEST_LOOPBACK_PORT");
+    int n=port?std::atoi(port):0;
+    if(n<1024 || n>65535 || std::string(sdp).find(" 8.8.8.8 "+std::to_string(n)+" typ srflx")==std::string::npos)
+        return JUICE_ERR_INVALID;
+    auto candidate="a=candidate:guest 1 UDP 1694498815 127.0.0.1 "+std::to_string(n)+" typ srflx raddr 0.0.0.0 rport 0";
+    return juice_add_remote_candidate(agent,candidate.c_str());
+}
+#define juice_add_remote_candidate localHint
+#define juice_create localCreate
+#define juice_set_remote_description localGateway
+#include "bo1_p2p.cpp"
+
+namespace NexoLan::Ice {
+// Use the same packet code as the game without a socket or a test-only
+// encryption path. A service uid and a connection are not proof of entry.
+bool testBridgePackets(){
+    Bridge::Lobby lobby;
+    Bridge::Peer guest,host;
+    auto server=std::make_shared<Bridge::Pipe>(),client=std::make_shared<Bridge::Pipe>();
+    lobby.owner.pipe=server;guest.pipe=client;
+    server->online=true;client->online=true;
+    Secret root{},binding{};
+    if(!randomBytes(root.data(),32) || !randomBytes(binding.data(),32) ||
+       !randomBytes(guest.nonce.data(),16) || !lobby.issue(root) ||
+       !guest.keys.setup(binding,false) || !Bridge::derive(root,"knock",guest.hello))return false;
+    auto take=[](Bridge::Pipe &pipe,const char *sender,Bridge::Message &m){
+        if(pipe.out.empty())return false;
+        m=std::move(pipe.out.front());pipe.out.pop_front();
+        pipe.outgoing-=m.body.size();m.uid=sender;
+        return true;
+    };
+    unsigned delivered=0;
+    auto receive=[&](Byte kind,const Byte *data,unsigned n){
+        delivered+=kind==Bridge::Record && n==maxWire && data[0]==42 && data[n-1]==91?1:100;
+    };
+    Bridge::Message m{};
+    Bridge::Token nonce{},answer{},other{};
+    guest.tick(false);
+    if(!take(*client,"guest",m) || !lobby.request(m,nonce,answer) || nonce!=guest.nonce ||
+       answer!=Bridge::zero || lobby.verify(nonce,m.uid,answer,binding))return false;
+    if(!take(*server,"host",m))return false;
+    guest.read(m,receive);
+    if(guest.ready || guest.proof==Bridge::zero)return false;
+    guest.tick(false);
+    if(!take(*client,"guest",m) || !lobby.request(m,nonce,answer) ||
+       !lobby.verify(nonce,m.uid,answer,binding) ||
+       !lobby.cookie(nonce,"other",uint32_t(GetTickCount64()/12000),other) || other==answer ||
+       !host.accept(lobby,binding,"guest",answer))return false;
+    if(!randomBytes(root.data(),32) || !lobby.issue(root) || lobby.request(m,nonce,answer))return false;
+    if(!host.send(Bridge::Confirm) || !take(*server,"host",m))return false;
+    auto tampered=m;tampered.body.back()^=1;
+    guest.read(tampered,receive);
+    if(guest.ready || guest.seen || delivered)return false;
+    guest.read(m,receive);
+    if(!guest.ready || guest.uid!="host")return false;
+    Bridge::Bytes payload(maxWire,42);payload.back()=91;
+    if(host.send(Bridge::Record,payload.data(),maxWire+1) ||
+       !host.send(Bridge::Record,payload.data(),maxWire) || !take(*server,"new-host",m))return false;
+    tampered=m;tampered.body[Bridge::tagSize+12]^=1;
+    guest.read(tampered,receive);host.read(m,receive);
+    if(delivered || guest.uid!="host")return false;
+    guest.read(m,receive);m.uid="stale";guest.read(m,receive);
+    if(delivered!=1 || guest.uid!="new-host")return false;
+    Byte wire[Bridge::probeSize]{};
+    if(!host.probe(wire))return false;
+    guest.hear(wire,100);guest.hear(wire,200);host.hear(wire,300);
+    if(guest.heard!=100 || host.heard)return false;
+    if(!guest.healthy(1149) || guest.healthy(1150) || !host.probe(wire))return false;
+    guest.hear(wire,1200);guest.hear(wire,1300);
+    if(guest.healthy(1300) || !host.probe(wire))return false;
+    guest.hear(wire,1500);
+    if(!guest.healthy(1500))return false;
+    // A paused socket must release space for current packets before
+    // checking its byte cap, and discard old inbound data after a stall.
+    if(!host.send(Bridge::Pulse))return false;
+    server->out.front().time-=Bridge::sendAge;
+    if(!host.send(Bridge::Pulse) || server->out.size()!=1 || !take(*server,"host",m))return false;
+    m.time-=Bridge::receiveAge;
+    server->incoming=m.body.size();server->in.push_back(std::move(m));
+    if(server->take(false,m) || server->incoming || server->outgoing)return false;
+    for(int i=0;i<32;++i)host.send(Bridge::Record,payload.data(),maxWire);
+    if(server->out.empty() || server->outgoing>4*Bridge::maxBatch ||
+       host.send(Bridge::Record,payload.data(),maxWire))return false;
+    server->cancel();
+    return !host.send(Bridge::Pulse);
+}
+bool testRouterLease(){
+    const auto *port=std::getenv("NEXO_TEST_LEASE_PORT");
+    int external=port?std::atoi(port):0;
+    if(external<1024 || external>65535 || shared.mode!=AddressMode::RouterOnly || !sharedHost())return false;
+    char sdp[JUICE_MAX_SDP_STRING_LEN]{};
+    Wipe clean{sdp,sizeof sdp};
+    if(juice_get_local_description(shared.listener->agent,sdp,sizeof sdp)!=JUICE_ERR_SUCCESS)return false;
+    auto first=std::strstr(sdp,"a=candidate:");
+    unsigned local=0;
+    if(!first || sscanf_s(first,"a=candidate:%*s 1 UDP %*u %*s %u",&local)!=1 || local<1024 || local>65535)return false;
+    auto &owner=shared.mapping;
+    owner.started=true;
+    owner.job=std::make_shared<RoomPort::Lease>();
+    owner.job->mapped={htonl(0x08080808),unsigned(external)};
+    owner.job->expires=GetTickCount64()+120000;
+    owner.job->state=PortState::Temporary;
+    // A lost lease must invalidate the old URL before another lookup. The
+    // next link can still use the original listener without a lobby restart.
+    if(!roomCode() || !publicRoute() || refreshRoomRoute())return false;
+    auto old=owner.job;
+    old->expires=0;
+    if(roomCode() || publicRoute() || !refreshRoomRoute() || !old->closing() || !sharedHost() ||
+       shared.issued || shared.link[0] || shared.triedDiscovery || shared.discovery)return false;
+    owner.started=true;
+    owner.job=std::make_shared<RoomPort::Lease>();
+    owner.job->mapped=old->mapped;
+    owner.job->expires=GetTickCount64()+120000;
+    owner.job->state=PortState::Temporary;
+    std::printf("LISTENER %u\n",local);std::fflush(stdout);
+    return true;
+}
+}

@@ -1,8 +1,8 @@
 #include <windows.h>
 1 ICON "bo1_host.ico"
 1 VERSIONINFO
- FILEVERSION 1,3,0,0
- PRODUCTVERSION 1,3,0,0
+ FILEVERSION 1,3,1,0
+ PRODUCTVERSION 1,3,1,0
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -14,8 +14,8 @@ BEGIN
    VALUE "ProductName", "Nexo BO1\0"
    VALUE "InternalName", "Nexo BO1\0"
    VALUE "Comments", "Local client based on OpenBLOPS-NX\0"
-   VALUE "FileVersion", "1.3.0\0"
-   VALUE "ProductVersion", "1.3.0\0"
+   VALUE "FileVersion", "1.3.1\0"
+   VALUE "ProductVersion", "1.3.1\0"
   END
  END
  BLOCK "VarFileInfo"

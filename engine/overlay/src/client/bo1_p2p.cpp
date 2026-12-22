@@ -6,6 +6,22 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <iphlpapi.h>
+#ifndef SECURITY_WIN32
+#define SECURITY_WIN32
+#endif
+#include <security.h>
+#include <schannel.h>
+#include <winhttp.h>
+#include <shlwapi.h>
+#include <xmllite.h>
+#undef small
+#include <string>
+#include <cwchar>
+#pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "xmllite.lib")
 #include <bcrypt.h>
 #include <wincrypt.h>
 #include <ncrypt.h>
@@ -15,13 +31,17 @@
 #pragma comment(lib, "Ncrypt.lib")
 #include <juice/juice.h>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
+#include <deque>
+#include <vector>
 #include <algorithm>
 #include "bo1_lan.h"
 #include "bo1_p2p.h"
 
 namespace NexoLan::Ice {
+namespace RoomPort {bool internetAddress(uint32_t ip);}
 namespace {
 using Byte=unsigned char;
 using Secret=std::array<Byte,32>;
@@ -41,6 +61,8 @@ bool hash(const Secret &secret,const Byte *bytes,unsigned length,Secret &out){
     return ok;
 }
 #include "bo1_invite.inl"
+#include "bo1_bridge_socket.inl"
+#include "bo1_bridge.inl"
 // Binary ICE payload. On the wire both directions have an authenticated
 // envelope or an OAEP label tied to the intended recipient's request.
 constexpr unsigned common=3+12, auth=16;
@@ -67,8 +89,11 @@ bool encode(const char *sdp,bool offer,const Byte *id,const Secret &secret,Byte 
     if(sscanf_s(sdp,"a=ice-ufrag:%4s a=ice-pwd:%22s",user,5u,pwd,23u)!=2 ||
        std::strlen(user)!=4 || std::strlen(pwd)!=22)return false;
     std::memcpy(b+used,user,4);std::memcpy(b+used+4,pwd,22);used+=26;
-    // Reserve the first slots for server-reflexive addresses on hosts with many NICs.
-    for(int reflexive=1;reflexive>=0;--reflexive){
+    // A machine with many adapters must not fill the link with private
+    // addresses before its mapped port or native Internet routes are encoded.
+    const auto first=used;
+    for(int priority=0;priority<4;++priority){
+        const bool reflexive=priority==0;
         for(auto line=sdp;line && b[2]<limitAddresses;){
             auto p=line;
             line=std::strstr(line,"\r\n");
@@ -78,8 +103,19 @@ bool encode(const char *sdp,bool offer,const Byte *id,const Secret &secret,Byte 
             if(sscanf_s(p,"a=candidate:%*s 1 UDP %*u %63s %u typ %9s",ip,64u,&port,type,10u)!=3 ||
                std::strcmp(type,reflexive?"srflx":"host") || port<1024 || port>65535)continue;
             const unsigned len=std::strchr(ip,':')?16:4;
-            if(InetPtonA(len==4?AF_INET:AF_INET6,ip,b+used+3)!=1 || !addressOK(b+used+3,len))continue;
-            b[used]=Byte(len|reflexive);b[used+1]=Byte(port>>8);b[used+2]=Byte(port);
+            Byte address[16]{};
+            if(InetPtonA(len==4?AF_INET:AF_INET6,ip,address)!=1 || !addressOK(address,len))continue;
+            uint32_t v4=0;std::memcpy(&v4,address,4);
+            if(!reflexive && priority!=(len==4 && RoomPort::internetAddress(v4)?1:
+                                      len==16 && (address[0]&0xe0)==0x20?2:3))continue;
+            bool duplicate=false;
+            for(auto pos=first;pos<used;pos+=3+(b[pos]&~1u)){
+                if((b[pos]&~1u)==len && unsigned(b[pos+1])*256+b[pos+2]==port &&
+                   !std::memcmp(b+pos+3,address,len)){duplicate=true;break;}
+            }
+            if(duplicate)continue;
+            std::memcpy(b+used+3,address,len);
+            b[used]=Byte(len|unsigned(reflexive));b[used+1]=Byte(port>>8);b[used+2]=Byte(port);
             used+=len+3;++b[2];
         }
     }
@@ -140,6 +176,12 @@ struct Datagram {
 };
 struct LinkIce {
     juice_agent_t *agent=nullptr;
+    std::unique_ptr<Bridge::Peer> bridge;
+    unsigned epoch=0;
+    bool hasProbe=false,gotHint=false;
+    Byte probe[Bridge::probeSize]{};
+    unsigned hints=0;
+    uint64_t nextHint=0;
     std::atomic<int> state{JUICE_STATE_DISCONNECTED};
     std::atomic<bool> gathered{false};
     bool hosting=false,started=false,stun=false,established=false;
@@ -158,11 +200,49 @@ struct LinkIce {
         SecureZeroMemory(secret.data(),secret.size());
         SecureZeroMemory(remote,sizeof remote);
     }
-    bool connected()const{
+    bool direct()const{
         const int s=state.load();
         return started && (s==JUICE_STATE_CONNECTED || s==JUICE_STATE_COMPLETED);
     }
+    bool connected()const{
+        return direct() || (started && bridge && bridge->ready &&
+                (hosting || established || GetTickCount()-checking>=1200));
+    }
+    bool failed()const{return state==JUICE_STATE_FAILED && !bridge;}
+    void acceptHint(const Byte *bytes);
+    void offerHint(uint64_t now);
+    void tickBridge(){
+        auto &b=*bridge;
+        const auto now=GetTickCount64();
+        bool usable=direct();
+        if(b.ready && usable){
+            if(now>=b.probeDue){
+                Byte wire[3+Bridge::probeSize]={0x90,'N',2};
+                if(b.probe(wire+3))juice_send(agent,reinterpret_cast<const char*>(wire),sizeof wire);
+                b.probeDue=now+300;
+            }
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                if(hasProbe){hasProbe=false;b.hear(probe,now);}
+            }
+            usable=b.healthy(now);
+        }
+        b.tick(usable);
+        if(!usable && b.ready && established && !hosting && !direct() && b.pipe->online)offerHint(now);
+    }
+    void relay(Bridge::Message &m){
+        bridge->read(m,[&](Byte kind,const Byte *bytes,unsigned n){
+            if(kind==Bridge::Hint){acceptHint(bytes);return;}
+            std::lock_guard<std::mutex> guard(lock);
+            enqueue(bytes,n);
+        });
+    }
     void packet(const Byte *p,size_t n){
+        if(n==3+Bridge::probeSize && p[0]==0x90 && p[1]=='N' && p[2]==2){
+            std::lock_guard<std::mutex> guard(lock);
+            std::memcpy(probe,p+3,sizeof probe);hasProbe=true;
+            return;
+        }
         if(n<=header || n>header+fragment || p[0]!=0x90 || p[1]!='N' || p[2]!=1)return;
         const unsigned part=p[3],size=unsigned(p[4])*256+p[5],offset=fragment*part;
         if(size>maxWire || offset>=size || n-header!=(std::min)(fragment,size-offset))return;
@@ -180,6 +260,10 @@ struct LinkIce {
             if(a.mask!=(1u<<((size+fragment-1)/fragment))-1)return;
             a.mask=0;p=a.data;
         }else p+=header;
+        enqueue(p,size);
+    }
+    void enqueue(const Byte *p,unsigned size){
+        if(!size || size>maxWire)return;
         auto &slot=ring[(head+used)%64];
         if(size>fragment && !slot.large){
             slot.large.reset(new(std::nothrow) Byte[maxWire]);
@@ -225,6 +309,7 @@ struct Exchange {
     bool opened=false,receipt=false;
     // Only while a shared join is pending. Never re-read the OS clipboard.
     char sharedCode[maxCode]{};
+    bool publicRoute=false;
     char displayed[maxCode]{};
     Phase displayedStage=Phase::Idle;
     void clearDisplay(){
@@ -257,6 +342,56 @@ bool gather(LinkIce &p,bool mux=false,const char *user=nullptr,const char *pwd=n
     return juice_gather_candidates(p.agent)==JUICE_ERR_SUCCESS;
 }
 }
+#include "bo1_room_port.inl"
+// If unsolicited UDP was filtered, both peers can now send ICE checks at
+// once. Only allow one public, numeric candidate from an authenticated
+// player. Never pass a remote SDP fragment, hostname or LAN address here.
+void LinkIce::acceptHint(const Byte *bytes){
+    if(!hosting || !established || gotHint || direct())return;
+    uint32_t ip=0;std::memcpy(&ip,bytes,4);
+    const unsigned port=unsigned(bytes[4])*256+bytes[5];
+    char address[INET_ADDRSTRLEN]{};
+    if(port<1024 || !RoomPort::internetAddress(ip) ||
+       !InetNtopA(AF_INET,&ip,address,sizeof address))return;
+    char line[128]{};
+    std::snprintf(line,sizeof line,"a=candidate:guest 1 UDP 1694498815 %s %u typ srflx raddr 0.0.0.0 rport 0",address,port);
+    gotHint=true;
+    juice_add_remote_candidate(agent,line);
+}
+void LinkIce::offerHint(uint64_t now){
+    if(hints>=3 || now<nextHint || !gathered)return;
+    ++hints;nextHint=now+1200;
+    char sdp[JUICE_MAX_SDP_STRING_LEN]{};Wipe wipe{sdp,sizeof sdp};
+    if(juice_get_local_description(agent,sdp,sizeof sdp)!=JUICE_ERR_SUCCESS)return;
+    RoomPort::Candidates c;c.scan(sdp,0);
+    if(!c.reflex.port)return;
+    Byte hint[6]{};
+    std::memcpy(hint,&c.reflex.ip,4);hint[4]=Byte(c.reflex.port>>8);hint[5]=Byte(c.reflex.port);
+    bridge->send(Bridge::Hint,hint,sizeof hint);
+}
+// Menu-thread only. Diagnostics never retain clipboard contents or addresses.
+static LinkIssue lastIssue=LinkIssue::None;
+LinkIssue linkIssue(){return lastIssue;}
+static bool reject(LinkIssue reason){lastIssue=reason;return false;}
+const char *linkMessage(bool es){
+    switch(lastIssue){
+    case LinkIssue::Clipboard:return es?"Portapapeles ocupado o vacio. Copia el enlace otra vez.":"Clipboard busy or empty. Copy the link again.";
+    case LinkIssue::Multiple:return es?"Copia un solo enlace de NEXO.":"Copy one NEXO link at a time.";
+    case LinkIssue::WrongMode:return zombies?
+        (es?"Enlace de Multijugador. Ambos deben estar en el mismo modo.":"Multiplayer link. Both players must use the same mode."):
+        (es?"Enlace de Zombis. Ambos deben estar en el mismo modo.":"Zombies link. Both players must use the same mode.");
+    case LinkIssue::NeedGuest:return es?"Necesitas el enlace /guest/ de tu amigo. Pidele que pulse Copiar enlace de invitado.":
+        "Ask your friend to select Copy Guest Link. Paste their /guest/ link here.";
+    case LinkIssue::NeedRoom:return es?"Pega el enlace /room/ del anfitrion. El enlace /guest/ se pega en F1.":
+        "Paste the host's /room/ link here. The host pastes /guest/ links under F1.";
+    case LinkIssue::Busy:return es?"Ya hay un intento en curso. Espera su resultado.":"Another attempt is in progress. Wait for the result.";
+    case LinkIssue::Capacity:return es?"Sin plazas disponibles. Hay conexiones activas o pendientes.":"No free seats. Connections are active or pending.";
+    case LinkIssue::Duplicate:return es?"Ese enlace ya se esta usando.":"That link is already in use.";
+    case LinkIssue::Transport:return es?"Enlace valido. No se pudo iniciar la ruta UDP. Revisa la red.":"Valid link. Could not start the UDP route. Check your network.";
+    default:return es?"Enlace incompleto o alterado. Copia solo el enlace original.":"Incomplete or altered link. Copy only the original link.";
+    }
+}
+static bool normalize(const char *text,char (&code)[maxCode]);
 #include "bo1_shared_room.inl"
 void cancel(){
     if(pending)roomGuest=false;
@@ -318,10 +453,11 @@ Phase phase(){
     auto &p=*pending;auto &x=*exchange;
     if(p.started){
         // A late callback must never resurrect a failed or cancelled attempt.
-        if(p.checkFailed || p.state==JUICE_STATE_FAILED || !checkRemainingMs()){
+        if(p.checkFailed || p.failed() || !checkRemainingMs()){
             p.checkFailed=true;
             return Phase::Failed;
         }
+        if(p.bridge)pollGuestBridge(p);
         return p.connected()?Phase::Connected:Phase::Checking;
     }
     if(p.hosting){
@@ -487,19 +623,25 @@ bool send(Endpoint ep,const Byte *data,size_t n){
     std::lock_guard<std::mutex> guard(routes);
     auto *p=route(ep);
     if(!p || !p->connected())return false;
+    if(p->bridge && p->bridge->wantsRelay(p->direct()) &&
+       p->bridge->send(Bridge::Record,data,unsigned(n)))return true;
+    if(!p->direct())return false;
     Byte frame[header+fragment]={0x90,'N',1,0,Byte(n>>8),Byte(n)};
     putRoomInt(frame+6,++p->serial);
     for(size_t i=0;i<n;i+=fragment){
         size_t size=(std::min)(n-i,size_t(fragment));
         frame[3]=Byte(i/fragment);
         std::memcpy(frame+header,data+i,size);
-        if(juice_send(p->agent,reinterpret_cast<const char*>(frame),header+size)!=JUICE_ERR_SUCCESS)return false;
+        if(juice_send(p->agent,reinterpret_cast<const char*>(frame),header+size)!=JUICE_ERR_SUCCESS)
+            return p->bridge && p->bridge->send(Bridge::Record,data,unsigned(n));
     }
     return true;
 }
 int receive(Endpoint &from,Byte *data,int capacity){
     if(!active() || !data || capacity<1)return 0;
     std::lock_guard<std::mutex> guard(routes);
+    if(peers[0] && peers[0]->bridge)pollGuestBridge(*peers[0]);
+    else if(roomHost)pollHostRecords();
     for(unsigned k=0;k<seats;++k){
         auto i=(roundRobin+k)%seats;
         auto *p=peers[i].get();
@@ -516,7 +658,7 @@ int receive(Endpoint &from,Byte *data,int capacity){
     }
     return 0;
 }
-static bool copyLink(const char *code){
+static bool copyLink(const char *code,unsigned expectedSequence=0){
     if(!code || !*code)return false;
     auto owner=GetActiveWindow();
     if(!owner){
@@ -525,6 +667,11 @@ static bool copyLink(const char *code){
         if(!owner || !GetWindowThreadProcessId(owner,&pid) || pid!=GetCurrentProcessId())return false;
     }
     if(!OpenClipboard(owner))return false;
+    // A delayed copy must never overwrite something the user copied while
+    // waiting for the room address. Check again while holding the clipboard.
+    if(expectedSequence && GetClipboardSequenceNumber()!=expectedSequence){
+        CloseClipboard();return false;
+    }
     bool ok=false;
     auto memory=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,(std::strlen(code)+1)*sizeof(wchar_t));
     if(memory){
@@ -549,30 +696,88 @@ static bool copyLink(const char *code){
     CloseClipboard();
     return ok;
 }
-bool copyRoom(){return copyLink(roomCode());}
+bool copyRoom(unsigned expectedSequence){return copyLink(roomCode(),expectedSequence);}
 bool copy(){
     const bool ok=copyLink(visibleCode());
     if(ok && phase()==Phase::Receipt)receiptSent();
     return ok;
 }
-static bool pasteLink(bool asHost,bool stun,bool shared){
+// Accept a single invitation, optionally preceded by a copied chat timestamp
+// and sender. Only remove layout characters. Never guess a payload character.
+static bool readClipboardLink(const wchar_t *text,size_t capacity,char (&code)[maxCode]){
+    constexpr size_t bound=2*maxCode;
+    if(!text || !capacity)return reject(LinkIssue::Clipboard);
+    const auto limit=(std::min)(capacity,bound);
+    const auto size=wcsnlen_s(text,limit);
+    if(!size)return reject(LinkIssue::Clipboard);
+    if(size==limit)return reject(LinkIssue::Invalid);
+    wchar_t plain[bound]{};Wipe erase{plain,sizeof plain};
+    size_t count=0;
+    for(size_t i=0;i<size;++i){
+        wchar_t c=text[i];
+        if(c==0xfeff || c==0x200b || c==0x200e || c==0x200f || c==0x2060 || c==0x061c ||
+           (c>=0x2066 && c<=0x2069))continue;
+        if(c>=0x202a && c<=0x202e)return reject(LinkIssue::Invalid);
+        if(c==0x00a0 || c==0x202f || c==0x2028 || c==0x2029 || (c>=0x2000 && c<=0x200a))c=L' ';
+        plain[count++]=c;
+    }
+    const auto *scheme=std::wcsstr(plain,L"://");
+    if(!scheme || scheme<plain+4 || std::wcsncmp(scheme-4,L"nexo",4))return reject(LinkIssue::Invalid);
+    if(std::wcsstr(scheme+3,L"://"))return reject(LinkIssue::Multiple);
+    auto layout=[](wchar_t c){return c==L' ' || c==L'\r' || c==L'\n' || c==L'\t';};
+    auto first=scheme-4;
+    auto end=static_cast<const wchar_t*>(plain)+count;
+    while(end>first && layout(end[-1]))--end;
+    auto before=first;
+    while(before>plain && layout(before[-1]))--before;
+    if(before>plain && (before[-1]==L'<' || before[-1]==96)){
+        if(end<=first || end[-1]!=(before[-1]==L'<'?L'>':96))return reject(LinkIssue::Invalid);
+        --before;--end;
+        while(before>plain && layout(before[-1]))--before;
+    }
+    if(before!=plain){
+        // A timestamped WhatsApp export, e.g. [11:30, 22/12/26] Sender: ...
+        if(before-plain>192 || before[-1]!=L':')return reject(LinkIssue::Invalid);
+        const wchar_t *stamp=plain;
+        while(stamp<before && layout(*stamp))++stamp;
+        if(stamp>=before || (*stamp!=L'[' && (*stamp<L'0'||*stamp>L'9')) ||
+           !std::wmemchr(stamp,L':',before-stamp-1) ||
+           (!std::wmemchr(stamp,L']',before-stamp) && !std::wmemchr(stamp,L'-',before-stamp)))
+            return reject(LinkIssue::Invalid);
+    }
+    size_t n=0;
+    for(auto cur=first;cur<end;++cur){
+        if(layout(*cur))continue;
+        if(*cur>127 || n+1>=maxCode)return reject(LinkIssue::Invalid);
+        code[n++]=char(*cur);
+    }
+    code[n]=0;
+    lastIssue=LinkIssue::None;
+    return true;
+}
+#ifdef NEXO_TEST_KEY
+bool testClipboard(const wchar_t *text,size_t length,char (&code)[maxCode]){
+    return readClipboardLink(text,length,code);
+}
+#endif
+static bool pasteLink(bool asHost,bool stun,bool shared,int guestCapacity=-1){
+    lastIssue=LinkIssue::Clipboard;
     if(!OpenClipboard(nullptr))return false;
     char code[maxCode]{};
     Wipe wipe{code,sizeof code};
     bool valid=false;
     if(auto h=GetClipboardData(CF_UNICODETEXT)){
-        const auto size=(std::min)(size_t(GlobalSize(h)/sizeof(wchar_t)),size_t(maxCode));
+        const auto size=GlobalSize(h)/sizeof(wchar_t);
         if(auto text=static_cast<const wchar_t*>(GlobalLock(h))){
-            for(size_t i=0;i<size && text[i]<128;++i){
-                if(!text[i]){valid=true;break;}
-                code[i]=char(text[i]);
-            }
+            valid=readClipboardLink(text,size,code);
             GlobalUnlock(h);
         }
     }
     CloseClipboard();
+    if(guestCapacity>=0)return valid && contactGuest(code,guestCapacity);
     return valid && (shared?joinRoom(code,stun):importCode(asHost,stun,code));
 }
+bool pasteGuestLink(int capacity){return capacity>0?pasteLink(true,false,false,capacity):reject(LinkIssue::Capacity);}
 bool pasteRoom(bool stun){return pasteLink(false,stun,true);}
 bool paste(bool asHost,bool stun){return pasteLink(asHost,stun,false);
 }
@@ -596,7 +801,8 @@ static bool normalize(const char *text,char (&code)[maxCode]){
 bool joinRoom(const char *text,bool stun){
     char code[maxCode]{};
     Wipe wipe{code,sizeof code};
-    return normalize(text,code) && connectSharedRoom(code,stun);
+    if(!normalize(text,code))return reject(LinkIssue::Invalid);
+    return connectSharedRoom(code,stun);
 }
 bool retryRoomRoute(unsigned remainingMs){
     if(!remainingMs || remainingMs>roomRetryWindowMs || !sharedGuest() || active() ||

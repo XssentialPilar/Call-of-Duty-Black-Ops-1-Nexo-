@@ -15,6 +15,7 @@ static NexoLan::Ice::JoinClock joiningRoom;
 static unsigned lastRoomReply=0;
 static bool submittedKey=false;
 static bool requestedRoom=false,hiddenLink=false,linkReady=false,initialLink=false;
+static DWORD queuedRoomCopy=0;
 static bool password(){return page==Page::HostKey || page==Page::GuestKey || page==Page::InputKey;}
 static bool spanish(){return Dvar_GetInt("loc_language")==5;}
 #ifndef KISAK_SP
@@ -61,6 +62,7 @@ static void hover(int target){
 }
 #include "bo1_lan_keyboard.inl"
 static void close(bool keepChannel=false){
+    queuedRoomCopy=0;
     if(inputOpen()){finishInput(false);return;}
     Osk::edit={};
     if(!keepChannel && NexoLan::Lobby::guest())NexoLan::Lobby::leave();
@@ -87,6 +89,7 @@ static void close(bool keepChannel=false){
     chosen={};
 }
 static void enter(Page next){
+    queuedRoomCopy=0;
 #ifdef KISAK_SP
     if(page==Page::Closed){
         const auto *lobby=Menus_FindByName(&UI_GetInfo(0)->uiDC,"levels_zombie");
@@ -258,10 +261,12 @@ static void pollGuest(){
         const unsigned now=GetTickCount();
         BO1_Trace(va("Shared room verified network_ms=%u total_ms=%u",
             (joiningRoom.retrying?Ice::roomCheckMs:0u)+joiningRoom.elapsed(now),now-joiningRoom.origin));
+        BO1_Trace(va("Bridge relayed=%u",Ice::relayCount()));
     }
     page=Page::Ready;focus=0;hovered=-1;message[0]=0;
     if(N4_BackgroundTest())BO1_Trace(va("LAN guest ready players=%d phase=%s route=%s",readyServer.players,
-        live->inLobby?"lobby":live->inProgress?"playing":"waiting",action==Action::Manual?"direct":"list"));
+        live->inLobby?"lobby":live->inProgress?"playing":"waiting",
+        Ice::relayCount()?"bridge":action==Action::Manual?"direct":"list"));
 }
 static void prompt(Action request){
     hovered=-1;
@@ -379,8 +384,8 @@ static void confirm(){
     }
     if(!nearby(selected.ip)){error("Host is no longer on this network.");return;}
     if(Ice::sharedGuest()){
-        // Route verification began in parallel with name entry. Do not
-        // restart DTLS or send the guest name until they explicitly confirm.
+        // A pasted link authorizes the NEXO alias by default. If the player
+        // opted into editing it, reuse the same secure session after entry.
         joiningRoom.resume(GetTickCount());
         I_strncpyz(Lobby::nick,draft,sizeof Lobby::nick);
     }else if(!secureBegin(selected,action==Action::Listed ? chosen.name : nullptr)){
@@ -487,22 +492,55 @@ static int actions(){
 }
 static constexpr int settingsRows=NexoLan::zombies?4:3;
 static constexpr float settingsTop=-80.f,settingsStep=21.f;
+static bool advancedLinks=false;
+static int linkRows(){return advancedLinks?5:4;}
 static float actionY(int i){return first+i*LobbyMetrics::actionStep+(i>=2?11.f:0.f);}
 static void links(){
     if(!NexoLan::Ice::sharedHost() || !NexoLan::Lobby::host())return;
     enter(Page::Link);initialLink=false;
+    advancedLinks=NexoLan::Ice::bridgeState()==NexoLan::Ice::BridgeState::Off;
     sound(Cue::Click);
+}
+// Paired UI tests exchange synthetic offers in memory, never via the desktop.
+static const char *testGuestLink=nullptr;
+static void copyHostLink(DWORD sequence=0){
+    namespace ice=NexoLan::Ice;
+    const bool es=spanish();
+    if(N4_BackgroundTest())return;
+    if(!IN_IsForegroundWindow() || (sequence && sequence!=GetClipboardSequenceNumber())){
+        error(es?"Enlace listo. Pulsa Copiar enlace de sala.":"Link ready. Select Copy Room Link.");
+        return;
+    }
+    error(ice::copyRoom(sequence)?
+        ((ice::publicRoute() || ice::bridgeState()!=ice::BridgeState::Off)?(es?"Copiado. Tu amigo solo tiene que pegarlo.":"Copied. Your friend only needs to paste it."):
+        (es?"Copiado. Solo funciona en una red compartida.":"Copied. This link needs a shared network.")):
+        (es?"No se copio. Vuelve a pulsar Copiar enlace de sala.":"Not copied. Select Copy Room Link again."));
 }
 static void linkAction(int action){
     namespace ice=NexoLan::Ice;
     const bool es=spanish();
     const bool live=ice::roomCode()!=nullptr;
-    if(action!=2 && !live){error(es?"Enlace no disponible.":"Link not available.");return;}
-    if(action==0)error(ice::copyRoom()?(es?"Copiado. Envialo a tu grupo.":"Copied. Send it to your group."):
-            (es?"Portapapeles ocupado. Volve a intentar.":"Clipboard busy. Try again."));
+    queuedRoomCopy=0;
+    if(action==4){
+        const int capacity=NexoLan::seats-room.count;
+        const bool ok=N4_BackgroundTest()?ice::contactGuest(testGuestLink,capacity):ice::pasteGuestLink(capacity);
+        if(!ok)error(ice::linkMessage(es));
+        else message[0]=0;
+        return;
+    }
+    if(!live && !linkReady && !ice::roomUnavailable() && ice::roomPort()!=ice::PortState::Changed){
+        if(action==0 && !N4_BackgroundTest() && IN_IsForegroundWindow())queuedRoomCopy=GetClipboardSequenceNumber();
+        error(queuedRoomCopy?(es?"Espera la confirmacion de copia antes de enviar.":"Wait for the copy confirmation before sending."):
+            (es?"Espera a que se prepare el enlace.":"Wait for the link to be ready."));
+        return;
+    }
+    if(action!=2 && !live){error(es?"Enlace no disponible. Genera otro enlace.":"Link unavailable. Generate a new link.");return;}
+    if(action==0)copyHostLink();
     if(action==1)ice::setUnlimited(!ice::unlimited());
     if(action==2){
-        if(ice::renewRoom()){
+        if(ice::refreshRoomRoute()){
+            hiddenLink=linkReady=false;focus=0;message[0]=0;
+        }else if(ice::renewRoom()){
             hiddenLink=false;linkReady=true;focus=0;
             error(es?"Enlace nuevo. Copialo para compartir.":"New link ready. Copy it to share.");
         }else error(es?"No se pudo generar el enlace.":"Unable to generate link.");
@@ -546,7 +584,7 @@ static int hitTest(int x,int y){
     float py=float(ScrPlace_ApplyYinverse(&place,y/s,2));
     if(page==Page::Link){
         if(px< -245 || px>245)return -1;
-        if(py>=2 && py<94)return int((py-2)/23);
+        if(py>=-2 && py< -2+linkRows()*20)return int((py+2)/20);
         if(py>=131 && py<162)return px< -115?backBtn:px>115?okBtn:-1;
         return -1;
     }
@@ -601,6 +639,11 @@ static bool key(int k,int down){
     if(!down)return true;
     if(down>1 && (k==K_BUTTON_A || k==K_BUTTON_B || k==K_BUTTON_Y || k==K_BUTTON_START || k==K_ENTER || k==K_KP_ENTER || k==K_MOUSE1))return true;
     if(k&0x400){
+        if(page==Page::Link && down==1){
+            if((k&~0x400)==22){advancedLinks=true;focus=4;linkAction(4);}
+            else if((k&~0x400)==3)linkAction(0);
+            return true;
+        }
         if(editing() && Osk::edit.list==Osk::List::None){
             const int c=k&~0x400;
             if(c>=32 || c==1 || c==3 || c==22){message[0]=0;Osk::physical(c);}
@@ -637,7 +680,7 @@ static bool key(int k,int down){
     const bool prev=k==K_LEFTARROW || k==K_DPAD_LEFT || k==K_APAD_LEFT;
     const bool next=k==K_RIGHTARROW || k==K_DPAD_RIGHT || k==K_APAD_RIGHT;
     if(page==Page::Link){
-        if(up || dn)navigate(focus,(focus+(up?3:1))%4);
+        if(up || dn)navigate(focus,(focus+(up?linkRows()-1:1))%linkRows());
         else if(k==K_F2 || k==K_BUTTON_Y)linkAction(3);
         else if(pick || ok || (focus==1 && (prev || next)))linkAction(focus);
         return true;
@@ -864,7 +907,7 @@ static void optionsPanel(const char *a,const char *b){
         focus==1?(room.joinInProgress?
             (es?"Se puede entrar con la partida en curso.":"Allow new players after the match starts."):
             (es?"Al empezar se cierran los ingresos.":"Block new players after the start.")):
-        NexoLan::Ice::sharedHost()?(es?"Abri el enlace para copiarlo, renovarlo o quitar el limite.":"Open the link to copy it, renew it or remove the time limit."):
+        NexoLan::Ice::sharedHost()?(es?"Abre el enlace para copiarlo, renovarlo o quitar el limite.":"Open the link to copy it, renew it or remove the time limit."):
         NexoLan::Ice::active()?(es?"Solo PC vinculadas por invitacion.":"Only paired PCs can join."):
         room.listed?(es?"La partida aparece en la lista LAN.":"Show this match in Find Match on the local network."):
                     (es?"La partida solo se encuentra por IP.":"Hide from Find Match. Join by IP only.");

@@ -31,8 +31,8 @@
 +        bo1pad::Online::Pair::shortcut(c);
 +        return true;
 +    }
-+    if(c==3 && bo1pad::Party::page==bo1pad::Party::Page::Link){
-+        bo1pad::Party::linkAction(0);return true;
++    if((c==3 || c==22) && bo1pad::Party::page==bo1pad::Party::Page::Link){
++        bo1pad::Party::key(c|0x400,1);return true;
 +    }
      if(!BO1_KeyboardActive())return false;
      if(unsigned(c)<=255u)bo1pad::Party::key(c|0x400,1);

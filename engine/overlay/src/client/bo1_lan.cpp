@@ -125,6 +125,12 @@ void pollRoom(uint32_t now){
     {
         std::lock_guard<std::mutex> guard(roomLock);
         if(inbox.ready){
+#ifdef BO1_LOCAL_MODULES
+            // Confirm the first authenticated lobby response immediately.
+            if(Ice::sharedGuest() && !inbox.closed && inbox.result.inLobby &&
+               (!probe.answered || probe.view.session!=inbox.result.session))
+                probe.sent=now-roomRefreshMs;
+#endif
             probe.view=inbox.result;
             probe.closed=inbox.closed;
             probe.answered=true;
@@ -173,14 +179,24 @@ void answerRooms(const Server &server,const RoomInfo *room,uint32_t now){
         if(now-q.received>=roomWaitMs || !localTarget(q.to,q.from))continue;
         if(!virtualPeer(q.from.ip) && q.to.port!=server.address.port)continue;
         view.server.address=q.to;
+        RoomPacket reply{};
+        const bool closed=!accepting()
 #ifdef BO1_LOCAL_MODULES
-        if(Lobby::host() && Ice::sharedHost() && q.alias[0]){
+            && !Ice::inParty(q.from.ip)
+#endif
+            ;
+        if(closed){sendRoom(q.from,roomMessage(RoomType::Closed,q.ticket,zombies));continue;}
+        if(!room || !roomResponse(view,q.ticket,zombies,reply))continue;
+#ifdef BO1_LOCAL_MODULES
+        if(!secureReady(q.from) || !secureSend(q.from,reply.data(),reply.size()))continue;
+        const bool shared=Lobby::host() && Ice::sharedHost() && virtualPeer(q.from.ip);
+        if(shared && q.alias[0]){
             bool known=false;
             int free=-1;
             for(int j=Lobby::last.server.players;j<seats;++j){
                 auto &v=Lobby::visitors[j];
                 if(v.endpoint==q.from){known=true;break;}
-                if(!v.present && free<0)free=j;
+                if(!v.endpoint.port && free<0)free=j;
             }
             if(!known && free>=0){
                 RoomPlayer player{};
@@ -189,16 +205,10 @@ void answerRooms(const Server &server,const RoomInfo *room,uint32_t now){
                 Lobby::remember(free,q.from,player);
             }
         }
-        Lobby::heard(q.from,now);
-#endif
-        RoomPacket reply{};
-        if(!accepting()
-#ifdef BO1_LOCAL_MODULES
-           && !Ice::inParty(q.from.ip)
-#endif
-        )reply=roomMessage(RoomType::Closed,q.ticket,zombies);
-        else if(!room || !roomResponse(view,q.ticket,zombies,reply))continue;
+        Lobby::heard(q.from,now,shared?q.ticket:0);
+#else
         sendRoom(q.from,reply);
+#endif
     }
 }
 void release() {

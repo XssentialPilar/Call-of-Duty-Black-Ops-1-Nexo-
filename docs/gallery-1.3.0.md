@@ -21,7 +21,13 @@ Choose **Online** in the mode you want to play. Each host created a private NEXO
 <details>
 <summary>Room invitations and connection messages</summary>
 
-Choose **NEXO** for a room link. Send it privately and have guests paste it in the same game mode. In the example below the host has turned off link expiry and hidden the invitation.
+Choose **NEXO** for a room link. Send it privately and have guests paste it in the same game mode. The local [P2P Puente build](play.md#automatic-connection-with-one-room-link) adds an automatic encrypted route when the network blocks direct connections. These two captures use that build with the invitation hidden.
+
+| Encrypted bridge available · Host | Paste Link · Guest |
+| :---: | :---: |
+| [![Host waiting for a guest, with the invitation hidden](media/v130/nexo-p2p-bridge-room.png)](media/v130/nexo-p2p-bridge-room.png) | [![Zombies guest with Paste Link highlighted](media/v130/nexo-p2p-bridge-join.png)](media/v130/nexo-p2p-bridge-join.png) |
+
+The original 1.3.0 installer uses the screens below.
 
 | Host Match · Choose NEXO | Room Link · Host |
 | :---: | :---: |

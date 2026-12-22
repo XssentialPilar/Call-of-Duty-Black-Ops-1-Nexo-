@@ -2,6 +2,16 @@
 
 # NEXO BO1 in play · Online P2P, LAN Party and split-screen
 
+## 1.3.1 · Automatic Online connections
+
+[How to play](play.md#nexo-online-p2p) · [Guía en español](guia-1.3.1.md) · [Release notes](release-1.3.1.md)
+
+| F1 · Host | Join by Link · Guest |
+| :---: | :---: |
+| [![Copy a hidden room link and set its lifetime](media/v130/nexo-p2p-bridge-room.png)](media/v130/nexo-p2p-bridge-room.png) | [![Paste the invitation once](media/v130/nexo-p2p-bridge-join.png)](media/v130/nexo-p2p-bridge-join.png) |
+
+These in-game captures come from the bridge test build. Both screens are included in 1.3.1.
+
 **[Explore the 1.3.0 gallery](gallery-1.3.0.md)** · [NEXO Online P2P](gallery-1.3.0.md#nexo-online-p2p) · [LAN Party](gallery-1.3.0.md#lan-party) · [Controller layouts](gallery-1.3.0.md#controllers) · [Windows installer](gallery-1.3.0.md#installer)
 
 | NEXO P2P · Multiplayer | Zombies · Online |

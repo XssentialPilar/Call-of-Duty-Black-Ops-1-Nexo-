@@ -2,7 +2,7 @@
 
 # Play with NEXO Online P2P, LAN Party or split-screen
 
-[NEXO Online P2P](#nexo-online-p2p) · [Set up LAN Party](lan-party.md) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.3.0.md)
+[NEXO Online P2P](#nexo-online-p2p) · [Set up LAN Party](lan-party.md) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.3.1.md)
 
 Start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam. [Installation and upgrades](install.md).
 
@@ -30,18 +30,56 @@ Open **Online** in Multiplayer or Zombies on every PC. Choose the same mode and 
 
 1. Select **Host Match → NEXO → Create Lobby** and choose a name. You can wait here while friends connect.
 2. Before inviting anyone, open **Party Privacy** if you want to set a room password or change **Join in Progress**.
-3. Press **F1** in the lobby to open **Room Link**. Select **Copy Link** and send the same invitation privately to your group. You can copy it again without generating another one.
+3. Press **F1** in the lobby to open **Room Link**. Select **Copy Room Link** and send the same invitation privately to your group. You can copy it again without generating another one.
 4. Once a guest appears in the lobby, choose **Start Match**. Multiplayer allows up to 18 players and Zombies up to four, including the host.
 
-| Host Match · Choose NEXO | Room Link · Host |
+| Room Link · Host | Join by Link · Guest |
 | :---: | :---: |
-| [![Choice of NEXO room link or OpenBLOPS settings](media/v130/nexo-p2p-mp-host.png)](media/v130/nexo-p2p-mp-host.png) | [![Copy Link, Link Lifetime and Generate New Link in Zombies with the invitation hidden](media/v130/nexo-p2p-zm-link.png)](media/v130/nexo-p2p-zm-link.png) |
+| [![F1 with the invitation hidden and inbound status visible](media/v130/nexo-p2p-bridge-room.png)](media/v130/nexo-p2p-bridge-room.png) | [![Paste Link in Zombies without a return link](media/v130/nexo-p2p-bridge-join.png)](media/v130/nexo-p2p-bridge-join.png) |
 
 **Link Lifetime** offers one minute or **No expiry** while the room stays open. **Generate New Link** replaces the current invitation. Connected players stay in the room. If you plan to share a screenshot, use **Hide Link** first.
 
 ### Join a room
 
-Copy the complete invitation. Select **Online → Join by Link → Paste Link**. Confirm your name and enter the password if prompted. Wait for the roster, then choose **Join Match** when the host starts. If the host ends the match and stays in the lobby, wait there for the next start. Use **Back** from the lobby to leave the group.
+Copy the complete invitation. Select **Online → Join by Link → Paste Link**. You join as **NEXO** automatically, with a number assigned by the room. Enter the password only if prompted. To use your own name, select **More options → Player name → Ask when joining** before pasting. The shared link does not require a reply. Wait for the roster, then choose **Join Match** when the host starts. If the host ends the match and stays in the lobby, wait there for the next start. Use **Back** from the lobby to leave the group.
+
+### Automatic connection with one room link
+
+Install **Nexo-BO1-1.3.1.exe** on each PC and create a fresh room. Automatic bridging is included in this release.
+
+**There is no NEXO playtime cap.** The room link controls admission. Expiry leaves current players connected. A game mode can still end a round on its own timer. If the host exits or the connection stays silent, the session can end.
+
+Leave **Connection** on **Automatic**. Both PCs try a direct path and open outbound encrypted connections to itty.ws. If the host's network blocks the first packet, the bridge can carry the connection and the match. NEXO can move traffic back to a working direct path. Guests can use different routes to the same host.
+
+If you select **Copy Room Link** while the address is being prepared, wait for **Copied** before switching windows. Switching away or copying something else cancels a pending copy. Open **F1** to check the link lifetime and connection status.
+
+| Host display | Meaning |
+| --- | --- |
+| Encrypted bridge available | This PC reached the service. Guests appear in the roster after they complete verification. |
+| Using encrypted bridge | The number counts verified connections currently using the bridge. |
+| Bridge unavailable | The service did not respond or declined the connection. Direct connections can still work. |
+| Private addresses only | The link requires a network shared by both PCs. |
+| Awaiting request | No valid request for this link has arrived yet. |
+| Request received or Verifying entry | A guest reached the host. Network or admission checks are still in progress. |
+| Guests in lobby | The roster confirms how many guests joined. |
+
+### If movement stutters
+
+Check **F1** in the lobby. The available message only confirms service access. The bridge count shows how many guests actually rely on it. Leave **Automatic** enabled so a recovered direct connection can take over. Try switching hosts and compare the same map. Include the mode, player count and connection status in any report. Hide invitations, passwords and addresses.
+
+### Network options and privacy
+
+Open **More options → Connection** before creating a room or pasting a link.
+
+- **Automatic** opens the bridge even when the game eventually uses a direct route. The host may request one temporary UDP port from the local router. Both PCs may query Cloudflare STUN to discover their public IP and port.
+- **Direct + router** permits a temporary host port and skips itty.ws and STUN on this PC.
+- **Local addresses** uses the PC's existing addresses. It skips the bridge, STUN and router requests.
+
+NEXO requests a 120-second lease, renews it during the session and requests removal on exit. It leaves Windows Firewall and network drivers unchanged. If a temporary port changes, select **Generate New Link** for guests who have yet to join. Confirmed players keep their connections.
+
+The bridge can see each PC's IP address, a random room identifier, timing and traffic volume. NEXO encrypts messages before transmission. The bridge does not receive the invitation or password in plaintext. **Keep your link private.** It contains connection details and lets its holder request access. For extra protection, set a unique room password and send it separately.
+
+itty.ws is a [free community service with usage limits](https://ittysockets.com/terms). See the [privacy policy](https://ittysockets.com/privacy). If there is no direct path and either PC cannot reach the bridge, the connection will fail.
 
 ### Connection status
 
@@ -51,7 +89,7 @@ The first attempt lasts up to **30 seconds**. If the host does not answer, one a
 | :---: | :---: |
 | [![Final connection attempt with Cancel available](media/v130/nexo-p2p-zm-retry.png)](media/v130/nexo-p2p-zm-retry.png) | [![Host closed the room and the guest can paste a new link](media/v130/nexo-p2p-mp-closed.png)](media/v130/nexo-p2p-mp-closed.png) |
 
-If the host closed the room, ask for a new invitation. If you see no response, check the game mode, ask the host to confirm the link is still valid and try **Paste Link Again**. Network restrictions can prevent a direct connection even with a valid link. [Screenshots](gallery-1.3.0.md#nexo-online-p2p) · [What was tested](validation-1.3.0.md#nexo-online-p2p)
+If the host closed the room, ask for a new invitation. If you see no response, check the game mode, ask the host to confirm the link is still valid and try **Paste Link Again**. Network restrictions can prevent a direct connection even with a valid link. [Screenshots](gallery.md) · [What was tested](validation-1.3.1.md#nexo-online-p2p)
 
 ## Join and choose profiles
 
