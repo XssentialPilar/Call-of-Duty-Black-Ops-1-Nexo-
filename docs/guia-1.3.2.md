@@ -6,7 +6,7 @@
 
 Para jugar a **Multijugador** o **Zombis**, instala el parche en tu copia de Call of Duty: Black Ops (2010) para PC. Cada equipo necesita los mapas que vayan a usar. La campaña es para un jugador.
 
-[![Arte promocional de NEXO BO1 1.3.2 con pantalla dividida, LAN Party y Online P2P](media/v132/nexo-bo1-1.3.2.png)](media/v132/nexo-bo1-1.3.2.png)
+[![NEXO BO1 1.3.2 con capturas del juego en Array, Nuketown y Kino der Toten](media/v132/nexo-1.3.2-gameplay.png)](media/v132/nexo-1.3.2-gameplay.png)
 
 | Opción | Multijugador | Zombis |
 | --- | :---: | :---: |

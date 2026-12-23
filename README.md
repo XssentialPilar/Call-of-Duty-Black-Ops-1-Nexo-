@@ -4,7 +4,7 @@
 
 Play **Call of Duty: Black Ops (2010)** with friends on one PC, across a local network or over the Internet. NEXO adds these options to **Multiplayer** and **Zombies**. Campaign stays single-player.
 
-[![NEXO BO1 1.3.2 promotional artwork featuring split-screen, LAN Party and Online P2P](docs/media/v132/nexo-bo1-1.3.2.png)](docs/media/v132/nexo-bo1-1.3.2.png)
+[![NEXO BO1 1.3.2 with in-game views of Array, Nuketown and Kino der Toten](docs/media/v132/nexo-1.3.2-gameplay.png)](docs/media/v132/nexo-1.3.2-gameplay.png)
 
 | Where you play | Multiplayer | Zombies | Start here |
 | --- | :---: | :---: | --- |
