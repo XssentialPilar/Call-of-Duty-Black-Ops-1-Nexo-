@@ -1,4 +1,4 @@
-# Seguridad de LAN Party en Nexo BO1 1.3.0
+# Seguridad de LAN Party en NEXO BO1
 
 ## Qué cambia para jugar
 
@@ -57,6 +57,6 @@ La [integración de WinSock](../engine/changes/zzzzzzzzzzzzzzzzzz_dtls_socket.pa
 
 ## Cómo comprobarlo
 
-Usa la [guía de compilación](build.md#testing) para reconstruir el SDK completo y ejecutar la prueba Win32. La [validación de esta publicación](validation-1.3.0.md) distingue entre los ensayos dentro del juego y las pruebas del transporte con procesos locales. Para verificar una red física hay que repetir la partida en dos equipos distintos.
+Usa la [guía de compilación](build.md#testing) para reconstruir el SDK completo y ejecutar la prueba Win32. La [validación de LAN de la versión 1.3.0](validation-1.3.0.md) distingue entre los ensayos dentro del juego y las pruebas del transporte con procesos locales. Para verificar una red física hay que repetir la partida en dos equipos distintos.
 
-[Volver a la guía en español](guia-1.3.1.md)
+[Volver a la guía en español](guia-1.3.2.md)

@@ -138,6 +138,7 @@ bool dial(const char *code,bool reverse,std::unique_ptr<LinkIce> &p,bool interne
     constexpr char marker[]="a=ice-ufrag:brg1\r\n";
     bool assisted=internet && !reverse && !std::strncmp(p->remote,marker,sizeof marker-1);
     p->secret=attr.binding;p->hosting=reverse;p->stun=assisted;
+    p->paths.eligible=assisted;
     char offer[JUICE_MAX_SDP_STRING_LEN]{};Wipe wipe{offer,sizeof offer};
     const int len=std::snprintf(offer,sizeof offer,"a=ice-ufrag:%s\r\na=ice-pwd:%s\r\n%s",attr.host,attr.hostPwd,addresses);
     if(len<=0 || len>=int(sizeof offer) || !gather(*p,reverse,guest,attr.guestPwd) ||
@@ -167,6 +168,7 @@ std::unique_ptr<LinkIce> answerKnock(const Knock &request,bool reverse,const cha
     if(!credentials.make(shared.secret,request.guest,reverse) || std::strcmp(credentials.host,request.host))return {};
     auto p=std::make_unique<LinkIce>();
     p->hosting=!reverse;p->secret=credentials.binding;p->epoch=shared.bridge.epoch;
+    p->paths.eligible=!reverse && shared.mode==AddressMode::Internet;
     char answer[JUICE_MAX_SDP_STRING_LEN]{};Wipe wipe{answer,sizeof answer};
     // Hints come exclusively from the room link already pasted by this user,
     // never from an incoming binding request. Otherwise learn the peer via ICE.
@@ -276,13 +278,30 @@ bool reversePending(AddressMode mode){
 bool waitingForHost(){return reverseListener.load();}
 bool sharedHost(){return roomHost.load();}
 bool sharedGuest(){return roomGuest.load();}
-unsigned relayCount(){
+Routes routesInUse(){
     std::lock_guard<std::mutex> guard(routes);
-    unsigned n=0;
-    for(const auto &p:peers)
-        if(p && p->bridge && p->established && p->bridge->pipe->online && GetTickCount64()-p->bridge->last<5000 &&
-           p->bridge->wantsRelay(p->direct()))++n;
-    return n;
+    Routes result;
+    const auto now=Bridge::clockMs();
+    for(const auto &p:peers){
+        if(!p || !p->established)continue;
+        const auto &paths=p->paths;
+        const auto &policy=paths.policy;
+        result.configured|=paths.remoteTurn || (paths.account && paths.account->available());
+        if(policy.enabled){
+            if(!policy.healthy(policy.active,now))++result.checking;
+            else if(policy.active==Paths::Web)++result.web;
+            else if(policy.active==Paths::Alternate && policy.q[Paths::Alternate].turn)++result.turn;
+            else ++result.direct;
+        }else if(p->bridge && p->bridge->pipe->online && GetTickCount64()-p->bridge->last<5000 &&
+                 p->bridge->wantsRelay(p->direct()))++result.web;
+        else if(p->direct())++result.direct;
+        else ++result.checking;
+    }
+    return result;
+}
+unsigned relayCount(){
+    const auto usage=routesInUse();
+    return usage.web+usage.turn;
 }
 BridgeState bridgeState(){
     if(relayCount())return BridgeState::Relayed;

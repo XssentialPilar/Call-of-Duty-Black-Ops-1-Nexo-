@@ -1,6 +1,7 @@
 #pragma once
 #include "bo1_lan_protocol.h"
 
+namespace NexoLan { class Dtls; }
 namespace NexoLan::Ice {
 // Virtual addresses never enter Winsock. Only deliver datagrams from the ICE
 // receive queue with these IDs. LAN scope and parsed IP addresses stay local.
@@ -46,6 +47,11 @@ enum class AddressMode { Local, RouterOnly, Internet };
 enum class BridgeState { Off, Connecting, Unavailable, Listening, Relayed };
 BridgeState bridgeState();
 unsigned relayCount();
+struct Routes {
+    unsigned direct=0,turn=0,web=0,checking=0;
+    bool configured=false;
+};
+Routes routesInUse();
 bool createRoom(AddressMode mode);
 inline bool createRoom(bool internet){return createRoom(internet?AddressMode::Internet:AddressMode::Local);}
 bool publicRoute();
@@ -106,6 +112,13 @@ int count();
 void cancel();
 void reset();
 void established(Endpoint remote);
+// Called with the session lock held. Only verified DTLS records may update
+// path health. Only a fresh reply to a local probe can keep an idle
+// association alive. Neither a connection flag nor an old reply suffices.
+void servicePaths(Endpoint remote, Dtls &tls);
+enum class Delivery { Payload, Discard, Heartbeat };
+Delivery verifiedRecord(Endpoint remote, const unsigned char *wire, unsigned size,
+                        const unsigned char *plain, unsigned length, Dtls &tls);
 bool bindKey(Endpoint remote,unsigned char *key,size_t length);
 bool send(Endpoint remote,const unsigned char *data,size_t length);
 int receive(Endpoint &from,unsigned char *buffer,int capacity);

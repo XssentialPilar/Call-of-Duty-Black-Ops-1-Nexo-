@@ -24,6 +24,7 @@
 #pragma comment(lib, "xmllite.lib")
 #include <bcrypt.h>
 #include <wincrypt.h>
+#include <wincred.h>
 #include <ncrypt.h>
 #include <cstdlib>
 #include "bo1_admission.h"
@@ -38,6 +39,8 @@
 #include <vector>
 #include <algorithm>
 #include "bo1_lan.h"
+#include "bo1_dtls.h"
+#include "bo1_path_policy.h"
 #include "bo1_p2p.h"
 
 namespace NexoLan::Ice {
@@ -63,6 +66,7 @@ bool hash(const Secret &secret,const Byte *bytes,unsigned length,Secret &out){
 #include "bo1_invite.inl"
 #include "bo1_bridge_socket.inl"
 #include "bo1_bridge.inl"
+#include "bo1_turn.inl"
 // Binary ICE payload. On the wire both directions have an authenticated
 // envelope or an OAEP label tied to the intended recipient's request.
 constexpr unsigned common=3+12, auth=16;
@@ -172,7 +176,43 @@ struct Datagram {
     Byte small[fragment];
     std::unique_ptr<Byte[]> large;
     int size=0;
+    Paths::Path path=Paths::None;
+    Paths::Time received=0;
+    bool control=false;
     Byte *storage(){return size>int(fragment)?large.get():small;}
+};
+// Ice::receive and secureReceive are consecutive calls on the same thread.
+// Associate a timestamp/path only with this buffer, never with an address
+// supplied in a packet. The TLS owner confirms authenticity before use.
+struct Ingress {
+    Endpoint peer{};
+    const Byte *wire=nullptr;
+    unsigned length=0;
+    Paths::Path path=Paths::None;
+    Paths::Time received=0;
+    bool control=false;
+};
+thread_local Ingress ingress;
+struct Adaptive {
+    // A short gap at 60 Hz can span several game writes. Keep a fixed-size
+    // window of ciphertext, never a growing queue of old player inputs.
+    struct Recent {
+        Byte wire[1536]{};
+        unsigned size=0;
+        uint32_t serial=0;
+        Paths::Time sent=0;
+        Paths::Path path=Paths::None;
+    } recent[6];
+    unsigned head=0,used=0;
+    bool eligible=false,capable=false,remoteTurn=false;
+    Paths::Policy policy{};
+    std::shared_ptr<Turn::Account> account;
+    std::unique_ptr<Turn::Leg> leg;
+    Secret key{};
+    unsigned generation=0,failures=0;
+    Paths::ID nextId[Paths::count]{};
+    Paths::Time created=0,next=0,inspect=0,attempt=0;
+    ~Adaptive(){Turn::Leg::stop(leg);SecureZeroMemory(key.data(),key.size());}
 };
 struct LinkIce {
     juice_agent_t *agent=nullptr;
@@ -187,6 +227,7 @@ struct LinkIce {
     bool hosting=false,started=false,stun=false,established=false;
     uint32_t created=GetTickCount(),checking=0,serial=0;
     unsigned checkLimit=roomCheckMs;
+    Adaptive paths;
     bool checkFailed=false; // Latched on the menu thread, never by a transport callback.
     Secret secret{};
     Byte id[12]{};
@@ -194,8 +235,9 @@ struct LinkIce {
     std::mutex lock;
     Datagram ring[64]{};
     unsigned head=0,used=0;
-    Assembly assemblies[4]{};
+    Assembly assemblies[2][4]{};
     ~LinkIce(){
+        Turn::Leg::stop(paths.leg);
         if(agent)juice_destroy(agent);
         SecureZeroMemory(secret.data(),secret.size());
         SecureZeroMemory(remote,sizeof remote);
@@ -205,17 +247,27 @@ struct LinkIce {
         return started && (s==JUICE_STATE_CONNECTED || s==JUICE_STATE_COMPLETED);
     }
     bool connected()const{
-        return direct() || (started && bridge && bridge->ready &&
+        return direct() || (established && paths.policy.enabled && paths.leg && paths.leg->connected()) ||
+               (started && bridge && bridge->ready &&
                 (hosting || established || GetTickCount()-checking>=1200));
     }
     bool failed()const{return state==JUICE_STATE_FAILED && !bridge;}
     void acceptHint(const Byte *bytes);
     void offerHint(uint64_t now);
+    void updatePaths(Paths::Time now,Dtls &tls);
+    void startLeg(Paths::Time now,unsigned generation);
+    bool readSignal(Paths::Path path,const Byte *plain,Paths::Time now,Dtls &tls);
+    void signal(Paths::Path path,bool reply,Paths::ID id,Paths::Time now,Dtls &tls);
+    bool sendOn(Paths::Path path,const Byte *data,unsigned length,uint32_t sequence,bool control);
+    bool transmit(const Byte *data,unsigned length);
+    void rescue(Paths::Time now);
     void tickBridge(){
         auto &b=*bridge;
         const auto now=GetTickCount64();
         bool usable=direct();
-        if(b.ready && usable){
+        // Keep the older heartbeat only until the encrypted per-path probes
+        // have been negotiated. Older clients keep their original behavior.
+        if(b.ready && usable && !paths.policy.enabled){
             if(now>=b.probeDue){
                 Byte wire[3+Bridge::probeSize]={0x90,'N',2};
                 if(b.probe(wire+3))juice_send(agent,reinterpret_cast<const char*>(wire),sizeof wire);
@@ -227,6 +279,7 @@ struct LinkIce {
             }
             usable=b.healthy(now);
         }
+        if(paths.policy.enabled)usable=paths.policy.active!=Paths::Web;
         b.tick(usable);
         if(!usable && b.ready && established && !hosting && !direct() && b.pipe->online)offerHint(now);
     }
@@ -234,11 +287,16 @@ struct LinkIce {
         bridge->read(m,[&](Byte kind,const Byte *bytes,unsigned n){
             if(kind==Bridge::Hint){acceptHint(bytes);return;}
             std::lock_guard<std::mutex> guard(lock);
-            enqueue(bytes,n);
+            enqueue(bytes,n,Paths::Web,kind==Bridge::Signal);
         });
     }
-    void packet(const Byte *p,size_t n){
-        if(n==3+Bridge::probeSize && p[0]==0x90 && p[1]=='N' && p[2]==2){
+    void packet(const Byte *p,size_t n,Paths::Path path=Paths::Primary){
+        if(n==3+Paths::wireSize && p[0]==0x90 && p[1]=='N' && p[2]==3){
+            std::lock_guard<std::mutex> guard(lock);
+            enqueue(p+3,Paths::wireSize,path,true);
+            return;
+        }
+        if(path==Paths::Primary && n==3+Bridge::probeSize && p[0]==0x90 && p[1]=='N' && p[2]==2){
             std::lock_guard<std::mutex> guard(lock);
             std::memcpy(probe,p+3,sizeof probe);hasProbe=true;
             return;
@@ -249,7 +307,7 @@ struct LinkIce {
         const uint32_t seq=getRoomInt(p+6);
         std::lock_guard<std::mutex> guard(lock);
         if(size>fragment){
-            auto &a=assemblies[seq%4];
+            auto &a=assemblies[path][seq%4];
             const auto now=GetTickCount();
             if(!a.mask || a.seq!=seq || now-a.seen>750){
                 a.seq=seq;a.seen=now;a.mask=0;a.size=size;
@@ -260,16 +318,19 @@ struct LinkIce {
             if(a.mask!=(1u<<((size+fragment-1)/fragment))-1)return;
             a.mask=0;p=a.data;
         }else p+=header;
-        enqueue(p,size);
+        enqueue(p,size,path,false);
     }
-    void enqueue(const Byte *p,unsigned size){
+    void enqueue(const Byte *p,unsigned size,Paths::Path path,bool control){
         if(!size || size>maxWire)return;
+        if(control && (used>=40 || size!=Paths::wireSize || p[0]!=23 || p[1]!=0xfe || p[2]!=0xfd ||
+           unsigned(p[11])*256+p[12]!=size-13))return;
         auto &slot=ring[(head+used)%64];
         if(size>fragment && !slot.large){
             slot.large.reset(new(std::nothrow) Byte[maxWire]);
             if(!slot.large)return;
         }
         slot.size=int(size);
+        slot.path=path;slot.received=Bridge::clockMs();slot.control=control;
         std::memcpy(slot.storage(),p,size);
         if(used==64)head=(head+1)%64;
         else ++used;
@@ -327,7 +388,10 @@ std::unique_ptr<Exchange> exchange;
 bool gather(LinkIce &p,bool mux=false,const char *user=nullptr,const char *pwd=nullptr,const char *remote=nullptr){
     juice_set_log_level(JUICE_LOG_LEVEL_NONE);
     juice_config_t config{};
-    config.concurrency_mode=mux?JUICE_CONCURRENCY_MODE_MUX:JUICE_CONCURRENCY_MODE_POLL;
+    // libjuice 1.7.6 POLL can close an agent socket during WSAPoll on
+    // Windows. THREAD interrupts and joins its reader before closesocket.
+    // MUX already joins before releasing the shared room listener.
+    config.concurrency_mode=mux?JUICE_CONCURRENCY_MODE_MUX:JUICE_CONCURRENCY_MODE_THREAD;
     if(p.stun){config.stun_server_host="stun.cloudflare.com";config.stun_server_port=3478;}
     config.user_ptr=&p;
     config.cb_state_changed=[](juice_agent_t*,juice_state_t s,void *u){static_cast<LinkIce*>(u)->state=s;};
@@ -343,6 +407,7 @@ bool gather(LinkIce &p,bool mux=false,const char *user=nullptr,const char *pwd=n
 }
 }
 #include "bo1_room_port.inl"
+#include "bo1_paths.inl"
 // If unsolicited UDP was filtered, both peers can now send ICE checks at
 // once. Only allow one public, numeric candidate from an authenticated
 // player. Never pass a remote SDP fragment, hostname or LAN address here.
@@ -614,6 +679,10 @@ bool bindKey(Endpoint ep,Byte *key,size_t length){
 void established(Endpoint ep){
     std::lock_guard<std::mutex> guard(routes);
     if(auto *p=route(ep)){
+        if(!p->established && p->paths.eligible && Bridge::derive(p->secret,"poll",p->paths.key)){
+            p->paths.created=Bridge::clockMs();
+            p->paths.account=Turn::Account::load();
+        }
         p->established=true;
         SecureZeroMemory(p->secret.data(),p->secret.size());
     }
@@ -623,21 +692,10 @@ bool send(Endpoint ep,const Byte *data,size_t n){
     std::lock_guard<std::mutex> guard(routes);
     auto *p=route(ep);
     if(!p || !p->connected())return false;
-    if(p->bridge && p->bridge->wantsRelay(p->direct()) &&
-       p->bridge->send(Bridge::Record,data,unsigned(n)))return true;
-    if(!p->direct())return false;
-    Byte frame[header+fragment]={0x90,'N',1,0,Byte(n>>8),Byte(n)};
-    putRoomInt(frame+6,++p->serial);
-    for(size_t i=0;i<n;i+=fragment){
-        size_t size=(std::min)(n-i,size_t(fragment));
-        frame[3]=Byte(i/fragment);
-        std::memcpy(frame+header,data+i,size);
-        if(juice_send(p->agent,reinterpret_cast<const char*>(frame),header+size)!=JUICE_ERR_SUCCESS)
-            return p->bridge && p->bridge->send(Bridge::Record,data,unsigned(n));
-    }
-    return true;
+    return p->transmit(data,unsigned(n));
 }
 int receive(Endpoint &from,Byte *data,int capacity){
+    ingress={};
     if(!active() || !data || capacity<1)return 0;
     std::lock_guard<std::mutex> guard(routes);
     if(peers[0] && peers[0]->bridge)pollGuestBridge(*peers[0]);
@@ -654,7 +712,11 @@ int receive(Endpoint &from,Byte *data,int capacity){
         const int length=packet.size;
         if(length<=capacity)std::memcpy(data,packet.storage(),length);
         p->head=(p->head+1)%64;--p->used;roundRobin=(i+1)%seats;
-        if(length<=capacity){from={host.ip+i,host.port};return length;}
+        if(length<=capacity){
+            from={host.ip+i,host.port};
+            ingress={from,data,unsigned(length),packet.path,packet.received,packet.control};
+            return length;
+        }
     }
     return 0;
 }

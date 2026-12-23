@@ -4,7 +4,7 @@ namespace Bridge {
 using Token=std::array<Byte,16>;
 constexpr Token zero{};
 constexpr size_t head=22;
-enum Kind : Byte { Challenge=1, Confirm=2, Pulse=3, Record=4, Probe=5, Hint=6 };
+enum Kind : Byte { Challenge=1, Confirm=2, Pulse=3, Record=4, Probe=5, Hint=6, Signal=7 };
 constexpr unsigned probeSize=head+28;
 
 bool derive(const Secret &key,const char *purpose,Secret &out){
@@ -197,7 +197,7 @@ struct Peer {
         if(!decrypt(m,keys.rx,keys.tag,plain.data(),unsigned(plain.size())))return;
         const unsigned n=unsigned(plain.size()-head);
         const auto kind=plain[0];
-        if(plain[1]>1 || (kind==Hint?n!=6:(kind==Record)!=(n!=0)))return;
+        if(plain[1]>1 || (kind==Hint?n!=6:kind==Signal?n!=Paths::wireSize:(kind==Record)!=(n!=0)))return;
         auto number=getRoomInt(plain.data()+2);
         Token ticket{};std::memcpy(ticket.data(),plain.data()+6,16);
         if(kind==Challenge && !hostSide && !ready && !number && ticket!=zero){
@@ -206,11 +206,11 @@ struct Peer {
         if(number<=seen || proof==zero || proof!=ticket)return;
         if(kind==Confirm && !hostSide){
             ready=true;SecureZeroMemory(hello.data(),hello.size());
-        }else if(!ready || (kind!=Pulse && kind!=Record && !(hostSide && kind==Hint)))return;
+        }else if(!ready || (kind!=Pulse && kind!=Record && kind!=Signal && !(hostSide && kind==Hint)))return;
         seen=number;last=GetTickCount64();
         if(uid!=m.uid){uid=m.uid;due=0;}
         remoteNeedsBridge=plain[1]!=0;
-        if(kind==Record || kind==Hint)deliver(kind,plain.data()+head,n);
+        if(kind==Record || kind==Hint || kind==Signal)deliver(kind,plain.data()+head,n);
     }
 };
 }

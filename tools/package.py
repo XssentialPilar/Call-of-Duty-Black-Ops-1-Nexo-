@@ -53,7 +53,7 @@ def build(out, deps):
     module = payload / "NexoBO1"
     (package / "Entrega").mkdir(parents=True)
     for filename in ("Compilar.py", "Disco.cs", "Ensayar.cs", "Motor.cs",
-                     "Nexo.ico", "Nexo.manifest", "Ventana.cs", "Localization.cs", "Dialogs.cs", "check_locales.py"):
+                     "Nexo.ico", "Nexo.manifest", "Ventana.cs", "Localization.cs", "Dialogs.cs", "TurnSettings.cs", "check_locales.py"):
         copy(PROJECT / "installer" / filename, package / "installer" / filename)
     for f in (PROJECT / "installer/locales").glob("*.txt"):
         copy(f, package / "installer/locales" / f.name)

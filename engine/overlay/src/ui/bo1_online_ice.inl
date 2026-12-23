@@ -371,14 +371,14 @@ static void details(){
             tr("Let the host reach you using local addresses only.","El anfitrion se conecta a tus direcciones locales.");
         else if(row==4)help=tr("NEXO joins automatically. Choose Ask to enter your own name.","NEXO entra automaticamente. Elige Preguntar para usar otro nombre.");
         else if(row==2)help=routerOnly && !personal?tr("Uses your PC and local router only. No external service.","Solo tu PC y el router local. Sin servicios externos."):
-            stun && !personal?tr("Direct first. Cloudflare STUN and an encrypted itty.ws bridge.","Prioriza la ruta directa. STUN de Cloudflare y puente cifrado de itty.ws."):
+            stun && !personal?tr("Cloudflare STUN, optional TURN and itty.ws backup.","STUN de Cloudflare, TURN opcional e itty.ws de respaldo."):
             stun?tr("Internet uses Cloudflare STUN to find your address.","Internet usa STUN de Cloudflare para detectar tu direccion."):
             tr("Use Direct only when both PCs can reach each other.","Usa Directa si las dos PC pueden comunicarse sin intermediarios.");
         else if(personal)help=hosting?tr("Ask the guest to send a personal pass.","Pide al invitado que te envie un pase individual."):
             tr("Create a pass and send it privately to the host.","Crea un pase y envialo en privado al anfitrion.");
         else if(stun)help=hosting?
-            tr("One link for everyone. Direct or encrypted via itty.ws.","Un enlace para todos. Conexion directa o puente cifrado de itty.ws."):
-            tr("Paste once. Direct or encrypted via itty.ws.","Pega el enlace una vez. Conexion directa o puente cifrado de itty.ws.");
+            tr("One link. Automatic encrypted routes for each player.","Un enlace. Ruta cifrada automatica para cada jugador."):
+            tr("Paste once. NEXO selects your encrypted route.","Pega el enlace una vez. NEXO elige tu ruta cifrada.");
         else help=hosting?tr("Copy your invitation from Room link in the lobby.","En la sala, abre Enlace para copiar la invitacion."):
             tr("Paste the host's link to join. No reply needed.","Pega el enlace para entrar. No tienes que enviar una respuesta.");
     }

@@ -61,7 +61,7 @@ s+='} }\n'
 csc=os.path.join(os.environ['WINDIR'],r'Microsoft.NET\Framework\v4.0.30319\csc.exe')
 for name,entry,flags in [(f'Nexo-BO1-{release}.exe','Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
     file=(root/'Entrega' if entry=='Ventana' else out)/name
-    inputs=[base/(n+'.cs') for n in ['Motor','Disco',entry,'Localization','Dialogs']]+[out/'Contenido.cs']
+    inputs=[base/(n+'.cs') for n in ['Motor','Disco',entry,'Localization','Dialogs','TurnSettings']]+[out/'Contenido.cs']
     if not inputs[2].exists():continue
     if entry=='Ensayar':inputs.append(base/'Ventana.cs');flags.append('/main:Nexo.Ensayar')
     cmds=[csc,'/nologo','/optimize+','/platform:x86','/codepage:65001','/out:'+str(file),'/r:System.Core.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll']

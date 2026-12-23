@@ -7,6 +7,7 @@ static void linkPanel(const char *a,const char *b){
     const bool expired=!link && linkReady;
     const bool failed=!link && ice::roomUnavailable();
     const auto bridge=ice::bridgeState();
+    const auto usage=ice::routesInUse();
     const bool local=link && !ice::publicRoute() && bridge==ice::BridgeState::Off;
     const auto incoming=ice::inboundContact();
     const int guests=waitingPlayers();
@@ -30,10 +31,12 @@ static void linkPanel(const char *a,const char *b){
     text(245,-145,NexoLan::zombies?"NEXO   /   ZM":"NEXO   /   MP",127,.31f,false,0,true);
     box(-245,-131,490,1,.25f,1);
     const char *route=changed?(es?"El puerto cambio. Renueva el enlace.":"Port changed. Generate a new link."):
-        bridge==ice::BridgeState::Relayed?va(es?"Por puente cifrado   %u":"Using encrypted bridge   %u",ice::relayCount()):
+        usage.checking?va(es?"Comprobando ruta   %u":"Checking route   %u",usage.checking):
+        (usage.direct || usage.turn || usage.web)?
+            va("P2P  %u     /     TURN  %u     /     itty.ws  %u",usage.direct,usage.turn,usage.web):
         bridge==ice::BridgeState::Listening?(es?"Puente cifrado disponible":"Encrypted bridge available"):
         bridge==ice::BridgeState::Connecting?(es?"Preparando el puente cifrado...":"Connecting to encrypted bridge..."):
-        bridge==ice::BridgeState::Unavailable?(es?"Puente no disponible. Ruta directa activa.":"Bridge unavailable. Direct mode active."):
+        bridge==ice::BridgeState::Unavailable?(es?"Sin puente. Probando ruta directa.":"Bridge unavailable. Trying direct."):
         port==ice::PortState::Checking?(es?"Buscando rutas directas...":"Checking direct routes..."):
         local?(es?"Solo direcciones privadas. Sin ruta publica.":"Private addresses only. No public route."):
         port==ice::PortState::Temporary?(es?"Puerto UDP temporal confirmado":"Temporary UDP port confirmed"):
@@ -91,7 +94,8 @@ static void linkPanel(const char *a,const char *b){
     }
     if(!advancedLinks){
         box(-245,86,490,1,.18f,1);
-        text(-244,101,es?"AUTOMATICA   /   P2P + itty.ws":"AUTOMATIC   /   P2P + itty.ws",488,.26f);
+        text(-244,101,usage.configured?"P2P   /   TURN   /   itty.ws":
+             (es?"AUTOMATICA   /   P2P + itty.ws":"AUTOMATIC   /   P2P + itty.ws"),488,.26f);
     }
     text(-244,115,!link && (expired || changed) && focus!=4?
         (es?"El enlace anterior ya no sirve. Genera otro antes de compartir.":"The previous link no longer works. Generate a new one before sharing."):

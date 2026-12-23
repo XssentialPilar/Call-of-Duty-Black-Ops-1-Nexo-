@@ -37,7 +37,7 @@ def compiler_environment(work, vcvars):
             for k, v in [line.split("=", 1)]}
 
 
-def compile_fixture(work, sdk, env, mode, *, filtered=False):
+def compile_fixture(work, sdk, env, mode, *, filtered=False, fixture_ice=None):
     vectors = []
     for length in (1, 64, 65, 1024 * 1024):
         key = hashlib.pbkdf2_hmac("sha256", b"A" * length, bytes(range(16)), 600000, 32)
@@ -56,7 +56,7 @@ def compile_fixture(work, sdk, env, mode, *, filtered=False):
         f"/I{sdk.parents[1] / 'ice/install/include'}", HERE / "filtered_ice.cpp" if filtered else CLIENT / "bo1_p2p.cpp",
         HERE / "secure_lan.cpp", CLIENT / "bo1_lan.cpp", CLIENT / "bo1_dtls.cpp",
         f"/Fe:{binary}", "/link", *(sdk / "lib" / f"{name}.lib" for name in LIBS),
-        sdk.parents[1] / "ice/install/lib/juice.lib", "user32.lib",
+        fixture_ice or sdk.parents[1] / "ice/install/lib/juice.lib", "user32.lib",
         "bcrypt.lib", "iphlpapi.lib", "ws2_32.lib", "advapi32.lib",
     ], cwd=work, env=env, check=True)
     sp.run([binary], cwd=work, env=env, check=True, timeout=30)
@@ -153,9 +153,11 @@ def direct(binary, env, kind, count=1, *, gateway=None):
             forward(guest, host)
         result = []
         for p in processes:
-            report = p.communicate(timeout=175 if env.get("NEXO_TEST_SOAK") else 70 if "delayed" in kind else 35)[0]
+            report = p.communicate(timeout=745 if env.get("NEXO_TEST_REFRESH") else
+                                   50 if env.get("NEXO_TEST_TURN")=="restart" else
+                                   175 if env.get("NEXO_TEST_SOAK") else 70 if "delayed" in kind else 35)[0]
             if p.returncode:
-                raise RuntimeError(f"ICE {p.args[1]} failed")
+                raise RuntimeError(f"ICE {p.args[1]} {p.args[3]} failed, exit 0x{p.returncode & 0xffffffff:08X}")
             result.append(json.loads(report))
         if kind=="ice-deny":
             if not all(v.get("blocked") for v in result):
@@ -163,8 +165,11 @@ def direct(binary, env, kind, count=1, *, gateway=None):
             print("PASS invitation mode, recipient, one correction, blocked until new lobby", flush=True)
         else:
             route = "encrypted bridge" if env.get("NEXO_TEST_BRIDGE") and not env.get("NEXO_TEST_DIRECT") else "direct ICE"
+            if env.get("NEXO_TEST_TURN"):
+                route = "adaptive ICE"
             route = getattr(gateway, "route_label", route)
-            echoes = 265 if env.get("NEXO_TEST_SOAK") else 48
+            echoes = (990 if env.get("NEXO_TEST_REFRESH") else 265 if env.get("NEXO_TEST_SOAK")
+                      else 155 if env.get("NEXO_TEST_TURN")=="restart" else 48)
             print(f"PASS {kind} guests={count} {route} + J-PAKE + DTLS, private roster and {echoes} echoes", flush=True)
         if "shared" in kind:
             ready = [v["verified_ms"] for v in result[1:]]

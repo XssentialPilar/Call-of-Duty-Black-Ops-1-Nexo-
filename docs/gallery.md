@@ -1,40 +1,48 @@
-[Nexo BO1](../README.md) / Screenshot gallery
+[NEXO BO1](../README.md) / Screenshot gallery
 
-# NEXO BO1 in play · Online P2P, LAN Party and split-screen
+# Split-screen, LAN Party and Online P2P
 
-## 1.3.1 · Automatic Online connections
+[Player guide](play.md) · [Guía en español](guia-1.3.2.md) · [1.3.2 release notes](release-1.3.2.md) · [Installer in 14 languages](languages.md)
 
-[How to play](play.md#nexo-online-p2p) · [Guía en español](guia-1.3.1.md) · [Release notes](release-1.3.1.md)
+Select a screenshot to open the original file. Gameplay images come from the most recent available captures of each feature. The installer and TURN windows below are from 1.3.2.
 
-| F1 · Host | Join by Link · Guest |
+## Split-screen
+
+[![Four independent cameras on Nuketown with Player 4 aiming](media/v129/aim-four.webp)](media/v129/aim-four.webp)
+
+[Two, three and four players](#local-matches) · [Individual cameras](gallery-1.2.9.md#individual-cameras) · [Display and audio](play.md#player-display-and-audio) · [Controller layouts](controllers.md)
+
+## LAN Party
+
+| Multiplayer · Nuketown | Zombies · Kino der Toten |
 | :---: | :---: |
-| [![Copy a hidden room link and set its lifetime](media/v130/nexo-p2p-bridge-room.png)](media/v130/nexo-p2p-bridge-room.png) | [![Paste the invitation once](media/v130/nexo-p2p-bridge-join.png)](media/v130/nexo-p2p-bridge-join.png) |
+| [![Multiplayer lobby after returning from play](media/v130/mp-return.png)](media/v130/mp-return.png) | [![Zombies guest waiting for the next start](media/v130/zm-return.png)](media/v130/zm-return.png) |
 
-These in-game captures come from the bridge test build. Both screens are included in 1.3.1.
+[Set up a LAN match](lan-party.md) · [Map selection](gallery-1.3.0.md#lan-party) · [Local keyboard](gallery-1.2.9.md#keyboard)
 
-**[Explore the 1.3.0 gallery](gallery-1.3.0.md)** · [NEXO Online P2P](gallery-1.3.0.md#nexo-online-p2p) · [LAN Party](gallery-1.3.0.md#lan-party) · [Controller layouts](gallery-1.3.0.md#controllers) · [Windows installer](gallery-1.3.0.md#installer)
+## NEXO Online P2P
 
-| NEXO P2P · Multiplayer | Zombies · Online |
+| Host | Guest |
 | :---: | :---: |
-| [![Nuketown host with a guest in the NEXO P2P lobby and the Room Link shortcut](media/v130/nexo-p2p-mp-lobby.png)](media/v130/nexo-p2p-mp-lobby.png) | [![Host Match and Join by Link in the Zombies Online menu](media/v130/online-zm.png)](media/v130/online-zm.png) |
+| [![Kino der Toten with two players ready to start](media/v130/nexo-p2p-zm-lobby.png)](media/v130/nexo-p2p-zm-lobby.png) | [![Paste Link in the Zombies menu](media/v130/nexo-p2p-bridge-join.png)](media/v130/nexo-p2p-bridge-join.png) |
 
-**[Explore the 1.2.9 gallery](gallery-1.2.9.md)** · LAN Party, the on-screen keyboard, independent aiming and 17 controller layouts. [See the installer in 14 languages](languages.md).
+[Online guide and F1 route counts](play.md#automatic-connection-with-one-room-link) · [Online menus and lobbies](gallery-1.3.0.md#nexo-online-p2p)
 
-**[Explore the 1.1.0 gallery](gallery-1.1.0.md)** · See separate displays, audio routing, AI Survivors, radar and local bots in 28 frames.
+## Windows installer
 
-**[Explore the 1.0.4 gallery](gallery-1.0.4.md)** · See native pause menus, guest scoreboards and shared Zombies results in 16 full frames.
+| Install or update | Optional TURN access |
+| :---: | :---: |
+| [![NEXO 1.3.2 path and installation actions](media/v132/en.png)](media/v132/en.png) | [![TURN configuration with empty credentials](media/v132/en-turn.png)](media/v132/en-turn.png) |
 
-**[Explore the 1.0.3 gallery](gallery-1.0.3.md)** · Compare 27 controller layouts, all six local match configurations, the updated XP bar and the new installer icon.
+[Install or restore](install.md) · [When to use TURN](play.md#optional-turn)
 
-Select any thumbnail to open the full frame. This reference gallery includes earlier 1920 × 1200 game captures with 8× MSAA and the 1.0.4 pause menus and 1.0.3 XP display. The full frames use lossless WebP. The comparison panels use real captures with crops and typography.
+## Earlier galleries
+
+[1.3.0 · Online and LAN](gallery-1.3.0.md) · [1.2.9 · Cameras, keyboard and controllers](gallery-1.2.9.md) · [1.1.0 · Displays, sound and bots](gallery-1.1.0.md) · [1.0.4 · Pause and scoreboards](gallery-1.0.4.md) · [1.0.3 · Local layouts](gallery-1.0.3.md)
+
+The following reference captures use virtual controllers for repeatable input. Button diagrams illustrate the available layouts. See the [controller guide](controllers.md) for hardware support.
 
 [Opening and campaign](#opening-and-campaign) · [Lobbies](#lobbies) · [Local matches](#local-matches) · [Input switching](#input-switching) · [Gamepad settings](#gamepad-settings) · [Controller layouts](#controller-layouts) · [Preferences](#preferences)
-
-[![Nexo BO1 1.3.0 installer with language selection](media/installer.webp)](install.md)
-
-[View all 14 installer screenshots](languages.md) at their original size.
-
-Game captures use virtual controllers for repeatable input. A screenshot cannot verify physical rumble, LED response, sustained FPS or Steam service behavior. See [the test matrix](release-1.0.4.md#verification).
 
 ## Opening and campaign
 

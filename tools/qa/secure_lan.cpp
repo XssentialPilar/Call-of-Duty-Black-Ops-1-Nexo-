@@ -11,7 +11,8 @@ bool gameTransportOwned() { return ownsChannel; }
 #include <set>
 #include <string>
 #ifdef NEXO_FILTER_TEST
-namespace NexoLan::Ice {bool testRouterLease();bool testBridgePackets();}
+namespace NexoLan::Ice {bool testRouterLease();bool testBridgePackets();bool testUsingAlternate(Endpoint,bool);}
+namespace NexoLan::Ice {void testTrace(); unsigned testIncoming(); void testDrainWorkers();}
 #endif
 
 SOCKET ip_socket=INVALID_SOCKET;
@@ -20,6 +21,40 @@ using namespace NexoLan;
 using Clock=std::chrono::steady_clock;
 constexpr size_t payloadSize=1264;
 constexpr unsigned normalEchoCount=48;
+
+#ifdef NEXO_FILTER_TEST
+// Unlike the request/reply checks, frames in this stream are NEVER retried.
+// Exercise a moving game with 30, 60 and 120 updates/sec, including two
+// downstream outages while authenticated lobby traffic remains active.
+struct GameStream {
+    static constexpr unsigned base=0x100000, count=540;
+    unsigned sent=0,web=0,other=0;
+    std::set<unsigned> seen;
+    Clock::time_point begin{},last{},cycle{};
+    long long maxGap=0;
+    long long elapsed()const{
+        return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-begin).count();
+    }
+    bool block()const{
+        if(!sent)return false;
+        const auto ms=elapsed();
+        return (ms>=1500 && ms<2200) || (ms>=5200 && ms<5900);
+    }
+    template<class F> bool run(F transmit){
+        if(!sent)begin=Clock::now();
+        auto ms=elapsed();
+        const auto now=Clock::now();
+        if(sent && ms<9500 && now-cycle>std::chrono::milliseconds(120))
+            std::fprintf(stderr,"Stream source paused at %lld ms for %lld ms, sent=%u\n",
+                 ms,(long long)std::chrono::duration_cast<std::chrono::milliseconds>(now-cycle).count(),sent);
+        cycle=now;
+        const auto due=unsigned(ms<2000?ms*30/1000:ms<6000?60+(ms-2000)*60/1000:
+                                ms<8000?300+(ms-6000)*120/1000:count);
+        while(sent<count && sent<=due)transmit(base+sent++);
+        return ms>=9400;
+    }
+};
+#endif
 
 void require(bool ok,const char *what){
     if(ok)return;
@@ -187,6 +222,7 @@ void blockedRoom(){
     require(clock.retrying && ms>=Ice::roomJoinMaxMs && ms<Ice::roomJoinMaxMs+2000 &&
             !Ice::sharedGuest() && Ice::phase()==Ice::Phase::Idle,"single retry and clean exit");
     std::printf("PASS no guest admitted during blocked 30+90 second attempt (%lu ms)\n",ms);
+    Ice::testDrainWorkers();
     WSACleanup();
 }
 #endif
@@ -329,7 +365,11 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
         }
         else for(int i=0;i<links;++i)if(!pairIce(hostRole,stun,deny)){
             require(deny,"expected block test");
-            Ice::reset();stop();WSACleanup();
+            Ice::reset();stop();
+#ifdef NEXO_FILTER_TEST
+            Ice::testDrainWorkers();
+#endif
+            WSACleanup();
             std::puts("{\"blocked\":true}");
             return;
         }
@@ -389,13 +429,31 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
     bool requested=false,submitted=false;
     unsigned replies=0, offers=0, exchanges=0, records=0;
     unsigned delayed=0, skipped=0;
+    bool holdPace=false;
 #ifdef NEXO_FILTER_TEST
     bool relayed=false,upgraded=false,restored=false;
-    bool mixedReady=false;
+    std::set<unsigned> finalBarrier;
+    const char *turn=std::getenv("NEXO_TEST_TURN");
+    const bool restart=turn && !std::strcmp(turn,"restart");
+    const bool cut=restart || (turn && !std::strcmp(turn,"cut"));
+    const bool recover=turn && !std::strcmp(turn,"recover");
+    const bool latency=turn && !std::strcmp(turn,"latency");
+    const bool refused=turn && !std::strcmp(turn,"denied");
+    const bool punch=turn && (!std::strcmp(turn,"punch") || !std::strcmp(turn,"stream-direct"));
+    const bool stream=turn && (!std::strcmp(turn,"stream") || !std::strcmp(turn,"stream-direct"));
+    GameStream game;
+    const bool mixed=turn && !std::strcmp(turn,"mixed");
+    unsigned turnEchoes=0,observed[3]{};
+    DWORD cutAt=0,restoredMs=0,stableAt=0;
+#else
+    constexpr bool restart=false;
 #endif
     DWORD sentAt=beganAt-500,firstReply=0;
     const bool soak=room && std::getenv("NEXO_TEST_SOAK");
-    const unsigned echoCount=soak?265:normalEchoCount;
+    const bool refresh=soak && std::getenv("NEXO_TEST_REFRESH");
+    const unsigned echoCount=refresh?990:soak?265:restart?155:normalEchoCount;
+    DWORD idleAt=0;
+    bool resumed=false;
     if(soak && hostRole)require(Ice::setUnlimited(false),"start one-minute invitation");
     DWORD lastReply=0;
     Samples tick,receive,send;
@@ -408,7 +466,7 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
 #endif
         require(ok,"DTLS write");
     };
-    while(GetTickCount()-beganAt<(soak?160000u:25000u)){
+    while(GetTickCount()-beganAt<(refresh?710000u:soak?160000u:restart?40000u:25000u)){
         if(room && hostRole)Ice::service(seats-1);
 #ifdef NEXO_FILTER_TEST
         if(std::getenv("NEXO_TEST_UPGRADE")){
@@ -434,11 +492,29 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
             require(submitted==longPassword && requestRoom(peer),"authenticated room request");
             requested=true;
         }
+        // Keep the same session while the client stops asking for room
+        // updates and sending input for longer than the 120 s idle timeout.
+        // Authenticated transport checks must suffice without a new link.
+        if(refresh && !hostRole && replies==5 && !idleAt)idleAt=GetTickCount();
+        const bool paused=idleAt && GetTickCount()-idleAt<125000;
+        if(idleAt && !paused && !resumed){
+            require(secureReady(peer) && requestRoom(peer),"resume idle association");
+            resumed=true;
+        }
         // A direct link may become ready before the map has a host slot.
         if(hostRole){
             if(!ice || longPassword || GetTickCount()-beganAt>=2700)publish(&roster.server,&roster);
-        }else publish(nullptr);
-        if(!hostRole && requested && roomInfo(peer)){
+        }else if(!paused)publish(nullptr);
+        if(!paused && !hostRole && requested && roomInfo(peer)){
+#ifdef NEXO_FILTER_TEST
+            if(turn && !refused && !stableAt && Ice::testUsingAlternate(peer,!punch))stableAt=GetTickCount();
+            // Wait for the route under test only before the first frame.
+            // A running game must continue to produce input on the backup.
+            const bool canPlay=!turn || refused || replies || (stream && game.sent) ||
+                (stableAt && GetTickCount()-stableAt>=450 && Ice::testUsingAlternate(peer,!punch));
+#else
+            const bool canPlay=true;
+#endif
             const auto &v=*roomInfo(peer);
             require(!std::strncmp(v.server.name,longPassword?"KEY ":"LAN ",4) &&
                 std::strcmp(v.server.name,"Host1"),"public session label");
@@ -446,13 +522,21 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
                 v.players[0].rank==roster.players[0].rank &&
                 !std::strcmp(v.players[0].name,"Host1"),"private roster");
             if(room && !verifiedMs)verifiedMs=GetTickCount()-pasted;
-            if(GetTickCount()-sentAt>=(soak?500u:100u)){
-                sentAt=GetTickCount();
+            auto sendInput=[&](unsigned number){
                 Bytes payload[payloadSize];
                 std::memset(payload,90,sizeof payload);
-                putRoomInt(payload,replies+1);
+                putRoomInt(payload,number);
                 if(ice)putRoomInt(payload+4,guestCount);
                 transmit(peer,payload);
+            };
+#ifdef NEXO_FILTER_TEST
+            const bool canEcho=canPlay && (!stream || game.run(sendInput));
+#else
+            const bool canEcho=canPlay;
+#endif
+            if(canEcho && GetTickCount()-sentAt>=(soak?500u:100u)){
+                sentAt=GetTickCount();
+                sendInput(replies+1);
             }
         }
         for(int i=0;i<64;++i){
@@ -506,6 +590,14 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
                 if(records%11==0){++skipped;continue;}
                 if(records%7==0){++delayed;Sleep(12+(records%19));}
             }
+#ifdef NEXO_FILTER_TEST
+            const auto incoming=Ice::testIncoming();
+            if(!hostRole && incoming==1 && ((recover && cutAt && GetTickCount()-cutAt<700) ||
+                                            (stream && game.block()))){
+                ++skipped;
+                continue;
+            }
+#endif
             const int plain=receive.run([&]{return secureReceive(remote,wire,n,sizeof wire);});
             if(plain<=0)continue;
             require(secureReady(remote),"only deliver after handshake");
@@ -522,6 +614,49 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
             for(int j=ice?8:4;j<plain;++j)require(wire[j]==90,"game payload contents");
             const unsigned sequence=getRoomInt(wire);
 #ifdef NEXO_FILTER_TEST
+            if(stream && sequence>=GameStream::base){
+                require(sequence-GameStream::base<GameStream::count &&
+                        game.seen.insert(sequence).second,"no duplicate or spurious game frame");
+                if(incoming==2)++game.web;
+                else ++game.other;
+                const auto t=Clock::now();
+                if(game.seen.size()>1){
+                    const long long gap=std::chrono::duration_cast<std::chrono::milliseconds>(t-game.last).count();
+                    game.maxGap=(std::max)(game.maxGap,gap);
+                    if(gap>180)std::fprintf(stderr,"Stream gap %s at frame=%u gap=%lld route=%u\n",
+                        hostRole?"host":"guest",sequence-GameStream::base,gap,incoming);
+                }
+                game.last=t;
+                if(hostRole)transmit(remote,wire);
+                continue;
+            }
+            if(turn && sequence<=echoCount && (hostRole || sequence==replies+1)){
+                // Count only game data accepted by DTLS, excluding copies,
+                // room metadata, probes and all failed authentication attempts.
+                require(incoming<3,"game arrival on a known path");
+                ++observed[incoming];
+                if(incoming==1 && Ice::testUsingAlternate(remote,true))++turnEchoes;
+            }
+            if(!hostRole && (recover || latency) && sequence==7 && !cutAt){
+                cutAt=GetTickCount();
+                holdPace=true;
+                if(latency){
+                    FILE *mark=nullptr;
+                    require(!fopen_s(&mark,std::getenv("NEXO_TEST_SLOW"),"wb") && mark,"start UDP delay");
+                    std::fclose(mark);
+                }
+            }
+            if(!hostRole && (recover || latency) && cutAt && incoming==2 && !restoredMs)restoredMs=GetTickCount()-cutAt;
+            if(!hostRole && cut && sequence==12 && !cutAt){
+                if(restart)holdPace=true;
+                FILE *mark=nullptr;
+                require(!fopen_s(&mark,std::getenv("NEXO_TEST_TURN_STOP"),"wb") && mark,"mark TURN cut");
+                std::fclose(mark);cutAt=GetTickCount();
+                while(GetFileAttributesA(std::getenv("NEXO_TEST_TURN_STOPPED"))==INVALID_FILE_ATTRIBUTES){
+                    require(GetTickCount()-cutAt<3000,"TURN server shutdown");Sleep(1);
+                }
+            }
+            if(!hostRole && cut && cutAt && sequence>12 && !restoredMs)restoredMs=GetTickCount()-cutAt;
             if(hostRole && sequence==7 && std::getenv("NEXO_TEST_RECONNECT")){
                 require(Ice::renewRoom() && Ice::unlimited(),"rotate invitation without dropping existing guests");
             }
@@ -535,12 +670,11 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
             require(sequence && sequence<=echoCount,"echo sequence");
             if(hostRole){
 #ifdef NEXO_FILTER_TEST
-                // Keep the faster direct guest pumping probes until the other
-                // guest finishes. Otherwise its process exits, and the host
-                // correctly marks the silent route as lost before we sample it.
-                if(std::getenv("NEXO_TEST_MIXED") && sequence==echoCount){
-                    if(getRoomInt(wire+4)==2)mixedReady=true;
-                    if(!mixedReady)continue;
+                // Keep faster clients pumping probes until the last guest is
+                // here. Otherwise early exits look like valid path losses.
+                if(room && std::getenv("NEXO_TEST_BRIDGE") && guestCount>1 && sequence==echoCount){
+                    finalBarrier.insert(remote.ip);
+                    if(finalBarrier.size()!=size_t(guestCount))continue;
                 }
 #endif
                 transmit(remote,wire);
@@ -552,7 +686,7 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
                     transmit(peer,wire);
                     break;
                 }
-                if(!soak)sentAt=GetTickCount()-100;
+                if(!soak)sentAt=GetTickCount()-(holdPace?0u:100u);
             }
             if(!firstReply)firstReply=GetTickCount()-beganAt;
         }
@@ -561,14 +695,47 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
     }
     if(gaps)std::fprintf(stderr,"Gap test %s replies=%u complete=%zu dropped=%u delayed=%u records=%u\n",
                         hostRole?"host":"guest",replies,finished.size(),skipped,delayed,records);
+#ifdef NEXO_FILTER_TEST
+    if(turn && (std::getenv("NEXO_TEST_PATH_TRACE") || (hostRole?finished.size()!=size_t(guestCount):replies!=echoCount)))Ice::testTrace();
+#endif
     require(hostRole?finished.size()==size_t(guestCount):replies==echoCount,"transport timeout");
     if(soak){
         require(GetTickCount()-beganAt>=130000,"session past 120 seconds");
+        if(refresh)require(GetTickCount()-beganAt>=601000 && (hostRole || resumed),"real allocation refresh and idle resume");
         if(hostRole)require(!Ice::roomCode() && !Ice::remaining(),"expired invitation with active guest");
     }
 #ifdef NEXO_FILTER_TEST
     if(std::getenv("NEXO_TEST_BRIDGE")){
-        if(std::getenv("NEXO_TEST_UPGRADE")){
+        if(turn){
+            auto usage=Ice::routesInUse();
+            if(stream){
+                std::fprintf(stderr,"Stream %s accepted=%zu/%u web=%u udp=%u max_gap_ms=%lld max_ms=%.2f/%.2f/%.2f\n",
+                    hostRole?"host":"guest",game.seen.size(),GameStream::count,game.web,game.other,game.maxGap,
+                    tick.maxUs/1000,receive.maxUs/1000,send.maxUs/1000);
+                require(game.seen.size()>=GameStream::count*95/100 && game.other>=200,"game stream delivery");
+                if(!hostRole)require(skipped && game.web>=40 && game.maxGap<350,"bounded fallback during play");
+            }
+            if(mixed){
+                require(hostRole && usage.direct==1 && usage.turn==1 && usage.web==1,"three simultaneous verified routes");
+                require(turnEchoes>=echoCount/2 && observed[1]>=echoCount && observed[2]>=echoCount/2,"mixed game delivery");
+            }else if(punch)require(!turnEchoes && observed[1]>=echoCount/2 && usage.direct &&
+                                 !usage.turn && !usage.web,"second UDP path without a TURN account");
+            else if(refused)require(!turnEchoes && !observed[1] && usage.web && observed[2]>=echoCount/2,"invalid TURN password, WebSocket only");
+            else if(latency){
+                require(usage.turn && observed[1]>=10 && observed[2]>=4,"adapt to sustained RTT change and restore TURN");
+                if(!hostRole)require(restoredMs && restoredMs<3000,"use backup while TURN latency is high");
+            }else if(recover){
+                // Only the guest's downstream was interrupted. The host
+                // may still receive every request through TURN.
+                if(!hostRole)require(skipped && restoredMs && restoredMs<1000 && observed[2]>=3,"backup for one-way loss");
+                require(usage.turn && observed[1]>=10,"relay recovered without rejoining");
+            }else if(restart){
+                require(usage.turn && turnEchoes>=25 && observed[2]>=25,"rebuild TURN allocation after server restart");
+            }else if(cut){
+                require(turnEchoes>=6 && observed[1]>=6 && observed[2]>=20 && usage.web,"live TURN to WebSocket");
+                if(!hostRole)require(restoredMs && restoredMs<3000,"timely fallback");
+            }else require(turnEchoes>=(hostRole?guestCount:1)*echoCount/2 && observed[1]>=echoCount/2 && usage.turn,"verified TURN records");
+        }else if(std::getenv("NEXO_TEST_UPGRADE")){
             require(relayed && upgraded,"automatic ICE upgrade after secure entry");
             if(std::getenv("NEXO_TEST_LOST"))require(restored,"fallback after UDP mapping loss");
         }else if(hostRole && std::getenv("NEXO_TEST_MIXED")){
@@ -587,6 +754,10 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
     require(offers && exchanges>=2 && records>=echoCount,"missing control or application records");
     if(gaps && !hostRole)require(skipped>=4 && delayed>=5,"exercise loss and delay");
     std::printf("{\"skipped\":%u,\"delayed\":%u,",skipped,delayed);
+#ifdef NEXO_FILTER_TEST
+    if(turn)std::printf("\"turn_echoes\":%u,\"recovery_ms\":%lu,\"observed\":[%u,%u,%u],",
+                        turnEchoes,restoredMs,observed[0],observed[1],observed[2]);
+#endif
     if(room && !hostRole){
         std::printf("\"echo_span_ms\":%lu,",lastReply-firstReply);
         require(verifiedMs && verifiedMs>=routeMs,"timing includes route and verified roster");
@@ -599,6 +770,9 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
     secureStop();
     require(!Ice::active(),"release all routes");
     stop();
+#ifdef NEXO_FILTER_TEST
+    Ice::testDrainWorkers();
+#endif
     closesocket(ip_socket);
     ip_socket=INVALID_SOCKET;
     WSACleanup();

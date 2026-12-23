@@ -1,6 +1,6 @@
 [Nexo BO1](../README.md) / Developer guide
 
-# Build Nexo BO1 1.3.1
+# Build NEXO BO1 1.3.2
 
 The release uses a **pinned upstream tree plus Nexo's changes**. The preparation step retrieves [OpenBLOPS-NX at f4231e4](https://github.com/HDErick/OpenBLOPS-NX/tree/f4231e41fcef1cb565462d90a49d83ef75195a62), applies the subsystem patches in filename order and copies the added source files. This keeps both the precise base and the local changes identifiable.
 
@@ -19,7 +19,7 @@ The release was built on Windows with Visual Studio 2026, MSVC 19.51, Windows SD
 
 ## Compile the modules
 
-From the root of the 1.3.1 source tree, run these commands in PowerShell.
+From the root of the 1.3.2 source tree, run these commands in PowerShell.
 
 ```powershell
 $Out = 'C:\NexoBuild'
@@ -59,6 +59,30 @@ Only the test binary substitutes loopback gateway addresses. Neither the simulat
 
 To exercise the regular transport with a delayed host, add `--delayed` to `validate_secure_lan.py`. The separate `--stun` flag enables live Cloudflare STUN queries. These tests use the same game transport in separate processes on one PC and do not ask the real router for a mapping.
 
+### Per-player transport checks
+
+Run the [local TURN fixture](../tools/qa/validate_turn.py) after preparing both SDKs. Leave assertions enabled. The first command compiles the real transport and creates a disposable, filtered copy of libjuice. Use a new work directory after changing either dependency. Rebuild without `--reuse` after changing the transport or its tests.
+
+```powershell
+$Sdk = Join-Path $Out 'dtls\install'
+$Work = Join-Path $Out 'turn-test'
+python -B tools/qa/validate_turn.py $Sdk --work $Work
+foreach ($Case in 'full','stream-direct','stream','restart','refresh') {
+    python -B tools/qa/validate_turn.py $Sdk --work $Work --reuse --case $Case
+    if ($LASTEXITCODE) { throw "Failed TURN test $Case" }
+}
+```
+
+The suite runs in Multiplayer and Story (Zombies). A local UDP server issues real TURN allocations with per-run credentials. A loopback WebSocket simulates the backup. The test version substitutes a loopback address for STUN and never reads the Windows credential. The first run covers direct recovery, TURN on one or both PCs, rejected credentials, concurrent routes on a single invitation, latency changes, one-way loss and a relay shutdown. The transfer tests verify game records after DTLS authentication. Check `--case full` for 17 or 3 guests plus the host.
+
+Use `--reuse --case full --repeat 32` with the same work folder to stress simultaneous disconnects. Every participant must finish the authenticated exchange and exit successfully. On Windows, dedicated UDP sockets use the libjuice THREAD reader. It interrupts the wait and joins the reader before closing its socket. The host retains the shared MUX listener. The standalone fixture drains its background cleanup jobs before shutting down Winsock.
+
+The two stream tests generate 540 independent 1,264-byte payloads at 30, 60 and 120 updates per second. They interrupt one direction twice for 700 ms. The sender never retries application frames. The test rejects duplicates and measures arrival gaps separately from its final 48 request/reply checks. The refresh test lasts about eleven minutes per mode. It leaves the guest idle for 125 seconds and requires the original association to remain usable past the invitation and first TURN allocation lifetimes. These are loopback checks. See [the two-PC test guide](guia-1.3.2.md#online-p2p-de-nexo) for separate networks.
+
+Use `--case restart` to discard the host's allocations, restart the local relay on the same endpoint and verify a return from the backup on the original session. Run `python -I -B tools/qa/validate_turnix_free.py` to exercise the optional host credential issuer with synthetic API replies and a simulated Windows vault. It requires no external connection or account.
+
+Only a local Windows generic credential named `NEXO-BO1-TURN` enables a TURN allocation on that PC. An invitation cannot supply the server or a provider password. The public installer contains no credentials, test server, test switches for routing, subscription or billing setup.
+
 ### Automatic bridge checks
 
 From the repository root, use the same Win32 compiler and SDK as the direct tests. Each command builds both modes unless you add `--mode MP` or `--mode SP`. These tests run locally by default.
@@ -79,9 +103,9 @@ Use `--direct` to check direct priority, service outages, rate limits, redirects
 
 Use `--soak` for 265 encrypted echoes in each mode. The one-minute invitation must expire while the admitted guest continues through 130 seconds. The test keeps traffic flowing, so this also checks that the inactivity threshold is separate from total session duration.
 
-The [bridge client](../engine/overlay/src/client/bo1_bridge_winhttp.inl) and the directory use one [WinHTTP policy](../engine/overlay/src/client/bo1_http_policy.inl) for TLS 1.2 or 1.3, certificate checks including revocation, and rejection of redirects and automatic credentials. The [room protocol](../engine/overlay/src/client/bo1_bridge.inl) encrypts the transport envelopes before the WebSocket worker sees them. Both routes require the existing password exchange and DTLS verification. A service connection or channel event alone grants no seat.
+The [bridge client](../engine/overlay/src/client/bo1_bridge_winhttp.inl) and the directory use one [WinHTTP policy](../engine/overlay/src/client/bo1_http_policy.inl) for TLS 1.2 or 1.3, certificate checks including revocation, and rejection of redirects and automatic credentials. The [room protocol](../engine/overlay/src/client/bo1_bridge.inl) encrypts the transport envelopes before the WebSocket worker sees them. Every route uses the established DTLS association or requires the password exchange and DTLS verification. A service connection or channel event alone grants no seat.
 
-For a small Internet check, run the first command with `--live`. This opens two real TLS connections to [itty.ws](https://ittysockets.com/terms) per mode with synthetic users and no saved player data. The service can see connection metadata. Keep capacity and failure injection tests on loopback. The local service address, synthetic STUN responder and UDP filter require the standalone test build. The shipping modules accept no override for the relay endpoint.
+For a small Internet check, run the first command with `--live`. This opens two real TLS connections to [itty.ws](https://ittysockets.com/terms) per mode with synthetic users and no saved player data. The service can see connection metadata. Keep capacity and failure injection tests on loopback. The local service address, synthetic STUN responder and UDP filter require the standalone test build. The shipping modules keep the WebSocket endpoint fixed. The installer can store a separate, optional TURN credential in Windows.
 
 ## LAN diagnostics on Windows
 
@@ -130,7 +154,7 @@ Steam libraries use a separate `NexoBO1.exe`. Elsewhere the launcher preserves t
 
 ## Installer localization
 
-Update the installer, launcher and both engine modules together. The launcher checks BO1_RuntimeVersion before handing off to either engine. For 1.3.1 the Story module returns `0x01030101` and Multiplayer returns `0x01030102`. The packager derives the installer filename from the manifest and checks the file and product versions of the launcher, installer and test harness. See [LAN validation](validation-1.3.1.md) and [earlier local checks](validation-1.1.0.md).
+Update the installer, launcher and both engine modules together. The launcher checks BO1_RuntimeVersion before handing off to either engine. For 1.3.2 the Story module returns `0x01030201` and Multiplayer returns `0x01030202`. The packager derives the installer filename from the manifest and checks the file and product versions of the launcher, installer and test harness. See [earlier LAN validation](validation-1.3.1.md) and [earlier local checks](validation-1.1.0.md).
 
 - [Languages and messages](../installer/Localization.cs) map the current Windows user's UI language to a bundled catalog. The language selector keeps the override in memory. Workers report message keys and arguments so changing language can redraw the active status without running the operation again.
 - [Main window](../installer/Ventana.cs) and [dialogs](../installer/Dialogs.cs) share the same language. The file picker, prompts and actions all use bundled strings. Windows and DirectX own any external permission and setup dialogs.
@@ -210,7 +234,7 @@ The renderer integrates the embedded image in premultiplied alpha at the target 
 
 Build `tools/tests/player_badges.cpp` as C++17 with assertions enabled. Run it to check row alignment, separation, diagonal edges, transparency and padded texture rows. In both Zombies and Multiplayer QA runs, compare the reported `target` and `texture` sizes for each seat. A single mip level indicates the exact-size path. The PNG previews illustrate the source artwork. Use the in-game captures to inspect runtime filtering.
 
-Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](validation-1.3.1.md) for expected behavior.
+Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](validation-1.3.2.md) for expected behavior.
 
 The harness also checks locale matching, interface changes during a simulated busy state, nested errors and manual file selection. It captures the main window, file picker and both confirmations in all 14 languages. Treat the resulting screenshots as private until you check the paths and drive names.
 

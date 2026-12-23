@@ -401,4 +401,22 @@ bool Dtls::write(const unsigned char *plain, size_t length)
     return false;
 }
 
+bool Dtls::writeProbe(const unsigned char *plain, size_t length, Send deliver, void *context)
+{
+    if (!ready() || !deliver || state->pendingSize || !plain || !length || length > 128)
+        return false;
+    // Called with the session owner's lock. The handler consumes each
+    // encrypted control record immediately, even on a failed test route.
+    const Send saved = state->send;
+    void *const user = state->user;
+    state->send = deliver;
+    state->user = context;
+    const bool ok = write(plain, length);
+    if (state) {
+        state->send = saved;
+        state->user = user;
+    }
+    return ok;
+}
+
 } // namespace NexoLan

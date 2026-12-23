@@ -13,6 +13,15 @@
 // returns a synthetic mapped endpoint and learns the real listener port.
 static juice_agent_t *localCreate(const juice_config_t *config){
     auto fixed=*config;
+    // All non-multiplexed sockets must have a joined reader on teardown.
+    if(fixed.concurrency_mode!=JUICE_CONCURRENCY_MODE_MUX &&
+       fixed.concurrency_mode!=JUICE_CONCURRENCY_MODE_THREAD)std::abort();
+    if(std::getenv("NEXO_TEST_TURN") && fixed.concurrency_mode==JUICE_CONCURRENCY_MODE_THREAD){
+        if(!std::getenv("NEXO_TEST_BRIDGE_PORT") || !std::getenv("NEXO_TEST_LOOPBACK_PORT"))return nullptr;
+        fixed.bind_address="127.0.0.1";
+        if(fixed.turn_servers_count && (fixed.turn_servers_count!=1 ||
+           std::strcmp(fixed.turn_servers->host,"127.0.0.1")))return nullptr;
+    }
     if(std::getenv("NEXO_TEST_BRIDGE") && !std::getenv("NEXO_TEST_DISCOVERY_PORT"))
         fixed.stun_server_host=nullptr;
     if(fixed.stun_server_host){
@@ -46,6 +55,8 @@ static int localGateway(juice_agent_t *agent,const char *sdp){
     return juice_set_remote_description(agent,description.c_str());
 }
 static int localHint(juice_agent_t *agent,const char *sdp){
+    if(std::getenv("NEXO_TEST_TURN") && sdp && std::strstr(sdp,"a=candidate:aux ")==sdp &&
+       std::strstr(sdp," 127.0.0.1 "))return juice_add_remote_candidate(agent,sdp);
     if(!sdp || !std::getenv("NEXO_TEST_UPGRADE"))return JUICE_ERR_INVALID;
     const char *port=std::getenv("NEXO_TEST_LOOPBACK_PORT");
     int n=port?std::atoi(port):0;
@@ -54,15 +65,83 @@ static int localHint(juice_agent_t *agent,const char *sdp){
     auto candidate="a=candidate:guest 1 UDP 1694498815 127.0.0.1 "+std::to_string(n)+" typ srflx raddr 0.0.0.0 rport 0";
     return juice_add_remote_candidate(agent,candidate.c_str());
 }
+// The standalone executable tears down Winsock and exits immediately after
+// each case. Wait for its own asynchronous ICE and WinHTTP cleanup first.
+// A regular lobby change in the game never waits on worker teardown.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <winsock2.h>
+#include <windows.h>
+namespace {
+struct FixtureWorkers {
+    PTP_CLEANUP_GROUP group=CreateThreadpoolCleanupGroup();
+    TP_CALLBACK_ENVIRON env{};
+    FixtureWorkers(){
+        if(!group)std::abort();
+        InitializeThreadpoolEnvironment(&env);
+        SetThreadpoolCallbackCleanupGroup(&env,group,nullptr);
+    }
+    ~FixtureWorkers(){drain();}
+    void drain(){
+        if(!group)return;
+        CloseThreadpoolCleanupGroupMembers(group,FALSE,nullptr);
+        DestroyThreadpoolEnvironment(&env);
+        CloseThreadpoolCleanupGroup(group);
+        group=nullptr;
+    }
+};
+FixtureWorkers workers;
+BOOL submitFixtureWorker(PTP_SIMPLE_CALLBACK fn,void *job,PTP_CALLBACK_ENVIRON env){
+    if(!workers.group || env)std::abort();
+    return TrySubmitThreadpoolCallback(fn,job,&workers.env);
+}
+}
+#define TrySubmitThreadpoolCallback submitFixtureWorker
 #define juice_add_remote_candidate localHint
 #define juice_create localCreate
 #define juice_set_remote_description localGateway
 #include "bo1_p2p.cpp"
+#undef TrySubmitThreadpoolCallback
 
 namespace NexoLan::Ice {
+void testDrainWorkers(){workers.drain();}
+unsigned testIncoming(){return unsigned(ingress.path);}
+void testTrace(){
+    std::lock_guard<std::mutex> guard(routes);
+    for(auto &p:peers)if(p){
+        const auto &policy=p->paths.policy;
+        std::fprintf(stderr,"selected=%u ready=%d switches=%u",
+                     unsigned(policy.active),int(policy.enabled),policy.switches);
+        for(const auto &q:policy.q)std::fprintf(stderr," [rtt=%u ok=%u misses=%u turn=%d]",q.rtt,q.success,q.misses,int(q.turn));
+        std::fprintf(stderr,"\n");
+    }
+}
+bool testUsingAlternate(Endpoint ep,bool turn){
+    std::lock_guard<std::mutex> guard(routes);
+    const auto *p=route(ep);
+    return p && p->paths.policy.enabled && p->paths.policy.active==Paths::Alternate &&
+           p->paths.leg && p->paths.leg->usesTurn()==turn && p->paths.policy.q[Paths::Alternate].last;
+}
+bool testTurnSettings(){
+    Turn::Account good;
+    if(!good.parse(L"turn.example.org:3478/123:valid",L"demo",4) ||
+       std::strcmp(good.host,"turn.example.org") || std::strcmp(good.user,"123:valid") ||
+       std::strcmp(good.password,"demo") || good.port!=3478)return false;
+    for(const wchar_t *bad:{L"turn:0/a",L"relay:65536/test",L"server:3478/",L"test..org:12/a",
+         L":3478/user",L"turn:443/name\n",L"extra/name:3478/user",L"https://example.com:80/a"}){
+        Turn::Account parsed;
+        if(parsed.parse(bad,L"test",4))return false;
+    }
+    for(const char *bad:{"10.0.0.1","127.0.0.1","192.168.2.2","224.0.0.1","169.254.169.254","100.64.1.2"}){
+        Turn::Candidate c{};c.port=3478;
+        if(InetPtonA(AF_INET,bad,&c.ip)!=1 || c.valid())return false;
+    }
+    return true;
+}
 // Use the same packet code as the game without a socket or a test-only
 // encryption path. A service uid and a connection are not proof of entry.
 bool testBridgePackets(){
+    if(!testTurnSettings())return false;
     Bridge::Lobby lobby;
     Bridge::Peer guest,host;
     auto server=std::make_shared<Bridge::Pipe>(),client=std::make_shared<Bridge::Pipe>();

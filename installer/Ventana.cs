@@ -7,16 +7,16 @@ using System.Threading;
 using System.Reflection;
 using System.Linq;
 [assembly:AssemblyTitle("Nexo BO1")]
-[assembly:AssemblyDescription("Nexo BO1")]
+[assembly:AssemblyDescription("Nexo BO1 - Network Preview")]
 [assembly:AssemblyProduct("Nexo BO1")]
-[assembly:AssemblyVersion("1.3.1.0")]
-[assembly:AssemblyFileVersion("1.3.1.0")]
+[assembly:AssemblyVersion("1.3.2.0")]
+[assembly:AssemblyFileVersion("1.3.2.0")]
 namespace Nexo {
 internal sealed partial class Ventana : PanelForm {
     readonly ComboBox choice=new ComboBox(), language=new ComboBox();
     readonly Label version,heading,locale,summary;
     readonly TextBox status,detail;
-    readonly Button find,browse,install,undo,close;
+    readonly Button find,browse,install,undo,close,turn;
     readonly ProgressBar progress=new ProgressBar();
     bool busy,searching,dx;
     volatile bool stop;
@@ -56,6 +56,9 @@ internal sealed partial class Ventana : PanelForm {
         status=Readout(32,367,728,58);
         progress.SetBounds(32,436,728,4);progress.Visible=false;Controls.Add(progress);
         undo=ButtonAt("Restore",32,460,187,(s,e)=>Perform(true));
+        turn=ButtonAt("Turn",231,460,139,(s,e)=>{
+            using(var dialog=new TurnSettings())dialog.ShowDialog(this);
+        });
         close=ButtonAt("Close",382,460,166,(s,e)=>Close());
         install=ButtonAt("Install",560,460,200,(s,e)=>Perform(false),true);
         install.Enabled=undo.Enabled=false;
@@ -89,7 +92,7 @@ internal sealed partial class Ventana : PanelForm {
     }
     void Lock(bool value){
         busy=value;progress.Visible=value;progress.Style=value?ProgressBarStyle.Marquee:ProgressBarStyle.Blocks;
-        choice.Enabled=browse.Enabled=!value;install.Enabled=undo.Enabled=false;
+        choice.Enabled=browse.Enabled=turn.Enabled=!value;install.Enabled=undo.Enabled=false;
         find.Enabled=!value||searching;
     }
     void ShowProgress(Msg message){current=message;Display(status,current.ToString());}

@@ -170,6 +170,10 @@ internal sealed partial class Ventana {
                 Require(Languages.Code==code&&view.Text==Languages.T("Title")&&view.install.Enabled==canInstall&&
                     view.choice.SelectedItem.ToString()==game,"switch "+code);
                 SaveFrame(view,Path.Combine(path,code+".png"));
+                using(var turn=new TurnSettings{Opacity=0}){
+                    turn.Show();SaveFrame(turn,Path.Combine(path,code+"-turn.png"));
+                    turn.CheckFields();
+                }
                 using(var confirm=new Confirmation(game,false,true){Opacity=0}){
                     confirm.Show();SaveFrame(confirm,Path.Combine(path,code+"-install.png"));
                     Require(confirm.ActiveControl==confirm.CancelButton,"safe default");

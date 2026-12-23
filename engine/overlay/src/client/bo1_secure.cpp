@@ -434,6 +434,10 @@ void progress(std::shared_ptr<Peer> &slot,DWORD now){
             p.failed=p.tls->step(nullptr,0,nullptr,0)<0;
             if(p.audit && now-p.audit->last>=3000)p.audit->log("sample");
         }
+        if(slot && virtualPeer(p.remote.ip) && !p.failed){
+            Ice::servicePaths(p.remote,*p.tls);
+            p.failed=p.tls->failed();
+        }
         return;
     }
     if(now-p.created>=(!server && Ice::sharedGuest()?Ice::roomCheckMs:handshakeTimeout)){
@@ -655,6 +659,13 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
     const int n=p.tls->step(data,size_t(length),plain,(std::min)(maxPlain,size_t(capacity)));
     if(n<0 || p.tls->failed()){p.failed=true;return 0;}
     if(n<=0 || n>capacity || size_t(n)>maxPlain)return 0;
+    if(virtualPeer(from.ip)){
+        const auto delivery=Ice::verifiedRecord(from,data,unsigned(length),plain,unsigned(n),*p.tls);
+        if(delivery!=Ice::Delivery::Payload){
+            if(delivery==Ice::Delivery::Heartbeat)p.seen=now;
+            SecureZeroMemory(plain,size_t(n));return 0;
+        }
+    }
     // Voluntary departure releases just this guest, even if their link
     // is still valid. Only accept this on a verified lobby channel.
     if(server && Lobby::host() && Ice::sharedHost() && roomHeader(plain,n,zombies) &&
