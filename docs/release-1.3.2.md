@@ -4,6 +4,8 @@
 
 **One invitation can now serve players on different routes.** In Multiplayer and Zombies, NEXO checks latency, jitter and packet loss separately for each guest. A guest can switch to a healthier connection while the rest of the group keeps playing in the same room.
 
+[![NEXO BO1 1.3.2 promotional artwork featuring split-screen, LAN Party and Online P2P](media/v132/nexo-bo1-1.3.2.png)](media/v132/nexo-bo1-1.3.2.png)
+
 ## Play online
 
 1. Install **1.3.2** on each PC and select the same game mode. Leave **Connection** on **Automatic**.

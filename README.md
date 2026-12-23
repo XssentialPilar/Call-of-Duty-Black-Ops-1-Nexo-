@@ -4,7 +4,7 @@
 
 Play **Call of Duty: Black Ops (2010)** with friends on one PC, across a local network or over the Internet. NEXO adds these options to **Multiplayer** and **Zombies**. Campaign stays single-player.
 
-[![Four players on Nuketown. Player 4 aims down sights while the other three keep their own field of view.](docs/media/v129/aim-four.webp)](docs/media/v129/aim-four.webp)
+[![NEXO BO1 1.3.2 promotional artwork featuring split-screen, LAN Party and Online P2P](docs/media/v132/nexo-bo1-1.3.2.png)](docs/media/v132/nexo-bo1-1.3.2.png)
 
 | Where you play | Multiplayer | Zombies | Start here |
 | --- | :---: | :---: | --- |
@@ -22,6 +22,8 @@ You need your own PC copy of the game and the maps you plan to play. Close the g
 ## Split-screen
 
 Open **Multiplayer → Split Screen** or **Zombies → Split Screen**. Each guest joins with a separate controller and picks a local profile. Press **A** on Xbox or Steam, **Cross** on PlayStation or **B** on Nintendo. Choose a map and select **Start Match**.
+
+[![Four players on Nuketown. Player 4 aims down sights while the other three keep their own field of view.](docs/media/v129/aim-four.webp)](docs/media/v129/aim-four.webp)
 
 Each player has an independent camera, HUD and [saved statistics](docs/play.md#saved-statistics). You can [assign displays and audio devices](docs/play.md#player-display-and-audio) per player. Open your own menu while friends keep playing, or [pause together](docs/play.md#pause-and-return).
 
