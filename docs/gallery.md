@@ -8,7 +8,7 @@ Select any screenshot to open the original PNG. The gameplay views come from the
 
 ## Split-screen
 
-**Nuketown · Multiplayer** — Four local views share one display at 1920 × 1200. Each has its own camera, minimap and ammunition counter. The small **REC** in the upper left refers to [Player 1’s local replay](play.md#local-multiplayer-replays).
+**Nuketown · Multiplayer** — Four local views share one display at 1920 × 1200. Each has its own camera, minimap and ammunition counter.
 
 [![Four players see the house, garage, moving truck and hallway from separate viewpoints](media/v1312/nuketown-four.png)](media/v1312/nuketown-four.png)
 
@@ -46,7 +46,7 @@ These captures show a private network test. The first screen reports **Private a
 
 | Radiation · NEXO P2P lobby | Team Deathmatch · Scoreboard |
 | :---: | :---: |
-| [![Two players ready in an Online lobby with Edit Game Options selected](media/v1312/online-lobby.png)](media/v1312/online-lobby.png) | [![Two players and three bots on the Radiation scoreboard with REC in the corner](media/v1312/scoreboard.png)](media/v1312/scoreboard.png) |
+| [![Two players ready in an Online lobby with Edit Game Options selected](media/v1312/online-lobby.png)](media/v1312/online-lobby.png) | [![Two players and three bots on the Radiation scoreboard](media/v1312/scoreboard.png)](media/v1312/scoreboard.png) |
 
 ## Multiplayer bots
 

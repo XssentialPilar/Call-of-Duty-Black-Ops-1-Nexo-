@@ -143,7 +143,7 @@ Windows Data Protection (DPAPI) protects both copies. [Back up the whole folder]
 
 Open **Multiplayer → Settings → Player → Local Replays** before joining a lobby. Recording defaults to **On**. Each PC records the first local player's view in `%LOCALAPPDATA%\BO1 Local\demos`. The files are local to that PC and may contain player names. Keep them private. Zombies has no replay setting.
 
-Recording checks for more than 1 GiB of free space and periodically checks a 256 MiB limit per file. A long match can outlast its recording. The HUD shows REC during automatic recording. In the MP main menu, open the console and type `demo <name>`, replacing `<name>` with your own local filename without the `.dm_7` extension. Play only trusted files from your own session. A Nuketown recording reached the end and returned to the MP menu in the isolated test.
+Recording checks for more than 1 GiB of free space and periodically checks a 256 MiB limit per file. A long match can outlast its recording. In the MP main menu, open the console and type `demo <name>`, replacing `<name>` with your own local filename without the `.dm_7` extension. Play only trusted files from your own session. A Nuketown recording reached the end and returned to the MP menu in the isolated test.
 
 ### Play against bots in Multiplayer
 

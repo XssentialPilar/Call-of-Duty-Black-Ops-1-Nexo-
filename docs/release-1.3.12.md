@@ -17,7 +17,7 @@
 - **Campaign → Resume Game** checks the most recent saved checkpoint and its backup. Keep the Windows account and [back up the full data folder](install.md#updating-from-an-earlier-release). Recovery requires a checkpoint that reached disk.
 - **Settings → Player** separates [Multiplayer and Zombies records](play.md#saved-statistics) for eight local profiles. Local Multiplayer and solo Zombies count. Choose the split-screen host and edit a name for the session or keep it on this PC.
 - **Playercard** preserves the transparency inside emblem outlines. Your custom background stays on the card. The [lobby](media/v1312/online-lobby.png) and [scoreboard](media/v1312/scoreboard.png) show each player’s own rank without the card background.
-- **Multiplayer → Settings → Player → Local Replays** records Player 1’s view on each PC by default. The HUD shows **REC**. Play your own files from the MP menu with `demo <name>`. [Playback, privacy and storage limits](play.md#local-multiplayer-replays).
+- **Multiplayer → Settings → Player → Local Replays** records Player 1’s view on each PC by default. Play your own files from the MP menu with `demo <name>`. [Playback, privacy and storage limits](play.md#local-multiplayer-replays).
 
 ## LAN and Online play
 

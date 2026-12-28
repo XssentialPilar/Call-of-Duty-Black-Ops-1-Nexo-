@@ -1,31 +1,38 @@
 diff --git a/src/client_mp/cl_scrn_mp.cpp b/src/client_mp/cl_scrn_mp.cpp
 --- a/src/client_mp/cl_scrn_mp.cpp
 +++ b/src/client_mp/cl_scrn_mp.cpp
-@@ -931,8 +931,18 @@
-     clc = CL_GetLocalClientConnection(0);
-     if ( clc->demorecording )
-     {
--        pos = FS_FTell(clc->demofile);
--        sprintf(string, "RECORDING %s: %ik", clc->demoName, pos / 1024);
-+#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
-+        // Keep recording visible without printing filenames across the HUD
-+        // or querying a file position on the render path each frame.
-+        extern bool BO1_AutomaticReplay(int);
-+        if(BO1_AutomaticReplay(clc->demofile))
-+            I_strncpyz(string,"REC",sizeof string);
-+        else
+@@ -898,7 +898,9 @@
+                         refreshedUI = 1;
+                         break;
+                     case CA_ACTIVE:
++#ifndef BO1_LOCAL_MODULES
+                         SCR_DrawDemoRecording();
 +#endif
-+        {
-+            pos = FS_FTell(clc->demofile);
-+            sprintf(string, "RECORDING %s: %ik", clc->demoName, pos / 1024);
-+        }
-         CL_LookupColor(0x37u, color);
-         x = 5.0f;
-         y = 5.0f;
+                         break;
+                     default:
+                         goto LABEL_31;
+@@ -917,6 +919,9 @@
+     }
+ }
+
++// Local replay state belongs to Player settings. Never draw file status
++// or query the demo file position on the active gameplay render path.
++#ifndef BO1_LOCAL_MODULES
+ void SCR_DrawDemoRecording()
+ {
+     signed int pos; // [esp+1Ch] [ebp-430h]
+@@ -942,6 +947,7 @@
+         R_AddCmdDrawText(string, 0x7FFFFFFF, cls.consoleFont, x, y, xScale, yScale, 0.0, color, 0);
+     }
+ }
++#endif
+
+ void SCR_ClearScreen()
+ {
 diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
 --- a/src/client_mp/cl_main_mp.cpp
 +++ b/src/client_mp/cl_main_mp.cpp
-@@ -339,6 +339,12 @@
+@@ -339,6 +339,11 @@
      }
  }
  
@@ -33,12 +40,11 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
 +#include <win32/bo1_local.h>
 +#include "bo1_local_replay.inl"
 +void BO1_StartLocalReplay(int slot){NexoReplay::start(slot);}
-+bool BO1_AutomaticReplay(int file){return file && file==NexoReplay::owned;}
 +#endif
  void __cdecl CL_WriteDemoEpilog(int localClientNum)
  {
      int len; // [esp+10h] [ebp-5Ch] BYREF
-@@ -356,9 +362,17 @@
+@@ -356,9 +361,17 @@
      FS_WriteToDemo((char *)&len, 4u, clc->demofile);
      FS_FCloseFile(clc->demofile);
      clc->demofile = 0;
@@ -56,7 +62,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
      buff = va("%s\n", clc->demoName);
      FS_Write(buff, strlen(buff), fileHandle);
      FS_FCloseFile(fileHandle);
-@@ -473,6 +487,9 @@
+@@ -473,6 +486,9 @@
                      if ( Cmd_Argc() == 2 )
                      {
                          s = Cmd_Argv(1);
@@ -66,7 +72,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
                          I_strncpyz(demoName, s, 64);
                          Com_sprintf(name, 0x100u, "%s.dm_%d", demoName, 7);
                          Com_sprintf(nameLiveStream, 0x100u, "%s.txt", demoName);
-@@ -914,6 +931,8 @@
+@@ -914,6 +930,8 @@
              {
                  if ( s == 1 )
                      CL_ReadDemoClientArchive(localClientNum);
@@ -75,7 +81,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
              }
              else
              {
-@@ -963,7 +982,6 @@
+@@ -963,7 +981,6 @@
  void __cdecl CL_ReadDemoClientArchive(int localClientNum)
  {
      clientActive_t *LocalClientGlobals; // [esp+0h] [ebp-14h]
@@ -83,7 +89,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
      clientConnection_t *clc; // [esp+Ch] [ebp-8h]
      int index; // [esp+10h] [ebp-4h] BYREF
  
-@@ -973,13 +991,18 @@
+@@ -973,13 +990,18 @@
      {
          if ( (unsigned int)index < 0x100 )
          {
@@ -109,7 +115,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
              LocalClientGlobals->clientArchiveIndex = index + 1;
          }
          else
-@@ -1013,17 +1036,7 @@
+@@ -1013,17 +1035,7 @@
          MSG_Init(&buf, bufData, 0x10000);
          if ( FS_Read((unsigned __int8 *)&buf.cursize, 4u, clc->demofile) != 4 )
              goto LABEL_4;
@@ -128,7 +134,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
          {
  LABEL_4:
              CL_DemoCompleted(localClientNum);
-@@ -1031,8 +1044,6 @@
+@@ -1031,8 +1043,6 @@
          }
          else
          {
@@ -137,7 +143,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
              v1 = FS_Read(buf.data, buf.cursize, clc->demofile);
              if ( v1 == buf.cursize )
              {
-@@ -1155,6 +1166,10 @@
+@@ -1155,6 +1165,10 @@
      if ( !clientConnections )
          return;
      clc = CL_GetLocalClientConnection(0);
@@ -148,7 +154,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
      if ( clc->demofile )
      {
          FS_FCloseFile(clc->demofile);
-@@ -1711,6 +1726,9 @@
+@@ -1711,6 +1725,9 @@
              legacyHacks.cl_downloadName[0] = 0;
          }
          legacyHacks.cl_downloadName[0] = 0;
@@ -158,7 +164,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
          if ( connstate >= CA_CONNECTED && clc->demofile )
          {
              FS_FCloseFile(clc->demofile);
-@@ -1724,7 +1742,11 @@
+@@ -1724,7 +1741,11 @@
              clc->demorecording = 0;
          }
          SCR_StopCinematic();
@@ -171,7 +177,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
          {
              CL_AddReliableCommand(localClientNum, "disconnect");
              CL_WritePacket(localClientNum);
-@@ -2053,6 +2075,10 @@
+@@ -2053,6 +2074,10 @@
      Com_Printf(0, "state: %i\n", LocalClientConnectionState);
      Com_Printf(0, "Server: %s\n", cls.servername);
      Com_Printf(0, "User info settings:\n");
@@ -182,7 +188,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
      v1 = Dvar_InfoString(0, 2);
      Info_Print(v1);
      Com_Printf(0, "--------------------------------------\n");
-@@ -3398,6 +3424,9 @@
+@@ -3398,6 +3423,9 @@
          {
              CL_WriteNewDemoClientArchive(localClientNum);
              CL_WriteDemoMessage(localClientNum, msg, headerBytes);
@@ -192,7 +198,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
              if ( Sys_Milliseconds() - clc->demoRecordStartTime >= 1000 * cl_clientDemoMaxRecordTime->current.integer && cl_clientDemoType->current.integer == 1 )
              {
                  ControllerIndex = Com_LocalClient_GetControllerIndex(localClientNum);
-@@ -3802,6 +3831,10 @@
+@@ -3802,6 +3830,10 @@
  
  void __cdecl CL_CheckUserinfo(int localClientNum)
  {
@@ -203,7 +209,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
      char *v1; // eax
      const char *v2; // eax
  
-@@ -4529,6 +4562,9 @@
+@@ -4529,6 +4561,9 @@
                                                  (char *)"",
                                                  0,
                                                  "Current recording/playing demo name");
@@ -213,7 +219,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
      cl_clientDemoUseMemoryBuffer = _Dvar_RegisterBool(
                                                                       "cl_clientDemoUseMemoryBuffer",
                                                                       0,
-@@ -4718,10 +4754,18 @@
+@@ -4718,10 +4753,18 @@
      Cmd_AddServerCommandInternal("disconnect", CL_Disconnect_f, &CL_Disconnect_f_VAR_SERVER);
      Cmd_AddCommandInternal("record", CL_Record_f, &CL_Record_f_VAR);
      Cmd_AddCommandInternal("stoprecord", CL_StopRecord_f, &CL_StopRecord_f_VAR);
@@ -232,7 +238,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
      Cmd_SetAutoComplete("demo", "demos", "dm_7");
      Cmd_SetAutoComplete("timedemo", "demos", "dm_7");
      Cmd_AddCommandInternal("toggledemorecording", CL_ToggleDemoRecording_f, &CL_ToggleDemoRecording_f_VAR);
-@@ -4858,23 +4902,29 @@
+@@ -4858,23 +4901,29 @@
          else
          {
              localClientNum = 0;
@@ -268,7 +274,7 @@ diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
              I_strncpyz(clc->demoName, v2, 64);
              Con_Close(localClientNum);
              //BLOPS_NULLSUB();
-@@ -4885,7 +4935,7 @@
+@@ -4885,7 +4934,7 @@
              v4 = I_stricmp(v3, "timedemo");
              clc->isTimeDemo = v4 == 0;
              clc->lastClientArchiveIndex = 0;
