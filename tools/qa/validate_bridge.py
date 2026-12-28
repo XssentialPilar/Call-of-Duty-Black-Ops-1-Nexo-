@@ -108,7 +108,7 @@ class Socket(socketserver.StreamRequestHandler):
         text = json.loads(body)
         assert text.startswith("NX1.")
         raw = base64.b64decode(text[4:], validate=True)
-        assert len(raw) <= 49152 and b"nexo://" not in raw
+        assert len(raw) <= 49152 and b"nexo://" not in raw and b"nexo-bo1-" not in raw
         assert b"Z" * 48 not in raw and b"A" * 48 not in raw
         now = time.monotonic()
         self.sent = [t for t in self.sent if now - t < 10] + [now]

@@ -20,6 +20,9 @@ def check_version(path):
         for high,low in ((info.FileVersionMS,info.FileVersionLS),(info.ProductVersionMS,info.ProductVersionLS)):
             assert (high>>16,high&65535,low>>16,low&65535)==parts,(path.name,version)
 check_version(game/'BlackOps.exe')
+for name,arch in [('bo1_audio_hook_x86.dll',0x14c),('bo1_spatial_daemon_x64.exe',0x8664),('libmysofa.dll',0x8664)]:
+    with pefile.PE(str(game/'NexoBO1'/name),fast_load=True) as image:
+        assert image.FILE_HEADER.Machine==arch,(name,arch)
 def digest(data):return hashlib.sha256(data).hexdigest().upper()
 def dependency(f):
     pe=pefile.PE(str(f),fast_load=True)
@@ -33,8 +36,15 @@ bink=sorted(set(n for d in deps for n in d['binkw32.dll']))
 s='namespace Nexo { internal static class Contents {\n'
 s+='public static readonly string[] Bink={'+','.join(map(json.dumps,bink))+'};\n'
 args=['/resource:'+str(base/'locales'/(code+'.txt'))+',locale.'+code for code in CODES]
-for category,parent,files in [('Game',game,sorted(f for f in game.rglob('*') if f.is_file() and f.suffix!='.exe')+[game/'BlackOps.exe']),('Dx',dx,sorted(dx.iterdir())),('Ucrt',redist,sorted(redist.glob('*.dll')))]:
-    if category=='Game':assert len(files)==34
+# This exact MP capture is framed at display time; never copy it into the game.
+banner=base/'mp-host-root.png'
+with banner.open('rb') as source:
+    header=source.read(24)
+if header[:8]!=b'\x89PNG\r\n\x1a\n' or header[16:24]!=bytes.fromhex('00000500000002d0'):
+    raise SystemExit('Expected a 1280x720 MP capture for the setup header.')
+args.append('/resource:'+str(banner)+',setup.mp')
+for category,parent,files in [('Game',game,sorted(f for f in game.rglob('*') if f.is_file() and f.suffix!='.exe') + [game/'NexoBO1/bo1_spatial_daemon_x64.exe',game/'BlackOps.exe']),('Dx',dx,sorted(dx.iterdir())),('Ucrt',redist,sorted(redist.glob('*.dll')))]:
+    if category=='Game':assert len(files)==47, len(files)
     if category=='Game':
         assert (game/'NexoBO1/BO1-Controls.bgra').stat().st_size==9*32*4*sum(n*n for n in (128,64,32,16))
         # Match the renderer's asset table, including the V2 light bar.
@@ -59,13 +69,23 @@ for category,parent,files in [('Game',game,sorted(f for f in game.rglob('*') if 
 s+='} }\n'
 (out/'Contenido.cs').write_text(s,encoding='utf-8')
 csc=os.path.join(os.environ['WINDIR'],r'Microsoft.NET\Framework\v4.0.30319\csc.exe')
+# Target the .NET 4.0 Client API surface even on a 4.8 build machine.
+ref=Path(os.environ.get('ProgramFiles(x86)',os.environ['ProgramFiles'])) / r'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.0\Profile\Client'
+if not (ref/'mscorlib.dll').is_file():
+    raise SystemExit('Install .NET Framework 4.0 targeting pack (Client Profile).')
+refs=['/noconfig','/nostdlib+']+['/reference:'+str(ref/(lib+'.dll')) for lib in
+    ('mscorlib','System','System.Core','System.Windows.Forms','System.Drawing')]
 for name,entry,flags in [(f'Nexo-BO1-{release}.exe','Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
     file=(root/'Entrega' if entry=='Ventana' else out)/name
     inputs=[base/(n+'.cs') for n in ['Motor','Disco',entry,'Localization','Dialogs','TurnSettings']]+[out/'Contenido.cs']
     if not inputs[2].exists():continue
-    if entry=='Ensayar':inputs.append(base/'Ventana.cs');flags.append('/main:Nexo.Ensayar')
-    cmds=[csc,'/nologo','/optimize+','/platform:x86','/codepage:65001','/out:'+str(file),'/r:System.Core.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll']
+    if entry=='Ensayar':inputs.extend([base/'Ventana.cs',base/'AudioTests.cs']);flags.append('/main:Nexo.Ensayar')
+    cmds=[csc,'/nologo','/optimize+','/platform:x86','/codepage:65001','/out:'+str(file)]+refs
     if (base/'Nexo.ico').exists():cmds+=['/win32icon:'+str(base/'Nexo.ico')]
     subprocess.run(cmds+flags+args+list(map(str,inputs)),check=True)
     check_version(file)
+    with pefile.PE(str(file),fast_load=True) as pe:
+        oh=pe.OPTIONAL_HEADER
+        if pe.FILE_HEADER.Machine!=0x14c or (oh.MajorSubsystemVersion,oh.MinorSubsystemVersion)>(5,1):
+            raise SystemExit('Setup requires a CLR 4 x86 image compatible with the XP loader')
     print(file.name, file.stat().st_size,digest(file.read_bytes()))

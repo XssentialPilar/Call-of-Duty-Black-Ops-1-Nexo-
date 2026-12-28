@@ -126,7 +126,7 @@ struct Peers {
         Dtls::Negotiated info{};
         for(auto *tls : {&host,&player}) {
             CHECK(tls->negotiated(info) && !std::strcmp(info.library,"4.1.2") && !std::strcmp(info.crypto,"1.1.2"));
-            CHECK(!std::strcmp(info.protocol,"DTLSv1.2") && info.suiteId==0x00A8 && info.expansion==37);
+            CHECK(!std::strcmp(info.protocol,"DTLSv1.2") && info.suiteId==0x00A9 && info.expansion==37);
         }
         std::printf("DTLS: Mbed TLS %s TF-PSA-Crypto %s J-PAKE %s %s\n", info.library,info.crypto,info.protocol,info.suite);
         for (size_t length : {1, 1400, 1435, 1436, 16384}) {

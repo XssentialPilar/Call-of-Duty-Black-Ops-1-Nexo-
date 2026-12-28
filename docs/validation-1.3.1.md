@@ -1,4 +1,4 @@
-[NEXO BO1](../README.md) / [Release notes](release-1.3.1.md)
+[NEXO BO1](../README.md) / [Release notes](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/release-1.3.1.md)
 
 # 1.3.1 test results
 

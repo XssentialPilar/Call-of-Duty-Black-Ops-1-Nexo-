@@ -1,3 +1,4 @@
+#include "bo1_network_version.h"
 #include "bo1_dtls.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -29,9 +30,9 @@ namespace {
 constexpr size_t kMaxPayload = 16384;
 constexpr size_t kMaxDatagram = kMaxPayload + 13 + 8 + 16; // DTLS header, explicit IV, GCM tag
 constexpr uint16_t kHandshakeMtu = 1472;
-constexpr int kSuites[] = {MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256, 0};
-constexpr unsigned char kPskIdentity[] = "Nexo LAN 2";
-constexpr char kExchange[] = "T5P1NXJ2";
+constexpr int kSuites[] = {MBEDTLS_TLS_PSK_WITH_AES_256_GCM_SHA384, 0};
+constexpr auto &kPskIdentity = NexoVersion::psk;
+constexpr auto &kExchange = NexoVersion::exchange;
 constexpr size_t kHeader = 9 + 16; // protocol, flight, client nonce
 constexpr size_t kNonce = 20;
 static_assert(MBEDTLS_VERSION_NUMBER == 0x04010200 && TF_PSA_CRYPTO_VERSION_NUMBER == 0x01010200,
@@ -120,6 +121,7 @@ struct Dtls::State {
     size_t inputSize = 0;
     unsigned char pending[kMaxDatagram];
     size_t pendingSize = 0;
+    Clock::time_point pendingSince{};
 
     State()
     {
@@ -179,13 +181,22 @@ struct Dtls::State {
             // No need to keep a pointer to the caller's plaintext for retries.
             std::memcpy(s.pending, data, n);
             s.pendingSize = n;
+            s.pendingSince = Clock::now();
         }
         return static_cast<int>(n);
     }
 
     bool flush()
     {
-        if (pendingSize && !send(user, pending, pendingSize))
+        if (!pendingSize)
+            return true;
+        // A stalled game datagram also blocks writeProbe(). Bound its
+        // lifetime from the first failed send, even across repeated retries.
+        // Leave handshake flights and alerts on their existing retry path.
+        if (pending[0] == MBEDTLS_SSL_MSG_APPLICATION_DATA &&
+            Clock::now() - pendingSince > std::chrono::milliseconds(500))
+            mbedtls_platform_zeroize(pending, pendingSize);
+        else if (!send(user, pending, pendingSize))
             return false;
         pendingSize = 0;
         return true;
@@ -281,7 +292,7 @@ struct Dtls::State {
         const char *protocol = mbedtls_ssl_get_version(&ssl);
         return mbedtls_ssl_get_version_number(&ssl) == MBEDTLS_SSL_VERSION_TLS1_2 &&
                protocol && std::strcmp(protocol, "DTLSv1.2") == 0 &&
-               mbedtls_ssl_get_ciphersuite_id_from_ssl(&ssl) == MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256 &&
+               mbedtls_ssl_get_ciphersuite_id_from_ssl(&ssl) == MBEDTLS_TLS_PSK_WITH_AES_256_GCM_SHA384 &&
                mbedtls_ssl_get_record_expansion(&ssl) == static_cast<int>(kMaxDatagram - kMaxPayload) &&
                mbedtls_ssl_get_max_in_record_payload(&ssl) == static_cast<int>(kMaxPayload) &&
                mbedtls_ssl_get_max_out_record_payload(&ssl) == static_cast<int>(kMaxPayload);
@@ -398,6 +409,21 @@ bool Dtls::write(const unsigned char *plain, size_t length)
         return true;
     state.reset();
     broken = true;
+    return false;
+}
+
+bool Dtls::writeOptional(const unsigned char *plain, size_t length)
+{
+    // The session owner holds its lock throughout this call. Since we
+    // started empty, only our own application record can have queued.
+    if (!ready() || state->pendingSize || length > 512 || !write(plain, length))
+        return false;
+    if (!state->pendingSize)
+        return true;
+    if (state->pending[0] == MBEDTLS_SSL_MSG_APPLICATION_DATA) {
+        mbedtls_platform_zeroize(state->pending, state->pendingSize);
+        state->pendingSize = 0;
+    }
     return false;
 }
 

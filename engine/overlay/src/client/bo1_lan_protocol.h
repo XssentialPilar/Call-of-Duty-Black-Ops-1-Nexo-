@@ -3,6 +3,7 @@
 #include <cstring>
 #include <cstdio>
 #include <array>
+#include "bo1_network_version.h"
 
 // Addresses are always in host byte order. The sender, never a field supplied
 // in the advertisement, determines the IP used for the game's connect command.
@@ -98,7 +99,18 @@ struct Server {
 };
 // Fixed offsets, network byte order, zero padding. No struct casts or user
 // strings passed through the command buffer. Only fully started hosts send.
-using Beacon=std::array<unsigned char,85>;
+// The game protocol (1044) is shared by multiple NEXO releases. Check the
+// separate release field even on direct-IP joins that bypass discovery.
+static_assert(NexoVersion::release!=0);
+inline void putRoomInt(unsigned char *p,uint32_t n){
+    for(int i=3;i>=0;--i){p[i]=static_cast<unsigned char>(n);n>>=8;}
+}
+inline uint32_t getRoomInt(const unsigned char *p){
+    return uint32_t(p[0])<<24 | uint32_t(p[1])<<16 | uint32_t(p[2])<<8 | p[3];
+}
+constexpr size_t beaconReleaseOffset=85;
+constexpr unsigned char beaconFormat=3;
+using Beacon=std::array<unsigned char,beaconReleaseOffset+4>;
 inline bool token(const char *str,bool display=false) {
     if(!*str)return false;
     for(;*str;++str){
@@ -123,16 +135,18 @@ inline bool valid(const Server &s,bool zm) {
                : !std::strncmp(s.map,"mp_",3) && s.map[3] && std::strcmp(s.mode,"zom"));
 }
 inline Beacon encode(const Server &s,bool zm) {
-    Beacon data={'N','X','L','1',2,(unsigned char)limit(zm),(unsigned char)s.players,0,
+    Beacon data={'N','X','L','1',beaconFormat,(unsigned char)limit(zm),(unsigned char)s.players,0,
         (unsigned char)(s.address.port>>8),(unsigned char)s.address.port,4,20}; // protocol 1044
     std::memcpy(data.data()+12,s.name,25);
     std::memcpy(data.data()+37,s.map,32);
     std::memcpy(data.data()+69,s.mode,16);
+    putRoomInt(data.data()+beaconReleaseOffset,NexoVersion::release);
     return data;
 }
 inline bool decode(const unsigned char *p,size_t size,uint32_t source,bool zm,Server &s,bool viaIce=false) {
     if(!p || size!=Beacon{}.size() || !(viaIce?virtualPeer(source):local(source)) || std::memcmp(p,"NXL1",4) ||
-       p[4]!=2 || p[5]!=limit(zm) || p[7] || p[10]!=4 || p[11]!=20 || p[36] || p[68] || p[84])return false;
+       p[4]!=beaconFormat || p[5]!=limit(zm) || getRoomInt(p+beaconReleaseOffset)!=NexoVersion::release ||
+       p[7] || p[10]!=4 || p[11]!=20 || p[36] || p[68] || p[84])return false;
     Server entry{};
     entry.address={source,unsigned(p[8])*256+p[9]};
     entry.players=p[6];
@@ -145,7 +159,8 @@ inline bool decode(const unsigned char *p,size_t size,uint32_t source,bool zm,Se
 }
 // Private, unicast room details on the game's existing UDP port. Older
 // builds consume T5P1 control packets without dispatching them as gameplay.
-// Keep NXL1 intact. The query is padded to the size of the largest reply.
+// Queries, replies, shutdown notices and cards share the same release
+// trailer. Even a control without an embedded beacon must match exactly.
 struct RoomPlayer {
     char name[maxName+1]{};
     int rank=0; // Display level, zero when unavailable.
@@ -160,22 +175,20 @@ struct RoomInfo {
 };
 constexpr uint32_t roomWaitMs=1600, roomRetryMs=400, roomRefreshMs=1000;
 constexpr size_t roomBase=20, roomSlot=maxName+2;
-using RoomPacket=std::array<unsigned char,roomBase+Beacon{}.size()+limit(false)*roomSlot>;
+constexpr size_t roomReleaseOffset=roomBase+Beacon{}.size()+limit(false)*roomSlot;
+constexpr unsigned char roomFormat=2;
+using RoomPacket=std::array<unsigned char,roomReleaseOffset+4>;
 enum class RoomType:unsigned char { Query=1, Waiting, Playing, Closed, Lobby, Ended, Left };
-inline void putRoomInt(unsigned char *p,uint32_t n){
-    for(int i=3;i>=0;--i){p[i]=static_cast<unsigned char>(n);n>>=8;}
-}
-inline uint32_t getRoomInt(const unsigned char *p){
-    return uint32_t(p[0])<<24 | uint32_t(p[1])<<16 | uint32_t(p[2])<<8 | p[3];
-}
 inline bool roomHeader(const unsigned char *p,size_t size,bool zm){
     return p && size==RoomPacket{}.size() && !std::memcmp(p,"T5P1NXLR",8) &&
-        p[8]==1 && p[9]==limit(zm) && !p[11] && getRoomInt(p+12)!=0;
+        p[8]==roomFormat && p[9]==limit(zm) && !p[11] && getRoomInt(p+12)!=0 &&
+        getRoomInt(p+roomReleaseOffset)==NexoVersion::release;
 }
 inline RoomPacket roomMessage(RoomType kind,uint32_t ticket,bool zm){
-    RoomPacket p={'T','5','P','1','N','X','L','R',1,static_cast<unsigned char>(limit(zm)),
+    RoomPacket p={'T','5','P','1','N','X','L','R',roomFormat,static_cast<unsigned char>(limit(zm)),
         static_cast<unsigned char>(kind)};
     putRoomInt(p.data()+12,ticket);
+    putRoomInt(p.data()+roomReleaseOffset,NexoVersion::release);
     return p;
 }
 inline RoomPacket roomRequest(Endpoint target,uint32_t ticket,bool zm){
@@ -196,7 +209,7 @@ inline bool readRoomRequest(const unsigned char *p,size_t size,bool zm,Endpoint 
         std::memcpy(alias,name,sizeof name);
         end+=sizeof name;
     }
-    for(size_t i=end;i<size;i++)if(p[i])return false;
+    for(size_t i=end;i<roomReleaseOffset;i++)if(p[i])return false;
     target=dest;
     return true;
 }
@@ -226,7 +239,7 @@ inline bool readRoomResponse(const unsigned char *p,size_t size,bool zm,Endpoint
        (!local(source.ip) && !virtualPeer(source.ip)) || !source.port || source.port>65535)return false;
     const auto kind=static_cast<RoomType>(p[10]);
     if(kind==RoomType::Closed){
-        for(size_t i=16;i<size;++i)if(p[i])return false;
+        for(size_t i=16;i<roomReleaseOffset;++i)if(p[i])return false;
         view={};closed=true;return true;
     }
     if(kind!=RoomType::Waiting && kind!=RoomType::Playing && kind!=RoomType::Lobby)return false;
@@ -244,7 +257,7 @@ inline bool readRoomResponse(const unsigned char *p,size_t size,bool zm,Endpoint
         player.rank=slot[maxName+1]&0x7f;
         if(!roomMember(player,zm))return false;
     }
-    for(;slot<p+size;++slot)if(*slot)return false;
+    for(;slot<p+roomReleaseOffset;++slot)if(*slot)return false;
     view=entry;closed=false;return true;
 }
 struct List {

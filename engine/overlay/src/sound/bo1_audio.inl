@@ -2,6 +2,8 @@
 // fixed-size PCM blocks. It must never allocate, wait, enumerate or do I/O.
 #include "bo1_audio.h"
 #include "snd_dsp.h"
+#include "snd_occlusion.h"
+#include <cgame/cg_compass.h>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -62,14 +64,15 @@ struct Queue {
         return used;
     }
 } queues[4];
-struct Device : Item {std::wstring id;int gain=100;};
+struct Device : Item {std::wstring id;int gain=100;bool adjusted=false;};
+static bool equalEndpoint(const std::wstring &a,const std::wstring &b);
 struct Settings {
     std::vector<Device> devices;
     std::wstring selected[4];
     unsigned seats{},waiting{},listGeneration{1};
     DWORD until[4]{};
     int find(const std::wstring &id)const{
-        for(int i=0;i<int(devices.size());++i)if(devices[i].id==id)return i;
+        for(int i=0;i<int(devices.size());++i)if(equalEndpoint(devices[i].id,id))return i;
         return -1;
     }
     int index(int k)const{return selected[k].empty()?0:(std::max)(0,find(selected[k]));}
@@ -80,6 +83,12 @@ static std::atomic<unsigned> serial{1},routing{},badBus{},qaSound{},qaWrote{},qa
 static unsigned version;
 static std::atomic<bool> rescan{},stopping{},muted{},frontActive{};
 static HANDLE worker,wakeup;
+// Publish the five four-seat groups and the native endpoint's gain together.
+// A route change must never apply a different device's boost to the master.
+static constexpr unsigned gainShift=20,groupBits=(1u<<gainShift)-1;
+static unsigned routeState(unsigned groups,unsigned gain){
+    return groups ? (groups&groupBits) | ((std::min)(gain,250u)<<gainShift) : 0u;
+}
 static unsigned maskAt(unsigned map,int i){return (map>>(4*i))&15u;}
 static void notify(){if(wakeup)SetEvent(wakeup);}
 static void sync(){
@@ -118,6 +127,7 @@ void adjust(int k,int direction){
         if(i<0)return;
         auto &value=shared.devices[i].gain;
         value=(std::max)(0,(std::min)(250,value+direction*10));
+        shared.devices[i].adjusted=true;
         ++serial;
     }
     sync();notify();
@@ -135,7 +145,6 @@ void choose(int k,int i){
     sync();notify();
 }
 static std::wstring nativeId;
-static bool equalEndpoint(const std::wstring &a,const std::wstring &b);
 static void fallback(int k){
     shared.selected[k].clear();
     // An empty choice follows the live Windows default, not the boot index.
@@ -167,6 +176,8 @@ static bool equalEndpoint(const std::wstring &a,const std::wstring &b){
 }
 #ifndef XAUDIO2_DLL
 static int startupDevice(int fallback,const int *indices,int n){
+    nativeId.clear();
+    if(!indices || n<=0 || !g_sd.xa2)return 0;
     IMMDeviceEnumerator *api=nullptr;
     std::wstring id;
     if(SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,
@@ -222,7 +233,8 @@ static bool enumerate(IMMDeviceEnumerator *api){
     }
     const std::wstring base=systemOutput(api);
     std::vector<Device> list;
-    UINT n=0;collection->GetCount(&n);
+    UINT n=0;
+    if(FAILED(collection->GetCount(&n))){drop(collection);return false;}
     for(UINT i=0;i<n;++i){
         IMMDevice *d=nullptr;
         if(FAILED(collection->Item(i,&d)))continue;
@@ -259,7 +271,11 @@ static bool enumerate(IMMDeviceEnumerator *api){
     if(same)return true;
     for(auto &d:list){
         const int old=shared.find(d.id);
-        d.gain=old>=0?shared.devices[old].gain:(d.primary?100:150);
+        d.adjusted=old>=0 && shared.devices[old].adjusted;
+        d.gain=old>=0?shared.devices[old].gain:100;
+        // A secondary output promoted by Windows should start at unity,
+        // unless the player explicitly chose a gain for that endpoint.
+        if(!d.adjusted)d.gain=100;
     }
     shared.devices.swap(list);++shared.listGeneration;
     for(int k=0;k<4;++k)if(!shared.selected[k].empty()){
@@ -351,17 +367,13 @@ struct Endpoint {
         if(FAILED(hr))return hr;
         float peak=0.f;
         const unsigned got=q.get(reinterpret_cast<float*>(dst),n,group,peak);
-        // Gain belongs to the physical pair. Ramp changes over this buffer,
-        // link both channels at the knee and never change system/session levels.
+        // Only the seat volume ramp follows BO1's native master profile.
         auto *samples=reinterpret_cast<float*>(dst);
         const float end=.01f*gain.load();
         for(unsigned i=0;i<got;++i){
             const float amp=applied+(end-applied)*float(i+1)/got;
-            float &l=samples[2*i],&r=samples[2*i+1];
-            const float top=(std::max)(fabsf(l),fabsf(r))*amp;
-            float scale=amp;
-            if(top>.88f)scale*= (1.f-.0144f/(top-.76f))/top;
-            l*=scale;r*=scale;
+            samples[2*i]*=amp;
+            samples[2*i+1]*=amp;
         }
         applied=end;
         const bool silence=!got || mask.load()!=group || muted.load() || N4_BackgroundTest();
@@ -412,16 +424,20 @@ static unsigned __stdcall run(void*){
             Settings snap;
             {std::lock_guard<std::mutex> hold(lock);snap=shared;seen=serial.load();}
             unsigned mask[4]{},native=0;
+            const int mainIndex=snap.find(nativeId);
+            const unsigned gain=mainIndex>=0?unsigned(snap.devices[mainIndex].gain):100u;
             std::wstring desired[4];
             // Follow Windows until the player explicitly picks a device.
             // A physical endpoint may have only one mix, even after hotplug.
             for(unsigned k=0;k<snap.seats;++k){
                 auto &id=snap.selected[k];
-                if(id.empty() && !snap.devices.empty())id=snap.devices.front().id;
-                if(!id.empty() && snap.find(id)<0)id.clear();
-                // Even Windows default gets its own WASAPI client. Never infer
-                // its destination from the game's cached XAudio2 ordinal.
-                if(id==unavailable && snap.until[k])id.clear();
+                const int index=id.empty()?(snap.devices.empty()?-1:0):snap.find(id);
+                // XAudio owns this physical endpoint until the engine closes.
+                // Keep its surround mix. A second stereo client would flatten
+                // it and play it twice during a default-device transition.
+                if(index<0 || index==mainIndex)id.clear();
+                else id=snap.devices[index].id;
+                if(equalEndpoint(id,unavailable) && snap.until[k])id.clear();
             }
             // Retain active endpoints in their original slots even if the
             // first player on an endpoint leaves, rejoins or changes order.
@@ -464,7 +480,7 @@ static unsigned __stdcall run(void*){
                 }
                 map|=mask[j]<<(4*(j+1));
             }
-            routing.store(map);
+            routing.store(routeState(map,gain));
             std::lock_guard<std::mutex> hold(lock);
             if(seen==serial.load() && shared.waiting){shared.waiting=0;seen=++serial;}
         }
@@ -539,22 +555,33 @@ struct Compressor final: SDXA2MasterNoVoiceBusEffect {
 };
 struct Bus {
     IXAudio2SubmixVoice *master{},*dry{},*wet{};
-    Master limiter;
+    Master nativeMaster;
     Compressor compressor;
     SDXA2RadverbEffect effect;
     bool create(int slot){
         if(master && dry && wet)return true;
         memset(&effect.state,0,sizeof effect.state);
-        memset(limiter.state,0,sizeof limiter.state);
+        memset(nativeMaster.state,0,sizeof nativeMaster.state);
         memset(compressor.state,0,sizeof compressor.state);
         XAUDIO2_SEND_DESCRIPTOR dest{0,g_sd.masterVoice};
         XAUDIO2_VOICE_SENDS sends{1,&dest};
         auto *capture=new Tap(slot);
-        XAUDIO2_EFFECT_DESCRIPTOR fx[]={{static_cast<CXAPOBase*>(&limiter),TRUE,2},{capture,TRUE,2}};
+        XAUDIO2_EFFECT_DESCRIPTOR fx[]={{static_cast<CXAPOBase*>(&nativeMaster),TRUE,2},{capture,TRUE,2}};
         XAUDIO2_EFFECT_CHAIN chain{2,fx};
         HRESULT hr=g_sd.xa2->CreateSubmixVoice(&master,2,48000,0,3,&sends,&chain);
         capture->Release();
         if(FAILED(hr))return false;
+        // XAudio2 has no implicit matrix for a destination above 8 channels.
+        // Tap already publishes this mix to WASAPI. Its clock connection to
+        // the primary output must never duplicate the player's audio there.
+        const unsigned channels=g_sd.masterVoiceDetails.InputChannels;
+        if(channels>8){
+            const float silent[2*XAUDIO2_MAX_AUDIO_CHANNELS]{};
+            if(channels>XAUDIO2_MAX_AUDIO_CHANNELS ||
+               FAILED(master->SetOutputMatrix(g_sd.masterVoice,2,channels,silent,0))){
+                release();return false;
+            }
+        }
         dest.pOutputVoice=master;
         fx[0].pEffect=static_cast<CXAPOBase*>(&compressor);
         chain.EffectCount=1;
@@ -588,14 +615,16 @@ struct Bus {
     }
 } buses[4];
 static unsigned graph[SND_MAX_VOICES],activeMap;
+static unsigned nativeGain=100;
 static void shutdown(){
     stopWorker();
     for(auto &b:buses)b.release();
-    activeMap=0;memset(graph,0,sizeof graph);
+    activeMap=0;nativeGain=100;memset(graph,0,sizeof graph);
 }
 static void begin(){
-    unsigned next=routing.load();
-    if(next<=15 && !activeMap)return;
+    const unsigned state=routing.load();
+    unsigned next=state&groupBits;
+    if(!next && !activeMap && nativeGain==100)return;
     for(int j=0;j<4;++j){
         unsigned mask=maskAt(next,j+1);
         if(mask){
@@ -608,14 +637,17 @@ static void begin(){
     }
     // The auxiliary taps feed the mastering voice independently. Mute only
     // the legacy bus, including lingering reverb and voices during a handoff.
-    if(g_sd.masterBus && next!=activeMap)
-        g_sd.masterBus->SetVolume(next>15 && !(next&15)?0.f:1.f);
+    // Keep Windows volume and the native mix profile untouched. Return
+    // to unity when split-screen closes, even after a muted native route.
+    const unsigned gain=!next?100u:((next&15u)?state>>gainShift:0u);
+    if(g_sd.masterBus && gain!=nativeGain && SUCCEEDED(g_sd.masterBus->SetVolume(.01f*gain)))
+        spatial24::engine.percent=nativeGain=gain;
     if(testing() && next!=activeMap){
         char s[160];snprintf(s,sizeof s,"Audio mix native=%u buses=%u,%u,%u,%u listeners=%u",
             next&15,maskAt(next,1),maskAt(next,2),maskAt(next,3),maskAt(next,4),SND_ActiveListenerCount());
         BO1_Trace(s);
     }
-    activeMap=next>15?next:0;
+    activeMap=next;
 }
 // Publish changed assignments after the voice matrices, never during an
 // update. Drain unused submixes only once all sources have disconnected.
@@ -664,10 +696,98 @@ bool separate(int firstEntity,int secondEntity){
 // the weapon definition here, when both the listeners and their buses are known.
 // This scope covers the alias's secondary sounds as well as its first layer.
 thread_local int shotTarget;
+using NexoShots::Role;
+static thread_local Role emitting;
+static Role shotRole[SND_MAX_VOICES];
+struct Ray {
+    int playback,listener,cache;
+    float ear[3],position[3],hit;
+    bool pending;
+};
+struct Result {
+    int playback,listener;
+    snd_fader_t fade;
+    unsigned time;
+    bool valid;
+};
+static Ray rays[SND_MAX_VOICES][4];
+static Result results[SND_MAX_VOICES][4];
+void assignShot(unsigned idx){
+    shotRole[idx]=emitting;
+    for(auto &r:results[idx])r.valid=false;
+}
+// The native LOS worker owns the ray queue. No game pointers or collision
+// queries escape into the XAudio2 callback. The closest ear uses BO1's ray.
+void traceListeners(){
+    for(auto &row:rays)for(auto &r:row)if(r.pending)
+        r.hit=float(SND_LosOcclusionTrace(true,&r.cache,r.ear,r.position));
+}
+void resetListeners(){
+    for(auto &row:rays)for(auto &r:row)r.pending=false;
+    for(auto &row:results)for(auto &r:row)r.valid=false;
+}
+void prepareListeners(unsigned i,bool enabled){
+    auto &v=g_snd.voice[i];
+    unsigned need=0;
+    if(enabled && (activeMap>>4) && v.alias->occlusionLevel && !(v.alias->flags&0x40) &&
+       !CG_IsShowingZombieMap()){
+        for(int group=0;group<=4;++group){
+            const unsigned mask=maskAt(activeMap,group);
+            if(!mask || (v.splitShot<0 && (mask&(1u<<(-1-v.splitShot)))))continue;
+            int ear=nearest(v,mask);
+            if(ear>=0 && ear!=v.closestListenerIndex)need|=1u<<ear;
+        }
+    }
+    for(unsigned k=0;k<4;k++){
+        auto &r=rays[i][k];auto &out=results[i][k];
+        if(!(need&(1u<<k))){out.valid=false;r.pending=false;continue;}
+        const auto &listener=g_snd.listeners[k];
+        if(r.pending && r.playback==v.firstPlaybackId && r.listener==listener.clientNum){
+            if(!out.valid || out.playback!=r.playback || out.listener!=r.listener){
+                out.fade.value=r.hit;out.valid=true;
+                out.playback=r.playback;out.listener=r.listener;
+            }
+            SND_FaderSetGoal(&out.fade,r.hit);
+            SND_FaderSetRate(&out.fade,snd_occlusion_rate->current.value);
+            const unsigned dt=unsigned(g_snd.time)-out.time;
+            SND_FaderUpdate(&out.fade,.001f*float(dt>100?100:dt));
+            out.time=g_snd.time;
+        }else{r.cache=0;out.valid=false;}
+        r.playback=v.firstPlaybackId;r.listener=listener.clientNum;
+        Vec3Copy(listener.orient.origin,r.ear);Vec3Copy(v.position,r.position);
+        r.pending=true;
+    }
+}
+static void setEar(snd_voice_t &v,int idx,int ear){
+    if(!snd_losOcclusion->current.enabled || !v.alias->occlusionLevel){
+        v.losOcclusion.value=0.f;return;
+    }
+    if(idx<0 || ear==v.closestListenerIndex || !(v.alias->flags&2) || (v.alias->flags&0x40))return;
+    auto &out=results[idx][ear];
+    if(!out.valid || out.playback!=v.firstPlaybackId || out.listener!=g_snd.listeners[ear].clientNum){
+        // Match SND_SetVoiceStartInfo's first block rather than borrowing
+        // the shooter's unobstructed ray until the next worker cycle.
+        int cache=0;
+        const float hit=CG_IsShowingZombieMap()?0.f:float(SND_LosOcclusionTrace(false,&cache,
+                          g_snd.listeners[ear].orient.origin,v.position));
+        out.valid=true;out.listener=g_snd.listeners[ear].clientNum;
+        out.playback=v.firstPlaybackId;out.fade.value=hit;out.time=g_snd.time;
+    }
+    v.losOcclusion.value=out.fade.value;
+}
+
 bool playShot(const snd_play_context &event){
-    if(!activeMap)return false;
     const int k=actorSeat(event.entHandle.field.entIndex);
-    if(k<0)return false;
+    if(!activeMap || k<0){
+        const Role saved=emitting;
+        emitting=event.playerShot && event.alias==event.playerShot &&
+            (event.alias!=event.worldShot || k>=0)?Role::local:Role::world;
+        float pos[3]={event.position[0],event.position[1],event.position[2]};
+        SNDL_Play(event.alias,event.fadeTimeMs,event.attenuation,event.entHandle,pos,
+                  event.direction,event.notify!=0,event.playback);
+        emitting=saved;
+        return true;
+    }
     bool remote=false;
     for(int j=0;j<=4;++j){
         const auto group=maskAt(activeMap,j);
@@ -675,10 +795,13 @@ bool playShot(const snd_play_context &event){
     }
     auto start=[&](unsigned id,int target){
         const int saved=shotTarget;
+        const Role previous=emitting;
+        emitting=target<0?Role::world:target>=5?Role::shared:Role::local;
         shotTarget=target;
         float pos[3]={event.position[0],event.position[1],event.position[2]};
         const int result=SNDL_Play(id,0,event.attenuation,event.entHandle,pos,event.direction,false,nullptr);
         shotTarget=saved;
+        emitting=previous;
         return result;
     };
     const unsigned first=event.playerShot && SND_FindAliasFromId(event.playerShot)?event.playerShot:event.alias;
@@ -753,7 +876,7 @@ static float applyDistance(snd_voice_t &v,const Propagation &sound){
     return 1.f/sqrtf(1.f+.16f*d*d);
 }
 static bool perspective(snd_voice_t &v,unsigned mask,bool stereo,int personal,
-                        const Propagation &sound,float &brightness){
+                        const Propagation &sound,float &brightness,int idx=-1){
     brightness=1.f;
     const auto *a=v.alias;
     const bool spatial=(a->flags&2)!=0;
@@ -793,10 +916,11 @@ static bool perspective(snd_voice_t &v,unsigned mask,bool stereo,int personal,
     // sounds outside the local distance model (music, dialogue, ambience).
     if(!world && personal<0 && k==v.closestListenerIndex && (!stereo || v.pan.output_channel_count==2))return true;
     const auto &ear=g_snd.listeners[k].orient;
+    setEar(v,idx,k);
     v.closestListenerIndex=k;
     v.baseDistance=personal>=0?0.f:Vec3Distance(ear.origin,v.position);
     if(personal>=0){
-        v.losOcclusion.value=1.f;
+        v.losOcclusion.value=0.f;
         for(int i=0;i<3;++i)v.position[i]=ear.origin[i]+ear.axis[0][i];
     }
     if(spatial || a->distMax>a->distMin){
@@ -842,7 +966,7 @@ static void checkRange(const snd_voice_t &source){
         test.alias=list->head;test.group=(test.alias->flags>>16)&63;
         test.splitShot=strstr(name,"_fire_")?-shooter-1:0;
         test.volModSeed=.5f;test.volModStart=1.f;
-        test.losOcclusion.value=1.f;
+        test.losOcclusion.value=0.f;
         const auto shape=propagation(test);
         for(float d:{80.f,200.f,400.f,800.f,1600.f}){
             snd_voice_t sample=test;
@@ -860,7 +984,24 @@ static void checkRange(const snd_voice_t &source){
         }
     }
 }
-static void route(int idx,snd_voice_t *&v,snd_voice_t &primary){
+// Share the least muffled native source. Only the difference goes to an
+// individual send, so a wall beside one player cannot filter all the others.
+static float earFilter(IXAudio2SourceVoice *voice,IXAudio2Voice *bus,float db,float cutoff,float &previous){
+    if(db<-.001f){
+        // BO1 assigns 25% of its occlusion in dB to broadband attenuation,
+        // and the remainder to the low-pass response referenced at 5 kHz.
+        const float ratio=powf(10.f,.075f*db);
+        const float freq=.64287893f*sqrtf(sqrtf(ratio/(1.f-ratio)));
+        cutoff=(std::min)(cutoff,freq);
+    }
+    if(fabsf(previous-cutoff)>.001f || (cutoff>=1.f && previous!=1.f)){
+        XAUDIO2_FILTER_PARAMETERS filter={LowPassFilter,cutoff,1.f+.4142f*(1.f-cutoff)};
+        if(SUCCEEDED(voice->SetOutputFilterParameters(bus,&filter,0)))previous=cutoff;
+        else if(testing())BO1_Trace("FAIL ear output filter");
+    }
+    return db<-.001f?powf(10.f,.0125f*db):1.f;
+}
+static void route(int idx,snd_voice_t *&v,snd_voice_t &primary,float &sourceDb){
     if(!activeMap && !graph[idx])return;
     auto *x=g_sd.voices[idx];
     unsigned config=0;
@@ -868,15 +1009,18 @@ static void route(int idx,snd_voice_t *&v,snd_voice_t &primary){
     const auto sound=propagation(*v);
     // A source DSP precedes every listener. Filter the direct send on
     // each output instead, leaving first-person audio and UI untouched.
-    static float lastCutoff[SND_MAX_VOICES][4]{};
+    static float lastCutoff[SND_MAX_VOICES][5][2]{};
+    const bool separateLPF=(v->alias->flags&2) && !(v->alias->flags&0x40);
     if(config!=graph[idx]){
         XAUDIO2_SEND_DESCRIPTOR desc[10]{};
         unsigned n=0;
+        for(auto &pair:lastCutoff[idx])pair[0]=pair[1]=1.f;
+        if(config && separateLPF)desc[0].Flags=desc[1].Flags=XAUDIO2_SEND_USEFILTER;
         desc[n++].pOutputVoice=((v->alias->flags&0x3000)>>12)==2?g_sd.masterBus:g_sd.novoiceBus;
         desc[n++].pOutputVoice=g_sd.radverbBus;
         for(int j=0;j<4;++j)if(config&(1u<<j)){
-            lastCutoff[idx][j]=1.f;
-            if(sound.radius)desc[n].Flags=XAUDIO2_SEND_USEFILTER;
+            if(separateLPF)desc[n].Flags=desc[n+1].Flags=XAUDIO2_SEND_USEFILTER;
+            else if(sound.radius)desc[n].Flags=XAUDIO2_SEND_USEFILTER;
             desc[n++].pOutputVoice=(v->alias->flags&0x3000)==0x2000?buses[j].master:buses[j].dry;
             desc[n++].pOutputVoice=buses[j].wet;
         }
@@ -888,7 +1032,33 @@ static void route(int idx,snd_voice_t *&v,snd_voice_t &primary){
     const int personal=owner(*v);
     primary=*v;
     float cutoff;
-    const bool native=perspective(primary,activeMap&15,false,personal,sound,cutoff);
+    const bool native=perspective(primary,activeMap&15,false,personal,sound,cutoff,idx);
+    const float nativeLevel=native?float(SND_GetLpfLevel(&primary)):-1000.f;
+    struct Ear { float left[2],right[2],dry,wet,db,brightness; int listener; float distance; bool audible; };
+    Ear ears[4]{};
+    if(separateLPF){
+        float highest=nativeLevel;
+        for(int j=0;j<4;j++)if(config&(1u<<j)){
+            auto &ear=ears[j];
+            snd_voice_t local=*v;
+            ear.audible=perspective(local,maskAt(activeMap,j+1),true,personal,sound,ear.brightness,idx);
+            if(!ear.audible)continue;
+            ear.db=float(SND_GetLpfLevel(&local));
+            highest=(std::max)(highest,ear.db);
+            ear.dry=local.dryLevel;ear.wet=local.wetLevel;
+            ear.listener=local.closestListenerIndex;ear.distance=local.baseDistance;
+            for(unsigned c=0;c<local.pan.input_channel_count && c<2;++c){
+                ear.left[c]=Snd_SpeakerMapGetVolume(&local.pan,c,0);
+                ear.right[c]=Snd_SpeakerMapGetVolume(&local.pan,c,1);
+            }
+        }
+        if(highest>=-80.f)sourceDb=highest;
+        if(native && config){
+            auto *dryBus=(v->alias->flags&0x3000)==0x2000?g_sd.masterBus:g_sd.novoiceBus;
+            primary.dryLevel*=earFilter(x,dryBus,nativeLevel-sourceDb,1.f,lastCutoff[idx][4][0]);
+            primary.wetLevel*=earFilter(x,g_sd.radverbBus,nativeLevel-sourceDb,1.f,lastCutoff[idx][4][1]);
+        }
+    }
     const unsigned in=v->pan.input_channel_count;
     if(!in || in>2)return;
     bool haveReference=native;
@@ -898,18 +1068,20 @@ static void route(int idx,snd_voice_t *&v,snd_voice_t &primary){
     for(int j=0;j<4;++j)if(config&(1u<<j)){
         const unsigned mask=maskAt(activeMap,j+1);
         snd_voice_t local=*v;
-        const bool audible=perspective(local,mask,true,personal,sound,cutoff);
+        auto &ear=ears[j];
+        const bool audible=separateLPF?ear.audible:perspective(local,mask,true,personal,sound,cutoff,idx);
         auto *direct=(v->alias->flags&0x3000)==0x2000?buses[j].master:buses[j].dry;
-        float &previous=lastCutoff[idx][j];
-        if(sound.radius && audible && (fabsf(previous-cutoff)>.005f || (cutoff==1.f && previous!=1.f))){
-            XAUDIO2_FILTER_PARAMETERS filter={LowPassFilter,cutoff,1.f+.4f*(1.f-cutoff)};
-            if(SUCCEEDED(x->SetOutputFilterParameters(direct,&filter,0)))previous=cutoff;
-            else if(testing())BO1_Trace("FAIL distance output filter");
-        }
+        float &previous=lastCutoff[idx][j][0];
+        if(audible && separateLPF){
+            local.closestListenerIndex=ear.listener;local.baseDistance=ear.distance;
+            local.dryLevel=ear.dry*earFilter(x,direct,ear.db-sourceDb,ear.brightness,previous);
+            local.wetLevel=ear.wet*earFilter(x,buses[j].wet,ear.db-sourceDb,1.f,lastCutoff[idx][j][1]);
+        }else if(sound.radius && audible)
+            earFilter(x,direct,0.f,cutoff,previous);
         float dry[4]{},wet[8]{};
         if(audible)for(unsigned i=0;i<in;++i){
-            const float l=Snd_SpeakerMapGetVolume(&local.pan,i,0);
-            const float r=Snd_SpeakerMapGetVolume(&local.pan,i,1);
+            const float l=separateLPF?ear.left[i]:Snd_SpeakerMapGetVolume(&local.pan,i,0);
+            const float r=separateLPF?ear.right[i]:Snd_SpeakerMapGetVolume(&local.pan,i,1);
             dry[i]=l*local.dryLevel;dry[in+i]=r*local.dryLevel;
             wet[i]=wet[3*in+i]=l*.70710678f*local.wetLevel;
             wet[in+i]=wet[2*in+i]=r*.70710678f*local.wetLevel;
@@ -967,11 +1139,12 @@ bool testState(int step){
     if(!testing())return false;
     char msg[230];
     snprintf(msg,sizeof msg,"Audio QA phase=%d routing=%05x native=%x writes=%x signal=%x world=%x distinct=%x personal=%x",
-        step,routing.load(),qaNative.load(),qaWrote.load(),qaSound.load(),qaWorld.load(),qaDiff.load(),qaPrivate.load());
+        step,routing.load()&groupBits,qaNative.load(),qaWrote.load(),qaSound.load(),qaWorld.load(),qaDiff.load(),qaPrivate.load());
     BO1_Trace(msg);
     if(!step){
         const auto map=routing.load();
-        for(int j=1;j<=4;++j)if(maskAt(map,j)==((1u<<front.seats)-1))return true;
+        if(!front.seats)return false;
+        for(int j=0;j<=4;++j)if(maskAt(map,j)==((1u<<front.seats)-1))return true;
         return false;
     }
     return (qaWrote.load()&step)==unsigned(step) && (qaSound.load()&step)==unsigned(step);

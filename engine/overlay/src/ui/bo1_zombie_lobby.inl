@@ -76,7 +76,7 @@ static void roster() {
         drawSeatBadge(i,x,centerY);
         const float baseline=nameY(centerY,nameScale,true);
         if(NexoLan::Ice::sharedHost() && ((!i && connected(room.ports[0])) || (i>=room.count && i<total))){
-            const bool es=Dvar_GetInt("loc_language")==5;
+            const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH;
             zmText(x+nameInset,baseline,text,nameScale,nameWidth-65);
             zmText(x+listWidth-7,baseline,i?(es?"EN SALA":"IN LOBBY"):(es?"ANFITRION":"HOST"),.238f,61,true);
         }else if(room.lan && !i && connected(room.ports[0])){
@@ -146,7 +146,7 @@ static void zmControls() {
     if(room.lan){
         lanFooter(zmLeft,zmRight(),true);
         if(NexoLan::Ice::sharedHost()){
-            const bool es=Dvar_GetInt("loc_language")==5;
+            const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH;
             write(zmLeft+4,179,"NEXO",.25f,false,true);
             zmText(zmLeft+66,179,va("%d PC",partyComputers()),.25f,60);
             const bool ready=room.count+waitingPlayers()>=2;
@@ -174,7 +174,8 @@ static void zmControls() {
             const char *value=k==0?(aiEnabled?"ON":"OFF"):k==1?va("%d",allies):labels[training];
             const float alpha=(k && !aiEnabled)?.52f:1.f;
             zmText(zmButtonX+actionInset,y+actionBaseline,titles[k],actionScale,60,false,0,selected,alpha);
-            zmText(zmLeft-5,y+actionBaseline,va("<  %s  >",value),actionScale,93,true,0,selected,alpha);
+            const float tone=selected?0.f:1.f,color[]={tone,tone,tone,alpha};
+            NexoArrows::value(zmLeft-5,y+actionBaseline,value,93,actionScale,color,false,0,selected && (!k || aiEnabled));
         }else{
             const char *line=k==2?"AI SURVIVORS":k?UI_SafeTranslateString("OPENBLOPS_CHANGE_MAP"):"START MATCH";
             zmText(zmButtonX+actionInset,y+actionBaseline,line,actionScale,161,false,0,selected,k==2 && !soloSupported()?.45f:1.f);

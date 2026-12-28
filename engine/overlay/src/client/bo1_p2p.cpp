@@ -28,6 +28,8 @@
 #include <ncrypt.h>
 #include <cstdlib>
 #include "bo1_admission.h"
+#include "bo1_ingress.h"
+#include "bo1_network_version.h"
 #pragma comment(lib, "Crypt32.lib")
 #pragma comment(lib, "Ncrypt.lib")
 #include <juice/juice.h>
@@ -42,6 +44,9 @@
 #include "bo1_dtls.h"
 #include "bo1_path_policy.h"
 #include "bo1_p2p.h"
+#if defined(BO1_LOCAL_MODULES) && !defined(NEXO_TEST_KEY)
+#include <win32/bo1_local.h>
+#endif
 
 namespace NexoLan::Ice {
 namespace RoomPort {bool internetAddress(uint32_t ip);}
@@ -178,8 +183,95 @@ struct Datagram {
     int size=0;
     Paths::Path path=Paths::None;
     Paths::Time received=0;
+    uint64_t order=0;
     bool control=false;
     Byte *storage(){return size>int(fragment)?large.get():small;}
+};
+// Credits are local to one peer and one transport. Charge fragments before
+// assembly, and Web envelopes before decryption. No clock comes from the wire.
+template<unsigned rate,unsigned burst>
+struct ReceiveBudget {
+    unsigned credit=burst*1000;
+    Paths::Time last=0;
+    bool allow(Paths::Time now,unsigned units=1){
+        if(now>last){
+            const auto elapsed=(std::min)(now-last,Paths::Time(1000));
+            credit=(std::min)(burst*1000,credit+unsigned(elapsed)*rate);
+            last=now;
+        }
+        if(units>credit/1000)return false;
+        credit-=units*1000;
+        return true;
+    }
+};
+// A shared pool retains the full burst capacity for a single usable path.
+// A busy path can replace its own old traffic but cannot erase a backup's
+// first records. Keep arrival order normally and rotate paths under pressure.
+struct ReceiveQueue {
+    static constexpr unsigned capacity=64;
+    struct Lane {
+        Byte slots[capacity]{};
+        unsigned head=0,used=0,signals=0;
+        Byte front()const{return slots[head];}
+    } lanes[Paths::count]{};
+    Datagram ring[capacity]{};
+    Byte spare[capacity]{};
+    unsigned used=0,cursor=0;
+    uint64_t serial=0;
+    ReceiveQueue(){for(unsigned i=0;i<capacity;++i)spare[i]=Byte(i);}
+    void release(Lane &lane){
+        const auto index=lane.front();
+        if(ring[index].control)--lane.signals;
+        lane.head=(lane.head+1)%capacity;
+        --lane.used;spare[--used]=index;
+    }
+    void push(const Byte *p,unsigned size,Paths::Path path,bool control,Paths::Time arrived){
+        if(!p || !size || size>maxWire || path>=Paths::count)return;
+        auto &lane=lanes[path];
+        if(control){
+            if(lane.signals>=8 || size!=Paths::wireSize || p[0]!=23 || p[1]!=0xfe ||
+               p[2]!=0xfd || unsigned(p[11])*256+p[12]!=size-13)return;
+        }else{
+            // Only reject impossible envelopes. The DTLS owner still checks
+            // every handshake, record, replay window and authenticated signal.
+            const bool record=size>=13 && p[0]>=20 && p[0]<=23 && p[1]==0xfe &&
+                              (p[2]==0xfd || p[2]==0xff);
+            if(!record && !(size==120 && !std::memcmp(p,NexoVersion::hello,8) && getRoomInt(p+52)==NexoVersion::release) &&
+               !Dtls::isExchange(p,size))return;
+        }
+        if(used==capacity){
+            Lane *victim=&lane;
+            if(lane.used<8)for(auto &l:lanes)if(l.used>victim->used)victim=&l;
+            release(*victim);
+        }
+        const auto index=spare[used];
+        auto &slot=ring[index];
+        if(size>fragment && !slot.large){
+            slot.large.reset(new(std::nothrow) Byte[maxWire]);
+            if(!slot.large)return;
+        }
+        slot.size=int(size);slot.order=++serial;
+        slot.path=path;slot.received=arrived;slot.control=control;
+        std::memcpy(slot.storage(),p,size);
+        lane.slots[(lane.head+lane.used)%capacity]=index;
+        ++used;++lane.used;
+        if(control)++lane.signals;
+    }
+    // The caller keeps the queue mutex until the returned bytes are copied.
+    Datagram *pop(){
+        if(!used)return nullptr;
+        Datagram *next=nullptr;
+        for(unsigned k=0;k<Paths::count;++k){
+            auto &l=lanes[(cursor+k)%Paths::count];
+            if(!l.used)continue;
+            auto &front=ring[l.front()];
+            if(!next || front.order<next->order)next=&front;
+            if(used>=capacity/2)break;
+        }
+        cursor=(next->path+1)%Paths::count;
+        release(lanes[next->path]);
+        return next;
+    }
 };
 // Ice::receive and secureReceive are consecutive calls on the same thread.
 // Associate a timestamp/path only with this buffer, never with an address
@@ -225,6 +317,7 @@ struct LinkIce {
     std::atomic<int> state{JUICE_STATE_DISCONNECTED};
     std::atomic<bool> gathered{false};
     bool hosting=false,started=false,stun=false,established=false;
+    bool relayOnly=false; // immutable once the room starts, never a route score
     uint32_t created=GetTickCount(),checking=0,serial=0;
     unsigned checkLimit=roomCheckMs;
     Adaptive paths;
@@ -233,10 +326,33 @@ struct LinkIce {
     Byte id[12]{};
     char remote[JUICE_MAX_SDP_STRING_LEN]{};
     std::mutex lock;
-    Datagram ring[64]{};
-    unsigned head=0,used=0;
+    ReceiveQueue incoming;
+    // 250 game writes/s plus room for fragmentation and short frame stalls.
+    // A path probe uses separate credits so game traffic cannot spend them.
+    ReceiveBudget<768,128> traffic[Paths::count];
+    ReceiveBudget<80,12> signals[2];
+    ReceiveBudget<10,3> legacy;
     Assembly assemblies[2][4]{};
+    // One local summary per association at teardown. Never log peer IDs,
+    // addresses or keys, and never write files on the per-packet hot path.
+    Paths::Time queuedMax=0;
+    unsigned expiredInputs=0;
+    bool localHost=false;
     ~LinkIce(){
+#if defined(BO1_LOCAL_MODULES) && !defined(NEXO_TEST_KEY)
+        const auto &policy=paths.policy;
+        if(policy.enabled && policy.active!=Paths::None){
+            const auto &q=policy.q[policy.active];
+            const char *kind=policy.active==Paths::Web?"web":
+                policy.active==Paths::Primary?"primary":q.turn?"turn":"alternate-udp";
+            char summary[224];
+            std::snprintf(summary,sizeof summary,
+                "P2P %s lastRoute=%s lastRttMs=%u jitterMs=%u switches=%u maxQueueMs=%llu expiredInputs=%u",
+                localHost?"host":"guest",kind,q.rtt,q.jitter,policy.switches,
+                static_cast<unsigned long long>(queuedMax),expiredInputs);
+            BO1_Trace(summary);
+        }
+#endif
         Turn::Leg::stop(paths.leg);
         if(agent)juice_destroy(agent);
         SecureZeroMemory(secret.data(),secret.size());
@@ -244,25 +360,28 @@ struct LinkIce {
     }
     bool direct()const{
         const int s=state.load();
-        return started && (s==JUICE_STATE_CONNECTED || s==JUICE_STATE_COMPLETED);
+        return !relayOnly && started && (s==JUICE_STATE_CONNECTED || s==JUICE_STATE_COMPLETED);
     }
     bool connected()const{
+        // Guest ready is set only by a valid Confirm matching the challenge.
+        // Begin the usual secure handshake immediately. ICE keeps checking
+        // for a direct upgrade in parallel with this confirmed transport.
         return direct() || (established && paths.policy.enabled && paths.leg && paths.leg->connected()) ||
-               (started && bridge && bridge->ready &&
-                (hosting || established || GetTickCount()-checking>=1200));
+               (started && bridge && bridge->ready);
     }
     bool failed()const{return state==JUICE_STATE_FAILED && !bridge;}
     void acceptHint(const Byte *bytes);
     void offerHint(uint64_t now);
     void updatePaths(Paths::Time now,Dtls &tls);
     void startLeg(Paths::Time now,unsigned generation);
-    bool readSignal(Paths::Path path,const Byte *plain,Paths::Time now,Dtls &tls);
+    bool readSignal(Paths::Path path,const Byte *plain,Paths::Time arrived,Paths::Time now,Dtls &tls);
     void signal(Paths::Path path,bool reply,Paths::ID id,Paths::Time now,Dtls &tls);
     bool sendOn(Paths::Path path,const Byte *data,unsigned length,uint32_t sequence,bool control);
     bool transmit(const Byte *data,unsigned length);
     void rescue(Paths::Time now);
     void tickBridge(){
         auto &b=*bridge;
+        if(relayOnly){b.tick(false);return;}
         const auto now=GetTickCount64();
         bool usable=direct();
         // Keep the older heartbeat only until the encrypted per-path probes
@@ -284,20 +403,28 @@ struct LinkIce {
         if(!usable && b.ready && established && !hosting && !direct() && b.pipe->online)offerHint(now);
     }
     void relay(Bridge::Message &m){
+        if(!bridge->matches(m) || m.body.size()>Bridge::overhead+Bridge::head+maxWire)return;
+        const auto size=unsigned(m.body.size()-Bridge::overhead-Bridge::head);
+        // Web access is serialized by routes, or owned by the pending lobby.
+        if(!traffic[Paths::Web].allow(Bridge::clockMs(),(std::max)(1u,(size+fragment-1)/fragment)))return;
         bridge->read(m,[&](Byte kind,const Byte *bytes,unsigned n){
+            if(relayOnly && kind!=Bridge::Record)return;
             if(kind==Bridge::Hint){acceptHint(bytes);return;}
             std::lock_guard<std::mutex> guard(lock);
-            enqueue(bytes,n,Paths::Web,kind==Bridge::Signal);
+            incoming.push(bytes,n,Paths::Web,kind==Bridge::Signal,m.time);
         });
     }
     void packet(const Byte *p,size_t n,Paths::Path path=Paths::Primary){
+        if(!p || path>Paths::Alternate)return;
         if(n==3+Paths::wireSize && p[0]==0x90 && p[1]=='N' && p[2]==3){
             std::lock_guard<std::mutex> guard(lock);
-            enqueue(p+3,Paths::wireSize,path,true);
+            const auto now=Bridge::clockMs();
+            if(signals[path].allow(now))incoming.push(p+3,Paths::wireSize,path,true,now);
             return;
         }
         if(path==Paths::Primary && n==3+Bridge::probeSize && p[0]==0x90 && p[1]=='N' && p[2]==2){
             std::lock_guard<std::mutex> guard(lock);
+            if(!legacy.allow(Bridge::clockMs()))return;
             std::memcpy(probe,p+3,sizeof probe);hasProbe=true;
             return;
         }
@@ -306,9 +433,11 @@ struct LinkIce {
         if(size>maxWire || offset>=size || n-header!=(std::min)(fragment,size-offset))return;
         const uint32_t seq=getRoomInt(p+6);
         std::lock_guard<std::mutex> guard(lock);
+        const auto arrived=Bridge::clockMs();
+        if(!traffic[path].allow(arrived))return;
         if(size>fragment){
             auto &a=assemblies[path][seq%4];
-            const auto now=GetTickCount();
+            const auto now=uint32_t(arrived);
             if(!a.mask || a.seq!=seq || now-a.seen>750){
                 a.seq=seq;a.seen=now;a.mask=0;a.size=size;
             }
@@ -318,22 +447,7 @@ struct LinkIce {
             if(a.mask!=(1u<<((size+fragment-1)/fragment))-1)return;
             a.mask=0;p=a.data;
         }else p+=header;
-        enqueue(p,size,path,false);
-    }
-    void enqueue(const Byte *p,unsigned size,Paths::Path path,bool control){
-        if(!size || size>maxWire)return;
-        if(control && (used>=40 || size!=Paths::wireSize || p[0]!=23 || p[1]!=0xfe || p[2]!=0xfd ||
-           unsigned(p[11])*256+p[12]!=size-13))return;
-        auto &slot=ring[(head+used)%64];
-        if(size>fragment && !slot.large){
-            slot.large.reset(new(std::nothrow) Byte[maxWire]);
-            if(!slot.large)return;
-        }
-        slot.size=int(size);
-        slot.path=path;slot.received=Bridge::clockMs();slot.control=control;
-        std::memcpy(slot.storage(),p,size);
-        if(used==64)head=(head+1)%64;
-        else ++used;
+        incoming.push(p,size,path,false,arrived);
     }
 };
 std::mutex routes;
@@ -342,6 +456,7 @@ std::unique_ptr<LinkIce> peers[seats];
 std::atomic<bool> roomHost{false},roomGuest{false};
 std::atomic<unsigned> liveMask{0};
 unsigned roundRobin=0;
+Paths::Time bridgePollDue=0;
 int slot(uint32_t ip){return int(ip-host.ip);}
 LinkIce *route(Endpoint ep){
     return virtualPeer(ep.ip) && slot(ep.ip)<seats && ep.port==host.port ? peers[slot(ep.ip)].get() : nullptr;
@@ -386,6 +501,7 @@ struct Exchange {
 };
 std::unique_ptr<Exchange> exchange;
 bool gather(LinkIce &p,bool mux=false,const char *user=nullptr,const char *pwd=nullptr,const char *remote=nullptr){
+    if(p.relayOnly)return false;
     juice_set_log_level(JUICE_LOG_LEVEL_NONE);
     juice_config_t config{};
     // libjuice 1.7.6 POLL can close an agent socket during WSAPoll on
@@ -412,7 +528,7 @@ bool gather(LinkIce &p,bool mux=false,const char *user=nullptr,const char *pwd=n
 // once. Only allow one public, numeric candidate from an authenticated
 // player. Never pass a remote SDP fragment, hostname or LAN address here.
 void LinkIce::acceptHint(const Byte *bytes){
-    if(!hosting || !established || gotHint || direct())return;
+    if(relayOnly || !agent || !hosting || !established || gotHint || direct())return;
     uint32_t ip=0;std::memcpy(&ip,bytes,4);
     const unsigned port=unsigned(bytes[4])*256+bytes[5];
     char address[INET_ADDRSTRLEN]{};
@@ -424,7 +540,7 @@ void LinkIce::acceptHint(const Byte *bytes){
     juice_add_remote_candidate(agent,line);
 }
 void LinkIce::offerHint(uint64_t now){
-    if(hints>=3 || now<nextHint || !gathered)return;
+    if(relayOnly || !agent || hints>=3 || now<nextHint || !gathered)return;
     ++hints;nextHint=now+1200;
     char sdp[JUICE_MAX_SDP_STRING_LEN]{};Wipe wipe{sdp,sizeof sdp};
     if(juice_get_local_description(agent,sdp,sizeof sdp)!=JUICE_ERR_SUCCESS)return;
@@ -441,6 +557,8 @@ static bool reject(LinkIssue reason){lastIssue=reason;return false;}
 const char *linkMessage(bool es){
     switch(lastIssue){
     case LinkIssue::Clipboard:return es?"Portapapeles ocupado o vacio. Copia el enlace otra vez.":"Clipboard busy or empty. Copy the link again.";
+    case LinkIssue::Version:return es?"Version incompatible. Usen NEXO 1.3.12 y generen otro enlace.":
+        "Version mismatch. Use NEXO 1.3.12 on both PCs and create a new link.";
     case LinkIssue::Multiple:return es?"Copia un solo enlace de NEXO.":"Copy one NEXO link at a time.";
     case LinkIssue::WrongMode:return zombies?
         (es?"Enlace de Multijugador. Ambos deben estar en el mismo modo.":"Multiplayer link. Both players must use the same mode."):
@@ -452,6 +570,8 @@ const char *linkMessage(bool es){
     case LinkIssue::Busy:return es?"Ya hay un intento en curso. Espera su resultado.":"Another attempt is in progress. Wait for the result.";
     case LinkIssue::Capacity:return es?"Sin plazas disponibles. Hay conexiones activas o pendientes.":"No free seats. Connections are active or pending.";
     case LinkIssue::Duplicate:return es?"Ese enlace ya se esta usando.":"That link is already in use.";
+    case LinkIssue::Privacy:return es?"Solo puente necesita un enlace privado de sala y acceso a Internet.":"Bridge only requires a private room link and Internet access.";
+    case LinkIssue::BridgeUnavailable:return es?"Puente no disponible. No se intento una conexion directa.":"Bridge unavailable. No direct connection attempted.";
     case LinkIssue::Transport:return es?"Enlace valido. No se pudo iniciar la ruta UDP. Revisa la red.":"Valid link. Could not start the UDP route. Check your network.";
     default:return es?"Enlace incompleto o alterado. Copia solo el enlace original.":"Incomplete or altered link. Copy only the original link.";
     }
@@ -476,10 +596,12 @@ void reset(){
     {
         std::lock_guard<std::mutex> guard(routes);
         liveMask=0;
+        roundRobin=0;bridgePollDue=0;
         for(int i=0;i<seats;++i)retired[i]=std::move(peers[i]);
     }
 }
 bool begin(bool asHost,bool stun,const char *input){
+    if(bridgeOnly())return reject(LinkIssue::Privacy);
     if(pending || (!asHost && active()) || (asHost && (live(host.ip) || count()>=seats-1)))return false;
     auto p=std::make_unique<LinkIce>();
     auto x=std::make_unique<Exchange>();
@@ -513,6 +635,11 @@ unsigned checkRemainingMs(){
     const unsigned elapsed=GetTickCount()-pending->checking;
     return elapsed<limit?limit-elapsed:0;
 }
+bool hostChallengeReceived(){
+    return pending && exchange && exchange->sharedCode[0] && !pending->hosting &&
+           !pending->checkFailed && pending->bridge && !pending->bridge->ready &&
+           pending->bridge->proof!=Bridge::zero;
+}
 Phase phase(){
     if(!pending)return Phase::Idle;
     auto &p=*pending;auto &x=*exchange;
@@ -522,7 +649,12 @@ Phase phase(){
             p.checkFailed=true;
             return Phase::Failed;
         }
-        if(p.bridge)pollGuestBridge(p);
+        if(p.bridge){
+            pollGuestBridge(p);
+            // Do not start a new handshake on an offline bridge. Already
+            // admitted peers keep their association during short reconnects.
+            if(!p.direct() && !p.bridge->pipe->online)return Phase::Checking;
+        }
         return p.connected()?Phase::Connected:Phase::Checking;
     }
     if(p.hosting){
@@ -667,6 +799,19 @@ bool keep(){
 }
 // The invitation's random secret binds even an open lobby to the two PCs.
 // Preserve the existing password derivation, J-PAKE and DTLS key confirmation.
+bool admissionTag(Endpoint ep,const Byte *message,Byte *out){
+    std::lock_guard<std::mutex> guard(routes);
+    auto *p=route(ep);
+    if(!p || p->established || !p->connected() || !message || !out)return false;
+    // Derive a purpose-specific MAC key. The authenticated fields contain
+    // flight, mode, server endpoint, guest nonce, room salt and release.
+    constexpr Byte label[]="NEXO-BO1/1.3.12/admission";
+    Secret key{},mac{};
+    Wipe wipe{key.data(),key.size()},clean{mac.data(),mac.size()};
+    if(!hash(p->secret,label,sizeof label-1,key) || !hash(key,message,56,mac))return false;
+    std::memcpy(out,mac.data(),28);
+    return true;
+}
 bool bindKey(Endpoint ep,Byte *key,size_t length){
     std::lock_guard<std::mutex> guard(routes);
     auto *p=route(ep);
@@ -679,7 +824,8 @@ bool bindKey(Endpoint ep,Byte *key,size_t length){
 void established(Endpoint ep){
     std::lock_guard<std::mutex> guard(routes);
     if(auto *p=route(ep)){
-        if(!p->established && p->paths.eligible && Bridge::derive(p->secret,"poll",p->paths.key)){
+        if(!p->relayOnly && !p->established && p->paths.eligible && Bridge::derive(p->secret,"poll",p->paths.key)){
+            p->localHost=sharedHost();
             p->paths.created=Bridge::clockMs();
             p->paths.account=Turn::Account::load();
         }
@@ -698,23 +844,31 @@ int receive(Endpoint &from,Byte *data,int capacity){
     ingress={};
     if(!active() || !data || capacity<1)return 0;
     std::lock_guard<std::mutex> guard(routes);
-    if(peers[0] && peers[0]->bridge)pollGuestBridge(*peers[0]);
-    else if(roomHost)pollHostRecords();
+    // A single engine pass can consume many records. Do not drain another
+    // 64/96 Web envelopes and tick all links for each UDP record it reads.
+    const auto now=Bridge::clockMs();
+    if(now>=bridgePollDue){
+        bridgePollDue=now+2;
+        if(peers[0] && peers[0]->bridge)pollGuestBridge(*peers[0]);
+        else if(roomHost)pollHostRecords();
+    }
+    const auto mask=liveMask.load();
+    const auto first=roundRobin;
     for(unsigned k=0;k<seats;++k){
-        auto i=(roundRobin+k)%seats;
+        auto i=(first+k)%seats;
         auto *p=peers[i].get();
         // A callback may complete between service() and this poll. Leave its
         // first datagram queued until the main thread admits the route.
-        if(!p || !(liveMask.load()&(1u<<i)) || !p->connected())continue;
+        if(!p || !(mask&(1u<<i)) || !p->connected())continue;
         std::lock_guard<std::mutex> lock(p->lock);
-        if(!p->used)continue;
-        auto &packet=p->ring[p->head];
-        const int length=packet.size;
-        if(length<=capacity)std::memcpy(data,packet.storage(),length);
-        p->head=(p->head+1)%64;--p->used;roundRobin=(i+1)%seats;
+        auto *packet=p->incoming.pop();
+        if(!packet)continue;
+        const int length=packet->size;
+        roundRobin=(i+1)%seats;
         if(length<=capacity){
+            std::memcpy(data,packet->storage(),length);
             from={host.ip+i,host.port};
-            ingress={from,data,unsigned(length),packet.path,packet.received,packet.control};
+            ingress={from,data,unsigned(length),packet->path,packet->received,packet->control};
             return length;
         }
     }
@@ -784,10 +938,15 @@ static bool readClipboardLink(const wchar_t *text,size_t capacity,char (&code)[m
         plain[count++]=c;
     }
     const auto *scheme=std::wcsstr(plain,L"://");
-    if(!scheme || scheme<plain+4 || std::wcsncmp(scheme-4,L"nexo",4))return reject(LinkIssue::Invalid);
+    if(!scheme)return reject(LinkIssue::Invalid);
+    constexpr size_t width=sizeof(NexoVersion::scheme)-4;
+    if(size_t(scheme-plain)<width || std::wcsncmp(scheme-width,NexoVersion::wideScheme,width)){
+        if(std::wcsstr(plain,L"nexo://") || std::wcsstr(plain,L"nexo-bo1-"))return reject(LinkIssue::Version);
+        return reject(LinkIssue::Invalid);
+    }
     if(std::wcsstr(scheme+3,L"://"))return reject(LinkIssue::Multiple);
     auto layout=[](wchar_t c){return c==L' ' || c==L'\r' || c==L'\n' || c==L'\t';};
-    auto first=scheme-4;
+    auto first=scheme-width;
     auto end=static_cast<const wchar_t*>(plain)+count;
     while(end>first && layout(end[-1]))--end;
     auto before=first;
@@ -818,6 +977,13 @@ static bool readClipboardLink(const wchar_t *text,size_t capacity,char (&code)[m
     return true;
 }
 #ifdef NEXO_TEST_KEY
+bool testOtherRecipient(const char *text,char (&out)[maxCode]){
+    Invitation other{};
+    DWORD length=sizeof other;
+    if(!parseLink(text,"join",&other,length) || length!=sizeof other)return false;
+    other.tag[0]^=1;
+    return linkText("join",&other,sizeof other,out);
+}
 bool testClipboard(const wchar_t *text,size_t length,char (&code)[maxCode]){
     return readClipboardLink(text,length,code);
 }
@@ -844,6 +1010,7 @@ bool pasteRoom(bool stun){return pasteLink(false,stun,true);}
 bool paste(bool asHost,bool stun){return pasteLink(asHost,stun,false);
 }
 static bool normalize(const char *text,char (&code)[maxCode]){
+    lastIssue=LinkIssue::Invalid;
     if(!text)return false;
     // Messaging applications can wrap long URLs across lines or enclose one
     // link in <...> or backticks. Never extract arbitrary text or multiple URLs.
@@ -857,13 +1024,21 @@ static bool normalize(const char *text,char (&code)[maxCode]){
     if(n>2 && ((code[0]=='<' && code[n-1]=='>') || (code[0]=='`' && code[n-1]=='`'))){
         std::memmove(code,code+1,n-2);n-=2;code[n]=0;
     }
-    if(!n || std::strncmp(code,"nexo://",7) || std::strstr(code+7,"://"))return false;
+    constexpr size_t width=sizeof(NexoVersion::scheme)-1;
+    code[n]=0;
+    const auto *scheme=std::strstr(code,"://");
+    if(!scheme)return reject(LinkIssue::Invalid);
+    if(std::strstr(scheme+3,"://"))return reject(LinkIssue::Multiple);
+    if(std::strncmp(code,NexoVersion::scheme,width)){
+        const bool version=!std::strncmp(code,"nexo://",7) || !std::strncmp(code,"nexo-bo1-",9);
+        return reject(version?LinkIssue::Version:LinkIssue::Invalid);
+    }
     return true;
 }
 bool joinRoom(const char *text,bool stun){
     char code[maxCode]{};
     Wipe wipe{code,sizeof code};
-    if(!normalize(text,code))return reject(LinkIssue::Invalid);
+    if(!normalize(text,code))return false;
     return connectSharedRoom(code,stun);
 }
 bool retryRoomRoute(unsigned remainingMs){
@@ -872,7 +1047,7 @@ bool retryRoomRoute(unsigned remainingMs){
     char code[maxCode]{};
     Wipe wipe{code,sizeof code};
     strcpy_s(code,exchange->sharedCode);
-    const bool stun=pending->stun;
+    const bool stun=pending->stun || pending->relayOnly;
     // Destroy the old agent (including callbacks) before using fresh ICE
     // credentials. The host still checks the original invitation and expiry.
     cancel();

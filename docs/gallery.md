@@ -1,196 +1,89 @@
-[NEXO BO1](../README.md) / Screenshot gallery
+[NEXO BO1](../README.md) / [Player guide](play.md) / Gallery
 
-# Split-screen, LAN Party and Online P2P
+# NEXO BO1 1.3.12 in pictures
 
-[Player guide](play.md) · [Guía en español](guia-1.3.2.md) · [1.3.2 release notes](release-1.3.2.md) · [Installer in 14 languages](languages.md)
+[Split-screen](#split-screen) · [LAN Party](#lan-party) · [Online P2P](#online-p2p) · [Bots](#multiplayer-bots) · [Player](#player) · [Controllers](#controllers) · [Graphics](#graphics) · [Installer](#installer)
 
-Select a screenshot to open the original file. Gameplay images come from the most recent available captures of each feature. The installer and TURN windows below are from 1.3.2.
+Select any screenshot to open the original PNG. The gameplay views come from the 1.3.12 tests. The [test results](validation-1.3.12.md) explain which network sessions ran on a single PC.
 
 ## Split-screen
 
-[![Four independent cameras on Nuketown with Player 4 aiming](media/v129/aim-four.webp)](media/v129/aim-four.webp)
+**Nuketown · Multiplayer** — Four local views share one display at 1920 × 1200. Each has its own camera, minimap and ammunition counter. The small **REC** in the upper left refers to [Player 1’s local replay](play.md#local-multiplayer-replays).
 
-[Two, three and four players](#local-matches) · [Individual cameras](gallery-1.2.9.md#individual-cameras) · [Display and audio](play.md#player-display-and-audio) · [Controller layouts](controllers.md)
+[![Four players see the house, garage, moving truck and hallway from separate viewpoints](media/v1312/nuketown-four.png)](media/v1312/nuketown-four.png)
+
+**Kino der Toten · Zombies** — Three players share the host display. A fourth player has joined over LAN. Each local view shows all four scores.
+
+[![One wide view above two smaller cameras in the Kino der Toten lobby during round one](media/v1312/kino-three.png)](media/v1312/kino-three.png)
+
+| Five · Add local players | Cuba · Single-player Campaign |
+| :---: | :---: |
+| [![Zombies split-screen lobby with three open seats on Five](media/v1312/five-lobby.png)](media/v1312/five-lobby.png) | [![Campaign in Cuba during the checkpoint test](media/v1312/cuba.png)](media/v1312/cuba.png) |
+
+[Join with a controller](play.md#join-and-choose-profiles) · [Resume Campaign](play.md#campaign-checkpoints)
 
 ## LAN Party
 
-| Multiplayer · Nuketown | Zombies · Kino der Toten |
+In Zombies, choose **LAN Party** on the TV. Guests can find a room and see the selected map before joining. In Multiplayer, open **Local → LAN Party**. [Host or join a LAN match](lan-party.md).
+
+| Find Match or Create Match | Kino der Toten · Guest lobby |
 | :---: | :---: |
-| [![Multiplayer lobby after returning from play](media/v130/mp-return.png)](media/v130/mp-return.png) | [![Zombies guest waiting for the next start](media/v130/zm-return.png)](media/v130/zm-return.png) |
+| [![Zombies LAN browser entry with Find Match selected](media/v1312/lan-party.png)](media/v1312/lan-party.png) | [![Three seats on the roster and Join Match ready](media/v1312/lan-kino.png)](media/v1312/lan-kino.png) |
 
-[Set up a LAN match](lan-party.md) · [Map selection](gallery-1.3.0.md#lan-party) · [Local keyboard](gallery-1.2.9.md#keyboard)
+## Online P2P
 
-## NEXO Online P2P
+The Multiplayer **Play** menu puts **Host Match** and **Join by Link** together. The host copies a single invitation from **F1 → Room Link**. Each guest pastes it once. [Start an Online room](play.md#nexo-online-p2p).
 
-| Host | Guest |
+| Host · Create a room | Guest · Join a room |
 | :---: | :---: |
-| [![Kino der Toten with two players ready to start](media/v130/nexo-p2p-zm-lobby.png)](media/v130/nexo-p2p-zm-lobby.png) | [![Paste Link in the Zombies menu](media/v130/nexo-p2p-bridge-join.png)](media/v130/nexo-p2p-bridge-join.png) |
+| [![Host Match highlighted under Play](media/v1312/online-host.png)](media/v1312/online-host.png) | [![Join by Link highlighted under Play](media/v1312/online-join.png)](media/v1312/online-join.png) |
 
-[Online guide and F1 route counts](play.md#automatic-connection-with-one-room-link) · [Online menus and lobbies](gallery-1.3.0.md#nexo-online-p2p)
+These captures show a private network test. The first screen reports **Private addresses only**. Friends outside that network should use **Automatic** or agree on [Bridge Only](play.md#network-options-and-privacy) before creating a fresh room. Wait for a confirmed roster after the connection check.
 
-## Windows installer
-
-| Install or update | Optional TURN access |
+| Host · Invitation hidden | Guest · Encrypted connection check |
 | :---: | :---: |
-| [![NEXO 1.3.2 path and installation actions](media/v132/en.png)](media/v132/en.png) | [![TURN configuration with empty credentials](media/v132/en-turn.png)](media/v132/en-turn.png) |
+| [![Room Link with Copy Room Link, Link Lifetime and Generate New Link](media/v1312/room-link.png)](media/v1312/room-link.png) | [![Guest verifying the encrypted connection while the countdown runs](media/v1312/online-verify.png)](media/v1312/online-verify.png) |
 
-[Install or restore](install.md) · [When to use TURN](play.md#optional-turn)
+| Radiation · NEXO P2P lobby | Team Deathmatch · Scoreboard |
+| :---: | :---: |
+| [![Two players ready in an Online lobby with Edit Game Options selected](media/v1312/online-lobby.png)](media/v1312/online-lobby.png) | [![Two players and three bots on the Radiation scoreboard with REC in the corner](media/v1312/scoreboard.png)](media/v1312/scoreboard.png) |
 
-## Earlier galleries
+## Multiplayer bots
 
-[1.3.0 · Online and LAN](gallery-1.3.0.md) · [1.2.9 · Cameras, keyboard and controllers](gallery-1.2.9.md) · [1.1.0 · Displays, sound and bots](gallery-1.1.0.md) · [1.0.4 · Pause and scoreboards](gallery-1.0.4.md) · [1.0.3 · Local layouts](gallery-1.0.3.md)
+Open **Edit Game Options → Bot Settings** in the host lobby. Team modes have separate counts. Free-for-All uses one. [Set difficulty and reserve space for friends](play.md#play-against-bots-in-multiplayer).
 
-The following reference captures use virtual controllers for repeatable input. Button diagrams illustrate the available layouts. See the [controller guide](controllers.md) for hardware support.
+| Online · Teams | LAN · Free-for-All |
+| :---: | :---: |
+| [![Three enemy bots and no friendly bots on Hardened](media/v1312/bot-settings.png)](media/v1312/bot-settings.png) | [![Four bots and Hardened difficulty in a Free-for-All match](media/v1312/ffa-bots.png)](media/v1312/ffa-bots.png) |
 
-[Opening and campaign](#opening-and-campaign) · [Lobbies](#lobbies) · [Local matches](#local-matches) · [Input switching](#input-switching) · [Gamepad settings](#gamepad-settings) · [Controller layouts](#controller-layouts) · [Preferences](#preferences)
+## Player
 
-## Opening and campaign
+Open **Settings → Player** for [per-profile records](play.md#saved-statistics) and the Multiplayer replay switch. In **My Playercard**, compare the full emblem and the saved thumbnail. The outline leaves the card background visible.
 
-The original intro, title screen and Campaign still use content from the PC installation.
+| Settings · Local Replays | My Playercard · Saved emblem |
+| :---: | :---: |
+| [![Local Replays enabled for the first local Multiplayer camera](media/v1312/player-replays.png)](media/v1312/player-replays.png) | [![A blue outline and a red anchor on the playercard and in the large preview](media/v1312/playercard.png)](media/v1312/playercard.png) |
 
-<table>
-<tr>
-<td width="50%"><a href="media/frames/intro.webp"><img src="media/thumbs/intro.webp" alt="Opening cinematic with the skip prompt" width="100%"></a><br><strong>Opening cinematic with the skip prompt</strong></td>
-<td width="50%"><a href="media/frames/title.webp"><img src="media/thumbs/title.webp" alt="Press Any Key screen" width="100%"></a><br><strong>Press Any Key screen</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/main-menu.webp"><img src="media/thumbs/main-menu.webp" alt="Main menu with a named subtitle" width="100%"></a><br><strong>Main menu with a named subtitle</strong></td>
-<td width="50%"><a href="media/frames/checkpoint.webp"><img src="media/thumbs/checkpoint.webp" alt="Campaign after the third checkpoint restoration in Cuba" width="100%"></a><br><strong>Campaign after the third checkpoint restoration in Cuba</strong></td>
-</tr>
-</table>
+## Controllers
 
-## Lobbies
+Use **Gamepad** for sensitivity, sticks and buttons. Choose **Controller Layout** to browse [17 diagrams](controllers.md) and override prompts for one connected controller.
 
-Player 1 selects the mode and map. The local roster shows seats, profiles and the button each device uses to join.
+| Gamepad settings | Controller Layout · Xbox 360 |
+| :---: | :---: |
+| [![Sensitivity, inversion and button layout in Controls](media/v1312/gamepad.png)](media/v1312/gamepad.png) | [![Four controller families and the Button HUD control below the guide](media/v1312/controller-layout.png)](media/v1312/controller-layout.png) |
 
-<table>
-<tr>
-<td width="50%"><a href="media/frames/switch.webp"><img src="media/thumbs/switch.webp" alt="Transition from the main menu to Multiplayer" width="100%"></a><br><strong>Transition from the main menu to Multiplayer</strong></td>
-<td width="50%"><a href="media/frames/mp-menu.webp"><img src="media/thumbs/mp-menu.webp" alt="Multiplayer menu and Split Screen entry" width="100%"></a><br><strong>Multiplayer menu and Split Screen entry</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/zombies-menu.webp"><img src="media/thumbs/zombies-menu.webp" alt="Zombies menu with Split Screen" width="100%"></a><br><strong>Zombies menu with Split Screen</strong></td>
-<td width="50%"><a href="media/frames/return-menu.webp"><img src="media/thumbs/return-menu.webp" alt="Return to the main menu after Multiplayer" width="100%"></a><br><strong>Return to the main menu after Multiplayer</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/join.webp"><img src="media/thumbs/join.webp" alt="Guest prompts for connected controllers" width="100%"></a><br><strong>Guest prompts for connected controllers</strong></td>
-<td width="50%"><a href="media/frames/mixed.webp"><img src="media/thumbs/mixed.webp" alt="Keyboard host with a DualShock guest" width="100%"></a><br><strong>Keyboard host with a DualShock guest</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/zombies-map.webp"><img src="media/thumbs/zombies-map.webp" alt="Zombies map selection" width="100%"></a><br><strong>Zombies map selection</strong></td>
-<td width="50%"><a href="media/frames/zombies-lobby.webp"><img src="media/thumbs/zombies-lobby.webp" alt="Four seats in the Zombies lobby" width="100%"></a><br><strong>Four seats in the Zombies lobby</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/mp-lobby-three.webp"><img src="media/thumbs/mp-lobby-three.webp" alt="Multiplayer with one seat still open" width="100%"></a><br><strong>Multiplayer with one seat still open</strong></td>
-<td width="50%"><a href="media/frames/mp-lobby.webp"><img src="media/thumbs/mp-lobby.webp" alt="Full Multiplayer lobby on Array" width="100%"></a><br><strong>Full Multiplayer lobby on Array</strong></td>
-</tr>
-</table>
+## Graphics
 
-## Local matches
+**Anti-Aliasing** offers SMAA inside the game’s graphics selector. Temporal modes expose **Sharpness**. **Motion Blur** has its own strength control. [Graphics for multiple cameras](play.md#graphics-in-split-screen).
 
-Compare the HUD and minimap positions across layouts. [Compare individual and shared pause in 1.0.4](gallery-1.0.4.md#pause-and-resume).
+| SMAA 4x · Sharpness | Motion Blur · Strength |
+| :---: | :---: |
+| [![Ultra SMAA 4x selected with sharpness at 25 percent](media/v1312/graphics.png)](media/v1312/graphics.png) | [![Medium motion blur with strength adjusted to 110 percent](media/v1312/motion-blur.png)](media/v1312/motion-blur.png) |
 
-<table>
-<tr>
-<td width="50%"><a href="media/frames/array-two.webp"><img src="media/thumbs/array-two.webp" alt="Array with two horizontal views" width="100%"></a><br><strong>Array with two horizontal views</strong></td>
-<td width="50%"><a href="media/frames/kino-two.webp"><img src="media/thumbs/kino-two.webp" alt="Kino der Toten with two horizontal views" width="100%"></a><br><strong>Kino der Toten with two horizontal views</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/array-three.webp"><img src="media/thumbs/array-three.webp" alt="Array with three players" width="100%"></a><br><strong>Array with three players</strong></td>
-<td width="50%"><a href="media/frames/kino-three.webp"><img src="media/thumbs/kino-three.webp" alt="Kino der Toten with three players" width="100%"></a><br><strong>Kino der Toten with three players</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/array-four.webp"><img src="media/thumbs/array-four.webp" alt="Array with four individual HUDs" width="100%"></a><br><strong>Array with four individual HUDs</strong></td>
-<td width="50%"><a href="media/frames/kino-four.webp"><img src="media/thumbs/kino-four.webp" alt="Kino der Toten with four players" width="100%"></a><br><strong>Kino der Toten with four players</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/v104/array-pause.webp"><img src="media/v104/array-pause.webp" alt="All four players pause Multiplayer" width="100%"></a><br><strong>All four players pause Multiplayer</strong></td>
-<td width="50%"><a href="media/v104/kino-pause.webp"><img src="media/v104/kino-pause.webp" alt="Both players pause Zombies" width="100%"></a><br><strong>Both players pause Zombies</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/training.webp"><img src="media/thumbs/training.webp" alt="Combat Training setup on Summit" width="100%"></a><br><strong>Combat Training setup on Summit</strong></td>
-<td width="50%"><a href="media/v103/mp-pause-xp.webp"><img src="media/v103/mp-pause-xp.webp" alt="Summit pause screen and XP progress bar" width="100%"></a><br><strong>Summit pause screen and XP progress bar</strong></td>
-</tr>
-</table>
+## Installer
 
-## Input switching
+[Install, repair or restore](install.md) · [All 14 languages](languages.md) · [Optional TURN settings](play.md#optional-turn)
 
-These captures follow the menu from controller to keyboard and back. The on-screen command icons change with the active input.
-
-<table>
-<tr>
-<td width="50%"><a href="media/frames/input-xbox.webp"><img src="media/thumbs/input-xbox.webp" alt="Xbox selection and back prompts" width="100%"></a><br><strong>Xbox selection and back prompts</strong></td>
-<td width="50%"><a href="media/frames/input-playstation.webp"><img src="media/thumbs/input-playstation.webp" alt="PlayStation selection and back prompts" width="100%"></a><br><strong>PlayStation selection and back prompts</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/input-keyboard.webp"><img src="media/thumbs/input-keyboard.webp" alt="Return to keyboard navigation" width="100%"></a><br><strong>Return to keyboard navigation</strong></td>
-<td width="50%"><a href="media/frames/input-settings.webp"><img src="media/thumbs/input-settings.webp" alt="PlayStation shortcuts for Gamepad and Layout" width="100%"></a><br><strong>PlayStation shortcuts for Gamepad and Layout</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/input-guide.webp"><img src="media/thumbs/input-guide.webp" alt="Controller navigation inside the diagram viewer" width="100%"></a><br><strong>Controller navigation inside the diagram viewer</strong></td>
-<td width="50%"><a href="media/frames/input-back.webp"><img src="media/thumbs/input-back.webp" alt="Return from Settings to the main menu" width="100%"></a><br><strong>Return from Settings to the main menu</strong></td>
-</tr>
-</table>
-
-## Gamepad settings
-
-[See every 1.0.3 stick and button preset](gallery-1.0.3.md#controller-layouts). The active device determines the illustration. Check the button prompts in the top-right corner. The last two examples use the Multiplayer menu.
-
-<table>
-<tr>
-<td width="50%"><a href="media/frames/pad-360.webp"><img src="media/thumbs/pad-360.webp" alt="Gamepad panel with the Xbox 360 view" width="100%"></a><br><strong>Gamepad panel with the Xbox 360 view</strong></td>
-<td width="50%"><a href="media/frames/pad-series.webp"><img src="media/thumbs/pad-series.webp" alt="Xbox Series active in Settings" width="100%"></a><br><strong>Xbox Series active in Settings</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/pad-v2.webp"><img src="media/thumbs/pad-v2.webp" alt="DualShock 4 V2 active in Settings" width="100%"></a><br><strong>DualShock 4 V2 active in Settings</strong></td>
-<td width="50%"><a href="media/frames/pad-edge.webp"><img src="media/thumbs/pad-edge.webp" alt="DualSense Edge active in Settings" width="100%"></a><br><strong>DualSense Edge active in Settings</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/mp-pad-v2.webp"><img src="media/thumbs/mp-pad-v2.webp" alt="DualShock 4 V2 in Multiplayer" width="100%"></a><br><strong>DualShock 4 V2 in Multiplayer</strong></td>
-<td width="50%"><a href="media/frames/mp-pad-ds3.webp"><img src="media/thumbs/mp-pad-ds3.webp" alt="DualShock 3 in Multiplayer" width="100%"></a><br><strong>DualShock 3 in Multiplayer</strong></td>
-</tr>
-</table>
-
-## Controller layouts
-
-Open Settings and press F1. Browse the eight pages with the arrow keys, D-pad or mouse wheel. These are the in-game diagrams.
-
-<table>
-<tr>
-<td width="50%"><a href="media/frames/xbox-360.webp"><img src="media/thumbs/xbox-360.webp" alt="Xbox 360" width="100%"></a><br><strong>Xbox 360</strong></td>
-<td width="50%"><a href="media/frames/xbox-one.webp"><img src="media/thumbs/xbox-one.webp" alt="Xbox One" width="100%"></a><br><strong>Xbox One</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/xbox-series.webp"><img src="media/thumbs/xbox-series.webp" alt="Xbox Series" width="100%"></a><br><strong>Xbox Series</strong></td>
-<td width="50%"><a href="media/frames/dualshock-3.webp"><img src="media/thumbs/dualshock-3.webp" alt="DualShock 3" width="100%"></a><br><strong>DualShock 3</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/dualshock-4.webp"><img src="media/thumbs/dualshock-4.webp" alt="DualShock 4" width="100%"></a><br><strong>DualShock 4</strong></td>
-<td width="50%"><a href="media/frames/dualshock-4-v2.webp"><img src="media/thumbs/dualshock-4-v2.webp" alt="DualShock 4 V2" width="100%"></a><br><strong>DualShock 4 V2</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/dualsense.webp"><img src="media/thumbs/dualsense.webp" alt="DualSense" width="100%"></a><br><strong>DualSense</strong></td>
-<td width="50%"><a href="media/frames/dualsense-edge.webp"><img src="media/thumbs/dualsense-edge.webp" alt="DualSense Edge" width="100%"></a><br><strong>DualSense Edge</strong></td>
-</tr>
-</table>
-
-## Preferences
-
-Graphics settings, subtitles and speaker labels can be adjusted separately. This machine exposed 180 Hz at 1920 × 1200.
-
-<table>
-<tr>
-<td width="50%"><a href="media/frames/settings.webp"><img src="media/thumbs/settings.webp" alt="Settings shortcuts for F1 and F2" width="100%"></a><br><strong>Settings shortcuts for F1 and F2</strong></td>
-<td width="50%"><a href="media/frames/graphics.webp"><img src="media/thumbs/graphics.webp" alt="Graphics, display mode and refresh rate" width="100%"></a><br><strong>Graphics, display mode and refresh rate</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/game.webp"><img src="media/thumbs/game.webp" alt="Subtitles, speaker names and Skip Cinematics" width="100%"></a><br><strong>Subtitles, speaker names and Skip Cinematics</strong></td>
-<td width="50%"><a href="media/frames/speaker-off.webp"><img src="media/thumbs/speaker-off.webp" alt="Subtitles on with speaker names off" width="100%"></a><br><strong>Subtitles on with speaker names off</strong></td>
-</tr>
-<tr>
-<td width="50%"><a href="media/frames/subtitles-off.webp"><img src="media/thumbs/subtitles-off.webp" alt="Subtitles disabled" width="100%"></a><br><strong>Subtitles disabled</strong></td>
-<td width="50%"><a href="media/frames/speaker-on.webp"><img src="media/thumbs/speaker-on.webp" alt="Speaker names enabled again" width="100%"></a><br><strong>Speaker names enabled again</strong></td>
-</tr>
-</table>
-
-[Player guide](play.md) · [Windows installation](install.md) · [Artwork credits](credits.md)
+| English | Español |
+| :---: | :---: |
+| [![Windows installer in English with local game detection](media/v1312/en.png)](media/v1312/en.png) | [![Instalador en español con la ruta del ejecutable seleccionado](media/v1312/es.png)](media/v1312/es.png) |

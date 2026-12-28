@@ -1,10 +1,10 @@
-[Nexo BO1](../README.md) / [Release 1.1.0](release-1.1.0.md) / Verification
+[Nexo BO1](../README.md) / [Release 1.1.0](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/release-1.1.0.md) / Verification
 
 # Nexo BO1 1.1.0 · Test coverage
 
 ## Package and game runs
 
-The Windows build used the pinned OpenBLOPS-NX revision and 29 ordered patches. The SHA-256 digests of the launcher and both modules in the test installation matched the release build. The following game runs used virtual SDL controllers on Windows at 1920 × 1200. [Full frames](gallery-1.1.0.md).
+The Windows build used the pinned OpenBLOPS-NX revision and 29 ordered patches. The SHA-256 digests of the launcher and both modules in the test installation matched the release build. The following game runs used virtual SDL controllers on Windows at 1920 × 1200. [Full frames](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/gallery-1.1.0.md).
 
 | Scenario | Observed result |
 | --- | --- |
@@ -24,11 +24,11 @@ The test server supplied normal Spy Plane, fast Spy Plane, Blackbird and off sta
 | P3 | 0.125 | 0.250 | 0.125 | 0 | 9 |
 | P4 | 0.125 | 0.250 | 0.125 | 0 | 9 |
 
-Values are median fractions of a sweep per sample, approximately 500 ms apart. The test measures the clock and state transitions. [Nuketown capture](media/v110/mp-hud.webp). Live activation of every killstreak, enemy-team counter-spy effects, deployable sensors and every combination of vehicle, equipment, perk and game mode remain outside this test.
+Values are median fractions of a sweep per sample, approximately 500 ms apart. The test measures the clock and state transitions. [Nuketown capture](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/media/v110/mp-hud.webp). Live activation of every killstreak, enemy-team counter-spy effects, deployable sensors and every combination of vehicle, equipment, perk and game mode remain outside this test.
 
 ## HUD rendering
 
-The renderer logged a 512 × 1024 game font page filtered to 1024 × 2048, a 16 × 16 firing marker filtered to 32 × 32 and the new Revive artwork at 90 pixels. The four SVG/PNG pairs have separate [artwork previews](gallery-1.1.0.md#hud-artwork). The gallery's 28 lossless game frames and 14 installer frames were decoded and compared with their sources in RGB.
+The renderer logged a 512 × 1024 game font page filtered to 1024 × 2048, a 16 × 16 firing marker filtered to 32 × 32 and the new Revive artwork at 90 pixels. The four SVG/PNG pairs have separate [artwork previews](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/gallery-1.1.0.md#hud-artwork). The gallery's 28 lossless game frames and 14 installer frames were decoded and compared with their sources in RGB.
 
 The SMAA-inspired pass operates on selected textures. It does not apply full-screen SMAA. The native cache accepts up to 80 small HUD textures and six font pages. Eligible textures must use a supported material and managed 2D image. Other assets retain the game's own rendering. Final sharpness depends on the source, viewport and output scaling. Tests sampled specific sizes and scenes.
 
@@ -40,7 +40,7 @@ Earlier development runs measured 8.69 seconds from Multiplayer boot to ready in
 
 ## Displays, audio and input
 
-Earlier tests in this release cycle used a laptop display and a Samsung TV in extended mode, with the default Realtek headphones and HDMI playback. [Monitor and TV frames](gallery-1.1.0.md#two-displays). Earlier two- and four-seat Multiplayer runs kept the group across a map change to Array.
+Earlier tests in this release cycle used a laptop display and a Samsung TV in extended mode, with the default Realtek headphones and HDMI playback. [Monitor and TV frames](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/gallery-1.1.0.md#two-displays). Earlier two- and four-seat Multiplayer runs kept the group across a map change to Array.
 
 The [distance checker](../tools/tests/check_player_distance.py) passed on both recorded mixer traces. Each trace covered nine sound cases at five positions for two listeners, 90 measurements per mode. One live grenade produced a direct gain of 0.818 at 228 game units and 0.082 at 2,250 units on the second output. These are internal mixer values. They do not measure room volume, TV processing or subjective loudness.
 

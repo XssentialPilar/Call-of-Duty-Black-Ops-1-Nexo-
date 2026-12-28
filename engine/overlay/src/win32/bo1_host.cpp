@@ -2,11 +2,13 @@
 #include <windows.h>
 #include <cwchar>
 #include <cstring>
+#include "bo1_images.h"
 
 // One PC entry point. Each process owns just one engine and its C runtime.
 // Modules are never unloaded during a game, including during shutdown.
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
 {
+    if(!NexoImages::harden())return 4;
     wchar_t path[MAX_PATH]{};
     const DWORD n=GetModuleFileNameW(nullptr,path,MAX_PATH);
     if (!n || n>=MAX_PATH) return 1;
@@ -19,6 +21,16 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
     // directory remains the game root for main, zone, video and localization.
     // The stable entry point may have a different name on disk.
     if (wcscat_s(path,L"\\NexoBO1")) return 1;
+    NexoImages::VerifiedFiles verified;
+    if(!verified.open(path)){
+        if(!GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0))
+            MessageBoxW(nullptr,L"Unable to verify the NexoBO1 libraries. Close the game and repair this installation with the matching NEXO installer.",
+                        L"NEXO BO1",MB_OK|MB_ICONERROR);
+        return 5;
+    }
+    if(!SetEnvironmentVariableW(L"NEXO_VERIFIED_AUDIO",verified.spatialOK?L"1":L"0"))return 5;
+    if(!std::strcmp(args,"--verify-audio") && GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0))
+        return verified.spatialOK?0:6;
     const wchar_t *module=mp ? L"\\BO1-Multiplayer.dll" : L"\\BO1-Story.dll";
     if (std::wcslen(path)+std::wcslen(module)>=MAX_PATH) return 1;
     wcscat_s(path,module);
@@ -28,7 +40,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
     auto run=image ? reinterpret_cast<Entry>(GetProcAddress(image,"BO1_RunLocal")) : nullptr;
     using Version=unsigned (__cdecl *)();
     auto version=image ? reinterpret_cast<Version>(GetProcAddress(image,"BO1_RuntimeVersion")) : nullptr;
-    if (!run || !version || version()!=(mp?0x01030202u:0x01030201u)) {
+    if (!run || !version || version()!=(mp?0x01030C02u:0x01030C01u)) {
         if (!mp && !GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0))
             MessageBoxW(nullptr,L"No se pudo cargar el modo local. Verifica NexoBO1 y las dependencias con el instalador.",
                         L"Call of Duty: Black Ops",MB_OK|MB_ICONERROR);

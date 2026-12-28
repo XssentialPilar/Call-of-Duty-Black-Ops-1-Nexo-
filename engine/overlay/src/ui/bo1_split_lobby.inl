@@ -59,9 +59,18 @@ static void splitLayout(LobbyCopy &copy,bool lan)
             r.w=-80.f-mpActionX;
             r.h=LobbyMetrics::actionHeight;
             // Remove server setup, its hit tests and focus targets only in this copy.
-            if (old==113 || (lan && old==174)) continue;
+            if (old==113) continue;
             if (old==174 || old==191 || old==96) {
-                const int row=(old==174?0:old==96?1:2)-(lan?1:0);
+                const int row=old==174?0:old==96?1:2;
+                if(lan && old==174){
+                    // Host-only copy. The inherited Server Settings gates
+                    // do not describe a NEXO room, especially after re-entry.
+                    it->visibleExp={};it->forecolorAExp={};
+                    it->showBits=0;it->hideBits=~0ULL;
+                    it->dvarTest=it->enableDvar=nullptr;it->dvarFlags=0;
+                    if(it->type==3 && HasAction(it,"open openblops_bot_settings"))
+                        it->window.staticFlags&=~0x100000;
+                }
                 if (old==96) {
                     copy.copies.emplace_back();
                     CopyItem(copy.copies.back(),it,&copy.menu,0);
@@ -107,7 +116,7 @@ static void splitLayout(LobbyCopy &copy,bool lan)
         main.push_back(it);
         settings.push_back(it);
     }
-    if ((!lan && options[0].empty()) || options[1].empty()) return;
+    if (options[0].empty() || options[1].empty()) return;
     for(auto &group:options) settings.insert(settings.end(),group.begin(),group.end());
     auto material=[](const char *key) {
         return DB_FindXAssetHeader(ASSET_TYPE_MATERIAL,const_cast<char *>(key),false,0).material;

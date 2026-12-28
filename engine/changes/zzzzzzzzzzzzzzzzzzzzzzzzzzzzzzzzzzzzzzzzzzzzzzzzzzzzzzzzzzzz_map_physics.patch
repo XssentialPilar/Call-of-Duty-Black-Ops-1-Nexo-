@@ -1,0 +1,630 @@
+diff --git a/src/physics/phys_gjk.cpp b/src/physics/phys_gjk.cpp
+--- a/src/physics/phys_gjk.cpp
++++ b/src/physics/phys_gjk.cpp
+@@ -1,3 +1,4 @@
++#include "bo1_contact.h"
+ #include "phys_gjk.h"
+ #include <bgame/bg_slidemove.h>
+ #include "phys_assert.h"
+@@ -490,6 +491,8 @@
+             + m_support_dir.y * m_support_dir.y
+             + m_support_dir.z * m_support_dir.z;
+ 
++        if (!NexoContact::finite(m_upper_dist_sq))return GJK_INVALID;
++
+         // After the first iteration, if |v|^2 has dropped below the
+         // penetration threshold, the simplex effectively wraps the origin.
+         if (m_gjk_iter != 0 && m_gjk_pen_thresh_sq > m_upper_dist_sq)
+@@ -542,6 +545,7 @@
+         };
+ 
+ 
++        if (!NexoContact::bounded(w))return GJK_INVALID;
+         // -------- 6. Separation / lower-bound update -------------------------
+         // v . w is the signed support along the current search direction.
+         // If positive, we have new evidence the shapes are separated and can
+@@ -691,6 +695,7 @@
+         {
+             // Compute ||support_dir||^2
+             this->m_upper_dist_sq = AbsSquared(this->m_support_dir);
++            if (!NexoContact::finite(m_upper_dist_sq))return GJK_INVALID;
+ 
+             if (this->m_gjk_iter != 0)
+             {
+@@ -771,6 +776,7 @@
+                 (m_a_verts[new_index].z - m_b_verts[new_index].z) - m_gjk_origin.z
+             };
+ 
++            if (!NexoContact::bounded(w))return GJK_INVALID;
+             // v_dot_w = dot(support_dir, w)
+             float support_dot_w = this->m_support_dir.x * w.x
+                                 + this->m_support_dir.y * w.y
+@@ -1010,6 +1016,7 @@
+     phys_gjk_info::get_initial_support_dir(&initial_support_dir, d);
+ 
+     // seems to be some kind of valid number check
++    if (!NexoContact::bounded(initial_support_dir))return GJK_INVALID;
+     iassert((initial_support_dir.GetX() == initial_support_dir.GetX() 
+         && initial_support_dir.GetY() == initial_support_dir.GetY() 
+         && initial_support_dir.GetZ() == initial_support_dir.GetZ()));
+@@ -1021,14 +1028,7 @@
+     else
+         retv = phys_gjk_info::gjk(d, &initial_support_dir, false);
+ 
+-    if (retv == GJK_INVALID)
+-    {
+-        iassert(retv != GJK_INVALID);
+-        iassert(retv == GJK_SEPARATED || retv == GJK_VALID);
+-
+-        return retv;
+-    }
+-
++    if (retv == GJK_INVALID)return retv;
+     if (retv != GJK_PENETRATING)
+     {
+         if ((unsigned int)retv < GJK_PENETRATING)
+@@ -1057,7 +1057,7 @@
+ 
+     float support_dir_sq = AbsSquared(support_dir);
+ 
+-    if (support_dir_sq < 0.0000000099999991f)
++    if (!NexoContact::finite(support_dir_sq) || support_dir_sq < 0.0000000099999991f)
+     {
+         float init_sq = initial_support_dir.x * initial_support_dir.x
+             + initial_support_dir.y * initial_support_dir.y
+@@ -1066,7 +1066,7 @@
+         if (init_sq < 0.0000000099999991f)
+         {
+             // Both degenerate — fatal
+-            iassert(0); // "initial support dir invalid." line 0x820
++            // Neither the separation nor the initial direction can seed GJK.
+             return GJK_INVALID;
+         }
+ 
+@@ -1093,6 +1093,7 @@
+         w.y = a_vert.y - b_vert.y;
+         w.z = a_vert.z - b_vert.z;
+ 
++        if (!NexoContact::bounded(w))return GJK_INVALID;
+         iassert((w.GetX() == w.GetX() && w.GetY() == w.GetY() && w.GetZ() == w.GetZ()));
+ 
+         float support_dir_len = sqrt(support_dir_sq);
+@@ -1105,7 +1106,9 @@
+         this->m_gjk_origin.y = support_dir.y * scale;
+         this->m_gjk_origin.z = support_dir.z * scale;
+ 
+-        if (phys_gjk_info::gjk(d, &support_dir, iters > 1) == GJK_PENETRATING)
++        auto refined=phys_gjk_info::gjk(d, &support_dir, iters > 1);
++        if (refined==GJK_INVALID)return refined;
++        if (refined == GJK_PENETRATING)
+         {
+             tlWarning("gjk has possibly failed.");
+ 
+@@ -1117,7 +1120,9 @@
+ 
+             d->gjk_ci->m_flags &= ~8u;
+ 
+-            if (phys_gjk_info::gjk(d, &support_dir, 0) == GJK_PENETRATING)
++            refined=phys_gjk_info::gjk(d, &support_dir, false);
++            if (refined==GJK_INVALID)return refined;
++            if (refined == GJK_PENETRATING)
+                 break;
+         }
+ 
+@@ -1125,6 +1130,7 @@
+ 
+         support_dir_sq = AbsSquared(support_dir);
+ 
++        if (!NexoContact::usable(support_dir_sq))return GJK_INVALID;
+         iassert(AbsSquared(support_dir) >= m_gjk_pen_thresh_sq);
+ 
+         float conv = 1.0f - SEP_CONV_THRESH;
+@@ -1191,18 +1197,10 @@
+ 
+     retv = phys_gjk_info::collide(d);
+ 
+-    if ( retv == GJK_INVALID )
+-    {
+-        iassert(0); // "phys_gjk failed"
+-        if (d->gjk_ci)
+-        {
+-            d->gjk_ci->m_flags |= 1u;
+-            d->gjk_ci->m_flags &= ~4u;
+-            d->gjk_ci->m_flags &= ~8u;
+-        }
++    if (retv == GJK_INVALID) {
++        gjk_cache_update_invalid(d);
+         return 0;
+     }
+-
+     if (retv == GJK_SEPARATED)
+     {
+         phys_gjk_info::gjk_cache_update_test_only_valid(d);
+@@ -1244,13 +1242,16 @@
+         }
+         else
+         {
+-            iassert(m_w_set < 15 && m_w_set > 0);
+-
+-            phys_gjk_info::comp_closest_points(this->m_w_set, &this->cg1_cinfo_loc.m_p1, &this->cg1_cinfo_loc.m_p2);
+-            phys_gjk_info::comp_v(this->m_w_set, &this->cg1_cinfo_loc.m_n);
+-
+-            //phys_vec3::operator/=(&this->cg1_cinfo_loc.m_n, v14);
+-            this->cg1_cinfo_loc.m_n /= Vec3Length(&this->cg1_cinfo_loc.m_n.x);
++            if(m_w_set<1 || m_w_set>=15 ||
++               !comp_closest_points(m_w_set,&cg1_cinfo_loc.m_p1,&cg1_cinfo_loc.m_p2)){
++                gjk_cache_update_invalid(d);
++                return 0;
++            }
++            comp_v(m_w_set,&cg1_cinfo_loc.m_n);
++            if(!NexoContact::normalize(cg1_cinfo_loc.m_n)){
++                gjk_cache_update_invalid(d);
++                return 0;
++            }
+ 
+             this->cg1_cinfo_loc.m_p1.x -= (this->cg1_cinfo_loc.m_n.x * d->cg1_radius);
+             this->cg1_cinfo_loc.m_p1.y -= (this->cg1_cinfo_loc.m_n.y * d->cg1_radius);
+@@ -1260,6 +1261,10 @@
+             this->cg1_cinfo_loc.m_p2.y += (this->cg1_cinfo_loc.m_n.y * d->cg2_radius);
+             this->cg1_cinfo_loc.m_p2.z += (this->cg1_cinfo_loc.m_n.z * d->cg2_radius);
+ 
++            if(!NexoContact::bounded(cg1_cinfo_loc.m_p1) || !NexoContact::bounded(cg1_cinfo_loc.m_p2)){
++                gjk_cache_update_invalid(d);
++                return 0;
++            }
+             phys_gjk_info::gjk_cache_update_colliding(d);
+             return 1;
+         }
+@@ -1322,7 +1327,7 @@
+     return result;
+ }
+ 
+-void phys_gjk_info::comp_closest_points(int w_set, phys_vec3 *a, phys_vec3 *b)
++bool phys_gjk_info::comp_closest_points(int w_set, phys_vec3 *a, phys_vec3 *b)
+ {
+     phys_gjk_info::phys_gjk_set_info *set_info; // eax
+     float inv_lambda_sum; // [esp-8h] [ebp-14h]
+@@ -1390,7 +1395,7 @@
+         lambda_sum += set_info->m_lamda[3];
+     }
+ 
+-    iassert(lambda_sum >= 0.0f);
++    if (!NexoContact::finite(lambda_sum) || lambda_sum<=0.0f)return false;
+     inv_lambda_sum = 1.0 / lambda_sum;
+ 
+     a->x = a->x * inv_lambda_sum;
+@@ -1400,6 +1405,7 @@
+     b->x = b->x * inv_lambda_sum;
+     b->y = b->y * inv_lambda_sum;
+     b->z = b->z * inv_lambda_sum;
++    return NexoContact::bounded(*a) && NexoContact::bounded(*b);
+ }
+ 
+ const phys_vec3 *phys_gjk_info::get_initial_support_dir(
+@@ -1492,7 +1498,7 @@
+         d->gjk_ci->m_support_dir = world_support_dir;
+ 
+         phys_vec3 b_normal;
+-        phys_multiply(&b_normal, &this->cg2_to_cg1_xform, &this->cg1_cinfo_loc.m_n);
++        phys_inv_multiply(&b_normal, &this->cg2_to_cg1_xform, &this->cg1_cinfo_loc.m_n);
+ 
+         phys_vec3 a_normal; 
+         a_normal.x = -this->cg1_cinfo_loc.m_n.x;
+diff --git a/src/physics/phys_gjk.h b/src/physics/phys_gjk.h
+--- a/src/physics/phys_gjk.h
++++ b/src/physics/phys_gjk.h
+@@ -1018,7 +1018,7 @@
+     gjk_retval_e collide(const phys_gjk_input *d);
+     char phys_collide_do_gjk_collide(const phys_gjk_input *d);
+     int compress_verts(char w_set);
+-    void comp_closest_points(int w_set, phys_vec3 *a, phys_vec3 *b);
++    bool comp_closest_points(int w_set, phys_vec3 *a, phys_vec3 *b);
+     void gjk_cache_update_invalid(const phys_gjk_input *d);
+     const phys_vec3 *get_initial_support_dir(phys_vec3 *result, const phys_gjk_input *d);
+     void gjk_cache_update_test_only_valid(const phys_gjk_input *d);
+diff --git a/src/physics/phys_gjk_sep_dir.cpp b/src/physics/phys_gjk_sep_dir.cpp
+--- a/src/physics/phys_gjk_sep_dir.cpp
++++ b/src/physics/phys_gjk_sep_dir.cpp
+@@ -380,11 +380,11 @@
+ 
+         input->gjk_cg1->support(dir, &aVert, &dummy);
+ 
+-        // -dir is in cg1's frame; rotate it through cg2_to_cg1_xform before
++        // -dir is in cg1's frame; apply the inverse rotation before
+         // querying cg2->support so the support point is taken in the right direction.
+         phys_vec3 negDir(-dir.x, -dir.y, -dir.z);
+         phys_vec3 dirInCg2;
+-        phys_multiply(&dirInCg2, &info->cg2_to_cg1_xform, &negDir);
++        phys_inv_multiply(&dirInCg2, &info->cg2_to_cg1_xform, &negDir);
+ 
+         phys_vec3 bLocal;
+         input->gjk_cg2->support(dirInCg2, &bLocal, &dummy);
+diff --git a/src/physics/phys_collision.cpp b/src/physics/phys_collision.cpp
+--- a/src/physics/phys_collision.cpp
++++ b/src/physics/phys_collision.cpp
+@@ -1,3 +1,4 @@
++#include "bo1_contact.h"
+ #include "phys_collision.h"
+ #include <atomic>
+ #include "phys_collision_multithreaded.h"
+@@ -620,6 +621,10 @@
+     // -----------------------------------------------------------------------
+     phys_vec3 *contact_n = &gjk_info->cg1_cinfo_loc.m_n;
+  
++    if (!NexoContact::normal(*contact_n) ||
++        !NexoContact::bounded(gjk_info->cg1_cinfo_loc.m_p1) ||
++        !NexoContact::bounded(gjk_info->cg1_cinfo_loc.m_p2))return;
++
+     // Save original p1/p2 before nudging them apart along the normal
+     phys_vec3 p1_orig = gjk_info->cg1_cinfo_loc.m_p1;
+     phys_vec3 p2_orig = gjk_info->cg1_cinfo_loc.m_p2;
+@@ -741,7 +746,11 @@
+                 && !(this->cman1.m_list_contact_point_count == 2 && this->cman2.m_list_contact_point_count == 2))
+             {
+                 this->intersect_poly_poly();
+-                full_manifold = (this->m_contact_point_count > 0);
++                const float plane1=contact_n->dot(cman1.m_feature_normal);
++                const float plane2=contact_n->dot(cman2.m_feature_normal);
++                full_manifold = m_contact_point_count>0 && m_list_isect_point &&
++                    NexoContact::finite(plane1) && NexoContact::finite(plane2) &&
++                    fabsf(plane1)>1e-7f && fabsf(plane2)>1e-7f;
+             }
+         }
+     }
+diff --git a/src/physics/phys_contact_manifold.cpp b/src/physics/phys_contact_manifold.cpp
+--- a/src/physics/phys_contact_manifold.cpp
++++ b/src/physics/phys_contact_manifold.cpp
+@@ -1,3 +1,4 @@
++#include "bo1_contact.h"
+ #include "phys_contact_manifold.h"
+ #include <tl/tl_system.h>
+ 
+@@ -855,6 +856,12 @@
+     float v100; // [esp+30h] [ebp-10h]
+     float v101; // [esp+30h] [ebp-10h]
+ 
++    // The caller already falls back to the validated closest-point contact
++    // when fewer than two vertices survive. Never project onto a zero plane.
++    if (!NexoContact::normal(m_feature_hitn)){
++        m_list_mesh_point_count=0;
++        return;
++    }
+     if ( !this->m_list_mesh_point
+         && _tlAssert("source/phys_contact_manifold.cpp", 49, "m_list_mesh_point != NULL", "") )
+     {
+@@ -990,13 +997,13 @@
+                         v28 = v63;
+                         best_cos_sqa = v63 * v63 + v55 * v55 + v59 * v59;
+                         v29 = best_cos_sqa;
+-                        if ( best_cos_sqa > 0.000011559999 )
++                        if ( NexoContact::finite(best_cos_sqa) && best_cos_sqa > 0.000011559999 )
+                         {
+                             best_cos_sqb = this->m_feature_hitn.y * v27 + v26 * this->m_feature_hitn.x + this->m_feature_hitn.z * v28;
+                             v30 = best_cos_sqb;
+                             best_cos_sqc = best_cos_sqb * best_cos_sqb;
+                             best_cos_sq = best_cos_sqc / v29;
+-                            if ( dot_p_fn < (double)best_cos_sq )
++                            if ( NexoContact::finite(best_cos_sq) && dot_p_fn < (double)best_cos_sq )
+                             {
+                                 v31 = 1;
+                                 if ( v30 < 0.0 )
+@@ -1132,12 +1139,9 @@
+                 + this->m_feature_normal.x * this->m_feature_normal.x
+                 + this->m_feature_normal.z * this->m_feature_normal.z;
+         v38 = v78;
+-        if ( v78 <= 0.0 )
+-        {
+-            if ( _tlAssert("source/phys_contact_manifold.cpp", 132, "nfeature_normal_sq > 0.0f", "") )
+-                __debugbreak();
+-            v12 = 0.0;
+-            v38 = v78;
++        if (!NexoContact::usable(v78)){
++            m_list_mesh_point_count=0;
++            return;
+         }
+         v39 = this->m_list_sorted_mesh_point;
+         v40 = v39;
+@@ -1178,11 +1182,7 @@
+     v69 = this->m_feature_normal.y * this->m_feature_normal.y
+             + this->m_feature_normal.x * this->m_feature_normal.x
+             + this->m_feature_normal.z * this->m_feature_normal.z;
+-    if ( v12 >= v69 )
+-    {
+-        if ( _tlAssert("source/phys_contact_manifold.cpp", 149, "AbsSquared(m_feature_normal) > 0.0f", "") )
+-            __debugbreak();
+-    }
++    if (!NexoContact::usable(v69))m_list_mesh_point_count=0;
+ }
+ 
+ void __thiscall phys_contact_manifold::generate_convex_poly(const phys_mat44 *contact_mat)
+diff --git a/src/physics/phys_colgeom.cpp b/src/physics/phys_colgeom.cpp
+--- a/src/physics/phys_colgeom.cpp
++++ b/src/physics/phys_colgeom.cpp
+@@ -1,3 +1,4 @@
++#include "bo1_contact.h"
+ #include "phys_colgeom.h"
+ 
+ #include <xanim/xmodel_utils.h>
+@@ -271,6 +272,7 @@
+          + (float)(v9 * this->m_feature_hitn.z);
+     v5 = v6 * v6;
+     v4 = (float)((float)(orth_dist_sq * orth_dist_sq) + (float)(orth_dist * orth_dist)) + (float)(v9 * v9);
++    if (!NexoContact::finite(v4) || !NexoContact::finite(v5))return;
+     if ( this->m_feature_distance_eps >= v6 || (float)(v4 * this->m_sin_feautre_angular_eps_sq) >= v5 )
+     {
+         mp = (contact_manifold_mesh_point *)this->m_allocator->fast_allocate(32, g_contact_manifold_error_msg);
+@@ -563,7 +565,7 @@
+ {
+     unsigned int unique_id; // eax
+ 
+-    if (brush->numsides)
++    if (NexoContact::hasHull(*brush))
+     {
+         gjk_brush_t *obj; // [esp-Ch] [ebp-CCh]
+ 
+@@ -657,11 +659,16 @@
+     for ( i = 0; i < index_count; ++i )
+     {
+         p_x = &cache_info->m_indices[i].x;
++        unsigned index;
++        std::memcpy(&index,p_x,sizeof index);
++        // A stale warm start may never index outside this shape. A valid
++        // vertex is a legal seed; the support search recomputes the simplex.
++        if(index>=unsigned(nverts))index=0;
+         v7 = &simplex_inds[i];
+-        v7->x = *p_x;
++        std::memcpy(&v7->x,&index,sizeof index);
+         v7->y = p_x[1];
+         v7->z = p_x[2];
+-        Phys_Vec3ToNitrousVec((float *)this->verts[*(unsigned int *)p_x], &simplex_verts[i]);
++        Phys_Vec3ToNitrousVec(this->verts[index], &simplex_verts[i]);
+     }
+ }
+ 
+diff --git a/src/physics/phys_main.cpp b/src/physics/phys_main.cpp
+--- a/src/physics/phys_main.cpp
++++ b/src/physics/phys_main.cpp
+@@ -3879,6 +3879,41 @@
+ 
+ dynent_hit dynent_hits[10];
+ int num_dynent_hits;
++
++#ifdef KISAK_MP
++// Once per full map teardown, after the client and server have both
++// released their handles. A brush borrows its vertex array from the zone.
++// A surviving body or warm start must not follow that array into a new map.
++void Phys_EndMPMap()
++{
++    if(!physInited)return;
++    Sys_EnterCriticalSection(CRITSECT_PHYSICS);
++    gImpulseCacheNum=0;
++    num_dynent_hits=0;
++    num_destructible_hits=0;
++    extern void DynEntPieces_EndMPMap();
++    DynEntPieces_EndMPMap();
++    int released=0,brushes=0;
++    for(int world=0;world<3;++world){
++        auto &owners=physGlob.objects_by_world[world];
++        while(auto *body=owners.m_first){
++            for(auto *g=body->m_gjk_geom_list.m_first_geom;g;g=g->m_next_geom)
++                if(g->get_type()==GJK_BRUSH)++brushes;
++            // References from local views and the server have all expired.
++            // Use the normal destructor for contacts, broad phase and shapes.
++            body->refcount=1;
++            Phys_ObjDestroy(world,reinterpret_cast<intptr_t>(body));
++            ++released;
++        }
++    }
++    if(G_BPM){
++        G_BPM->g_phys_gjk_cache_system.shutdown();
++        G_BPM->g_bpei_database.purge_database();
++    }
++    Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
++    Com_Printf(15,"MP map physics retired bodies=%d brushes=%d\n",released,brushes);
++}
++#endif
+ void __cdecl process_dynent_hits()
+ {
+     DynEntityPose *dynEntPose; // [esp+4h] [ebp-2Ch]
+@@ -3933,7 +3968,7 @@
+     {
+         if (DynEnt_GetEntityProps(dynEntDef->type)->usePhysics)
+             DynEntCl_CreatePhysObj(dynEntDef, dynEntClient, &dynEntPose->pose);
+-        else
++        else if (num_dynent_hits < int(sizeof(dynent_hits)/sizeof(dynent_hits[0])))
+             dynent_hits[num_dynent_hits++].absId = DynEnt_GetClientAbsId(dynEntId, drawType);
+     }
+ }
+diff --git a/src/DynEntity/DynEntity_pieces.cpp b/src/DynEntity/DynEntity_pieces.cpp
+--- a/src/DynEntity/DynEntity_pieces.cpp
++++ b/src/DynEntity/DynEntity_pieces.cpp
+@@ -18,6 +18,17 @@
+ int numPieces;
+ 
+ BreakablePiece g_breakablePieces[100];
++
++#ifdef KISAK_MP
++void DynEntPieces_EndMPMap()
++{
++    while(numPieces>0){
++        auto &piece=g_breakablePieces[--numPieces];
++        if(piece.active && piece.physObjId)Phys_ObjDestroy(0,piece.physObjId);
++        piece={};
++    }
++}
++#endif
+ 
+ void __cdecl DynEntPieces_RegisterDvars()
+ {
+diff --git a/src/qcommon/common.cpp b/src/qcommon/common.cpp
+--- a/src/qcommon/common.cpp
++++ b/src/qcommon/common.cpp
+@@ -4309,6 +4309,10 @@
+     com_codeTimeScale = 1.0f;
+     CL_ShutdownHunkUsers();
+     SV_ShutdownGameProgs();
++#ifdef KISAK_MP
++    extern void Phys_EndMPMap();
++    Phys_EndMPMap();
++#endif
+     Com_ShutdownDObj();
+     DObjShutdown();
+     XAnimShutdown();
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1104,6 +1104,32 @@
+     if (!scenario) return;
+ #ifdef BO1_LOCAL_MODULES
+     if (!BO1_DisplayReady()) return;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if(std::getenv("NEXO_QA_POV")){
++        static bool queued=false,done=false;
++        static DWORD entered=0;
++        if(!queued && Named(name,"main_text")){
++            const char *token=std::getenv("NEXO_QA_POV");
++            if(strncmp(token,"nexo_",5) || strlen(token)>62 || strspn(token,"0123456789_abcdefghijklmnopqrstuvwxyz")!=strlen(token))
++                N4_TestFailure("invalid POV QA name");
++            else {queued=true;Cbuf_AddText(0,va("demo %s\n",token));}
++        }
++        if(!done && queued && clients && clients[0].snap.valid &&
++           CL_GetLocalClientConnectionState(0)==CA_ACTIVE && CL_GetLocalClientConnection(0)->demoplaying){
++            if(!entered)entered=GetTickCount();
++            if(GetTickCount()-entered>(std::getenv("NEXO_QA_POV_END")?16000u:4000u)){
++                done=true;BO1_CaptureMenu("local_replay");
++                BO1_Trace("PASS local POV replay");
++                if(!std::getenv("NEXO_QA_POV_END"))Cbuf_AddText(0,"wait 8; quit\n");
++            }
++        }
++        if(done && std::getenv("NEXO_QA_POV_END") && Named(name,"main_text") &&
++           CL_GetLocalClientConnectionState(0)==CA_DISCONNECTED){
++            BO1_Trace("PASS local POV end");Cbuf_AddText(0,"wait 8; quit\n");done=false;
++        }
++        return;
++    }
++#endif
+ #ifdef KISAK_SP
+     if (std::getenv("BO1_QA_CUBA")) {
+         static bool started=false, captured=false, paused=false, resumed=false;
+@@ -1111,7 +1137,7 @@
+         if(!started && Named(name,"main_text")) {
+             started=true;
+             BO1_Trace("campaign test start");
+-            Cbuf_AddText(0,"spmap cuba\n");
++            Cbuf_AddText(0,std::getenv("NEXO_QA_CHECKPOINT_REOPEN")?"loadgame_continue\n":"spmap cuba\n");
+         }
+         if(started && clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE &&
+            Named(Dvar_GetString("mapname"),"cuba")){
+@@ -1401,12 +1427,12 @@
+                         BO1_Trace("PASS two distinct game Playercards by native slot");
+                         confirmed=true;captureTime=now;
+                     }
+-                }else if(captureTime && now-captureTime>3500){
++                }else if(captureTime && now-captureTime>3500 && (!std::getenv("NEXO_QA_RANKS") || now-captureTime>19000)){
+                     static unsigned phase=0;
+                     if(phase==0)Cbuf_AddText(0,"+scores\n");
+                     if(phase==1)BO1_CaptureMenu("card_scores");
+                     if(phase==2)Cbuf_AddText(0,"-scores\n");
+-                    captureTime=++phase<3?now:0;
++                    captureTime=++phase<3?(std::getenv("NEXO_QA_RANKS")?now-18000u:now):0;
+                 }
+             }
+ #endif
+@@ -1707,7 +1733,11 @@
+             static bool captured=false;
+             static char initial[64]{};
+             const bool rotate=std::getenv("NEXO_QA_ROTATE")!=nullptr;
+-            if(entered && !firstSpawn)firstSpawn=entered;
++            if(entered && !firstSpawn){
++                firstSpawn=entered;
++                if(rotate && std::getenv("NEXO_QA_RADIATION"))
++                    Dvar_SetStringByName("sv_mapRotationCurrent",const_cast<char*>("map mp_radiation"));
++            }
+             static bool teamFrame=false, deathFrame=false;
+             if(!firstSpawn && !teamFrame && Named(name,"team_marinesopfor")) {
+                 static DWORD teamStart=now;
+@@ -2699,7 +2729,8 @@
+                 if(host()!=0)N4_TestFailure("Host not restored");
+             }
+ #else
+-            Dvar_SetStringByName("ui_mapname",const_cast<char*>("mp_nuked"));
++            Dvar_SetStringByName("ui_mapname",const_cast<char*>(
++                std::getenv("NEXO_QA_RADIATION")?"mp_radiation":"mp_nuked"));
+             Dvar_SetStringByName("ui_gametype",const_cast<char*>("tdm"));
+             if(std::getenv("NEXO_QA_LAN_SPLIT")){
+                 for(int p:{1,2,3}){
+@@ -2837,13 +2868,18 @@
+         case 66:
+             if(!visible() || !action(nullptr,"open custom_game_create") || !splitLobby->editing)
+                 N4_TestFailure("MP LAN options");
+-            if(const char *test=std::getenv("NEXO_QA_ROOM_BOTS"))
++            if(const char *test=std::getenv("NEXO_QA_ROOM_BOTS")){
+                 Dvar_SetStringByName("ui_gametype",const_cast<char*>(Named(test,"ffa")?"dm":Named(test,"dom")?"dom":"tdm"));
++                // Start QA from a deterministic host preset even after a previous QA run.
++                for(auto *field:{"nexo_room_bots_total","nexo_room_bots_friendly","nexo_room_bots_enemy"})
++                    Dvar_SetIntByName(field,0);
++                Dvar_SetStringByName("nexo_room_bots_difficulty",const_cast<char*>("normal"));
++            }
+             step=67;return;
+         case 67:
+             BO1_CaptureMenu("lan_rules");step=std::getenv("NEXO_QA_ROOM_BOTS")?111:68;return;
+         case 111:
+-            if(!action(nullptr,"open openblops_bot_settings"))N4_TestFailure("MP room bot row");
++            press(K_ENTER); // Activate the focused row exactly as a player would.
+             step=112;return;
+         case 112:{
+             if(!Named(name,"openblops_bot_settings"))N4_TestFailure("MP room bot dialog");
+@@ -2863,7 +2899,53 @@
+         case 113:
+             BO1_CaptureMenu("lan_bots");step=114;return;
+         case 114:
++            press(K_ESCAPE);step=115;return;
++        case 115:
++            if(!visible() || !splitLobby->editing)N4_TestFailure("bot return to rules");
++            press(K_ENTER);step=116;return;
++        case 116:{
++            auto *test=std::getenv("NEXO_QA_ROOM_BOTS");
++            if(!Named(name,"openblops_bot_settings"))N4_TestFailure("bot reopen");
++            if(!Named(test,"off")){
++                bool ffa=Named(test,"ffa");
++                const char *var=ffa?"nexo_room_bots_total":"nexo_room_bots_enemy";
++                int expected=ffa?4:3;
++                if(Dvar_GetInt(var)!=expected || !Named(Dvar_GetString("nexo_room_bots_difficulty"),"hard"))
++                    N4_TestFailure("bot retain");
++                if(!ffa)press(K_DOWNARROW);
++                Menu_HandleKey(0,dc,Menu_GetFocused(dc),K_BUTTON_A,1);
++                if(Dvar_GetInt(var)!=expected+1)N4_TestFailure("bot controller");
++                Menu_HandleKey(0,dc,Menu_GetFocused(dc),K_DPAD_LEFT,1);
++                if(Dvar_GetInt(var)!=expected)N4_TestFailure("bot decrement");
++                if(std::getenv("NEXO_QA_BOT_MOUSE")){
++                    itemDef_s *row=nullptr;
++                    for(int i=0;i<menu->itemCount;++i){
++                        auto *item=menu->items[i];
++                        if(item && item->type==10 && item->dvar && Named(item->dvar,var)){row=item;break;}
++                    }
++                    if(!row)N4_TestFailure("missing bot row");
++                    else {
++                        const auto &v=row->typeData.textDef->textRect[dc->contextIndex];
++                        auto clickArrow=[&](float x){
++                            auto r=row->window.rect;
++                            r.x=x;r.y=v.y-v.h*.5f;
++                            ScrPlace_ApplyRect(&scrPlaceView[0],&r.x,&r.y,&r.w,&r.h,r.horzAlign,r.vertAlign);
++                            UI_MouseEvent(0,int(r.x),int(r.y));
++                            int stamp=Sys_Milliseconds();
++                            CL_KeyEvent(0,K_MOUSE1,1,stamp);
++                            CL_KeyEvent(0,K_MOUSE1,0,stamp);
++                        };
++                        clickArrow(v.x+v.w+v.h*.5f);
++                        if(Dvar_GetInt(var)!=expected+1)N4_TestFailure("bot click right");
++                        clickArrow(v.x-v.h*.5f);
++                        if(Dvar_GetInt(var)!=expected)N4_TestFailure("bot click left");
++                        BO1_Trace("QA room bots mouse both arrows");
++                    }
++                }
++                BO1_Trace("QA room bots reopened and adjusted");
++            }
+             press(K_ESCAPE);step=68;return;
++        }
+         case 68:
+             press(K_ESCAPE);
+             if(!visible() || splitLobby->editing)N4_TestFailure("MP LAN options return");

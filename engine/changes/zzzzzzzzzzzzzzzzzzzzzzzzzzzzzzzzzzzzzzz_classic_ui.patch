@@ -1,0 +1,274 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -421,21 +421,22 @@
+     if(slot || !BO1_Local() || !Named(event,"action") || !item || !item->parent)return false;
+     const char *parent=item->parent->window.name;
+     const char *id=item->window.name;
+-    // Only explicit Online selections enter the account panel. LOCAL is a
+-    // sibling of Play in MP and must stay independent of an online identity.
+-    if(!N4_BackgroundTest() || std::getenv("NEXO_QA_T5")){
+-#ifdef KISAK_SP
+-        if(Named(parent,"main_online") && Named(id,"online_button1"))
+-            return bo1pad::Online::Access::begin(item);
+-#else
+-        if(Named(parent,"main_text") && !Named(id,guestButton) && HasAction(item,"open live_flyout"))
+-            return bo1pad::Online::Access::begin(item);
+-#endif
+-    }
++    // Play and Online themselves belong to the game. Enter an overlay only
++    // after choosing an actual action from the native flyout or TV menu.
+     if(Named(parent,"menu_xboxlive") || Named(parent,"live_flyout")){
++        if(Named(id,"directory_zombie_join") || Named(id,"ThirdFlyout")){
++            bo1pad::Online::privateMenu(true);
++            return true; // Never dispatch the former wager script.
++        }
++        if(Named(id,"directory_zombie_host") || HasAction(item,"quickmatch")){
++            bo1pad::Online::privateMenu(false);
++            return true;
++        }
+         if(Named(id,"directory_zombie_browser") || HasAction(item,"server_browser") ||
+-           HasAction(item,"open server_browser_unranked"))return bo1pad::Online::open(0);
+-        if(Named(id,"directory_zombie_host") || HasAction(item,"quickmatch"))return bo1pad::Online::open(1);
++           HasAction(item,"open server_browser_unranked")){
++            bo1pad::Online::Access::begin(item);
++            return true;
++        }
+     }
+     return false;
+ }
+--- a/src/openblops_directory/directory_frontend.cpp
++++ b/src/openblops_directory/directory_frontend.cpp
+@@ -68,6 +68,7 @@
+     std::list<ItemCopy> copies;
+     std::vector<itemDef_s *> items;
+     itemDef_s *hostButton = nullptr;
++    itemDef_s *joinButton = nullptr;
+     GenericEventScript *privateAction = nullptr;
+     std::list<GenericEventHandler> events;
+     GenericEventScript closeScript{};
+@@ -354,6 +355,18 @@
+     copy.privateAction = Event(privateButton, "action");
+     const rectDef_s *wagerRow = wagerButton ? &wagerButton->window.rectClient : nullptr;
+     const animParamsDef_t *nextFade = wagerButton ? Item_FindStateByName(wagerButton, "FadeIn") : nullptr;
++    // Local MP reuses the shipped third row, including its focus animation.
++    // Keep the complete five-row backing and the original fade chain.
++#ifdef BO1_LOCAL_MODULES
++    const auto *joinRow = privateButton ? wagerRow : nullptr;
++    if (joinRow)
++    {
++        wagerRow = nullptr;
++        nextFade = nullptr;
++    }
++#else
++    const rectDef_s *joinRow = nullptr;
++#endif
+     if (wagerRow)
+         RemoveWagerReset(copy);
+     for (int i = 0; i < menu->itemCount; ++i)
+@@ -368,12 +381,14 @@
+         const float offset = aligned && rect.y >= wagerRow->y + wagerRow->h ? -wagerRow->h : 0.0f;
+         const float shrink = wagerRow && Named(source->window.name, "ButtonBackground") ? wagerRow->h : 0.0f;
+         const animParamsDef_t *fade = Named(source->window.name, "SecondFlyout") ? nextFade : nullptr;
++        const bool join = joinRow && rect.horzAlign == joinRow->horzAlign && rect.vertAlign == joinRow->vertAlign &&
++            rect.x == joinRow->x && rect.y == joinRow->y && rect.w == joinRow->w && rect.h == joinRow->h;
+         const bool operations = HasLabel(label, "@MENU_OPERATIONS_CAPS");
+         const bool ranked = Named(menu->window.name, "live_flyout") && privateButton &&
+                             (HasLabel(label, "@MENU_RANKED_MATCH_CAPS") || HasAction(source, "quickmatch"));
+         const bool offline = Named(menu->window.name, "live_flyout") && privateButton
+             && (HasLabel(label, "@MPUI_CUSTOM_MATCH_CAPS") || HasLabel(label, "PRIVATE MATCH") || source == privateButton);
+-        if (!operations && !ranked && !offline && offset == 0.0f && shrink == 0.0f && !fade)
++        if (!join && !operations && !ranked && !offline && offset == 0.0f && shrink == 0.0f && !fade)
+         {
+             copy.items.push_back(source);
+             continue;
+@@ -387,9 +402,10 @@
+         {
+             part.text = *source->typeData.textDef;
+             item.typeData.textDef = &part.text;
+-            if (operations || ranked || offline)
+-            {
+-                part.text.text = offline ? "@OPENBLOPS_OFFLINE_MATCH"
++            if (operations || ranked || offline || join)
++            {
++                part.text.text = join ? (Dvar_GetInt("loc_language") == LANGUAGE_SPANISH ? "UNIRSE POR ENLACE" : "JOIN BY LINK")
++                    : offline ? "@OPENBLOPS_OFFLINE_MATCH"
+                     : ranked ? "@OPENBLOPS_HOST_MATCH" : "@MPUI_CREATE_A_CLASS_CAPS";
+                 part.text.textExpData = nullptr;
+             }
+@@ -400,9 +416,12 @@
+                 part.text.textTypeData.focusItemDef = &part.focus;
+             }
+         }
+-        if (ranked && HasAction(source, "quickmatch"))
+-        {
+-            copy.hostButton = &item;
++        if ((ranked && HasAction(source, "quickmatch")) || (join && source->type == 3))
++        {
++            if (join)
++                copy.joinButton = &item;
++            else
++                copy.hostButton = &item;
+             // Private Match's availability, Ranked's position and focus layers.
+             item.dvar = privateButton->dvar;
+             item.dvarTest = privateButton->dvarTest;
+@@ -524,16 +543,33 @@
+             || (Named(event, "onAccept") && Named(item->dvar, "ui_directory_joinPassword")))
+             return Directory_AcceptJoinPassword();
+     }
++    // Menu-level callbacks have only parent and onEvent initialized.
++    // Match owned controls by identity, never by a temporary window name.
+     for (auto &copy : menus)
+-        if (copy.hostButton == item)
++        if (copy.joinButton == item)
+         {
+             if (Named(event, "onFocus"))
+             {
+                 if (auto *script = Event(item, event))
+                     Item_RunSingleEventScript(localClientNum, dc, item, script);
+-                Dvar_SetStringByName(
+-                    "ui_lobby_desc",
+-                    UI_SafeTranslateString("OPENBLOPS_HOST_HINT"));
++                Dvar_SetStringByName("ui_lobby_desc", Dvar_GetInt("loc_language") == LANGUAGE_SPANISH
++                    ? "Usa el enlace de la sala." : "Join a private lobby by link.");
++                return true;
++            }
++            return Named(event, "action");
++        }
++        else if (copy.hostButton == item)
++        {
++            if (Named(event, "onFocus"))
++            {
++                if (auto *script = Event(item, event))
++                    Item_RunSingleEventScript(localClientNum, dc, item, script);
++#ifdef BO1_LOCAL_MODULES
++                Dvar_SetStringByName("ui_lobby_desc", Dvar_GetInt("loc_language") == LANGUAGE_SPANISH
++                    ? "Crea una partida con NEXO u OpenBLOPS." : "Host a NEXO or OpenBLOPS match.");
++#else
++                Dvar_SetStringByName("ui_lobby_desc", UI_SafeTranslateString("OPENBLOPS_HOST_HINT"));
++#endif
+                 return true;
+             }
+             if (Named(event, "action"))
+--- a/src/openblops_directory/directory_zombies.cpp
++++ b/src/openblops_directory/directory_zombies.cpp
+@@ -262,9 +262,74 @@
+         if (copy.menu == menu && menu->items == copy.items.data()) return;
+     patched.push_back({menu, {}, {}}); auto &copy = patched.back();
+     const itemDef_s *enabledStyle[2][2]{};
++#ifdef BO1_LOCAL_MODULES
++    // Each stock row has a background, a button and focus text, with two
++    // alternative visibility sets. Offset both sets, inserting one local
++    // action in the tab order directly after the first Host row.
++    const itemDef_s *hostStyle = nullptr, *browserStyle = nullptr, *bar = nullptr;
++    if (!root) for (int i = 0; i < menu->itemCount; ++i)
++    {
++        auto *it = menu->items[i];
++        if (it->type != 3) continue;
++        if (!hostStyle && Label(it, "@MPUI_CUSTOM_MATCH_CAPS")) hostStyle = it;
++        if (!browserStyle && Label(it, "@MPUI_FIND_MATCH_CAPS")) browserStyle = it;
++    }
++    const float step = hostStyle && browserStyle ?
++        hostStyle->window.rectClient.y - browserStyle->window.rectClient.y : 0.f;
++    if (step > 0.f) for (int i = 0; i < menu->itemCount; ++i)
++    {
++        const auto &r = menu->items[i]->window.rectClient;
++        const auto &h = hostStyle->window.rectClient;
++        if (menu->items[i]->type == 0 && r.y == h.y && r.x == h.x && r.w == h.w && r.h == h.h)
++        {
++            bar = menu->items[i];
++            break;
++        }
++    }
++    bool added = false;
++#endif
+     for (int i = 0; i < menu->itemCount; ++i)
+     {
+         auto *source = menu->items[i];
++#ifdef BO1_LOCAL_MODULES
++        if (bar)
++        {
++            const auto &r = source->window.rectClient;
++            const auto &h = hostStyle->window.rectClient;
++            if (r.y > h.y && r.x == h.x && r.w == h.w && r.h == h.h &&
++                r.horzAlign == h.horzAlign && r.vertAlign == h.vertAlign)
++            {
++                if (!added)
++                {
++                    auto &highlight = Copy(copy.owned, bar, menu);
++                    auto &join = Copy(copy.owned, hostStyle, menu);
++                    for (auto *part : {&highlight, &join})
++                    {
++                        Ungate(part->item);
++                        part->item.window.rect.y += step;
++                        part->item.window.rectClient.y += step;
++                        part->item.onEvent = nullptr;
++                        copy.items.push_back(&part->item);
++                    }
++                    highlight.item.window.name = "nexo_join_highlight";
++                    highlight.item.window.dynamicFlags[0] = bar->window.dynamicFlags[0] & 0x10000;
++                    join.item.window.name = "directory_zombie_join";
++                    join.text.text = Dvar_GetInt("loc_language") == LANGUAGE_SPANISH ? "UNIRSE POR ENLACE" : "JOIN BY LINK";
++                    join.text.textExpData = nullptr;
++                    Event(join, 0, "action", "play uin_navigation_click ;");
++                    Event(join, 1, "onFocus", "play uin_navigation_over ; setLocalVarInt ui_highlight 0 ; show nexo_join_highlight ; setcolor forecolor 0 0 0 1 ;");
++                    Event(join, 2, "leaveFocus", "hide nexo_join_highlight ; setcolor forecolor 1 1 1 1 ;");
++                    added = true;
++                }
++                auto &shifted = Copy(copy.owned, source, menu).item;
++                shifted.window = source->window;
++                shifted.window.rect.y += step;
++                shifted.window.rectClient.y += step;
++                copy.items.push_back(&shifted);
++                continue;
++            }
++        }
++#endif
+         const bool online = root && Named(source->window.name, "online_button1");
+         const bool browser = !root && Label(source, "@MPUI_FIND_MATCH_CAPS");
+         const bool host = !root && Label(source, "@MPUI_CUSTOM_MATCH_CAPS");
+--- a/src/ui/ui_atoms.cpp
++++ b/src/ui/ui_atoms.cpp
+@@ -185,7 +185,14 @@
+                 const float *color,
+                 Material *material)
+ {
+-    const float percentDone = UI_NativeLoadFraction(false);
++    UI_DrawBarFraction(scrPlace, x, y, w, h, horzAlign, vertAlign, color, material, UI_NativeLoadFraction(false));
++}
++
++// Share the engine's clipped UV and placement math with the room timer.
++// Only map loading reads fastfile progress.
++void UI_DrawBarFraction(const ScreenPlacement *scrPlace, float x, float y, float w, float h,
++                       int horzAlign, int vertAlign, const float *color, Material *material, float percentDone)
++{
+     if (percentDone <= 0.f) return;
+     if (!material) material = sharedUiInfo.assets.whiteMaterial;
+     if (!material) return;
+--- a/src/ui/ui_atoms.h
++++ b/src/ui/ui_atoms.h
+@@ -37,6 +37,8 @@
+                 int frameSides,
+                 const float *color,
+                 Material *material);
++void UI_DrawBarFraction(const ScreenPlacement *scrPlace, float x, float y, float w, float h,
++                       int horzAlign, int vertAlign, const float *color, Material *material, float percentDone);
+ void __cdecl UI_DrawLoadBar(
+                 const ScreenPlacement *scrPlace,
+                 float x,
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -10102,10 +10102,13 @@
+ #endif
+                 item = menu->items[ib];
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+-            if(!localClientNum && NexoLan::panel() && menu->window.name && !I_stricmp(menu->window.name,"main_online"))
++            if(!localClientNum && NexoLan::panel() && menu->window.name &&
++               (!I_stricmp(menu->window.name,"main_online") || !I_stricmp(menu->window.name,"menu_xboxlive")))
+                 continue;
+ #endif
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++            if(!localClientNum && NexoLan::panel() && menu->window.name && !I_stricmp(menu->window.name,"live_flyout"))
++                continue;
+             if(!localClientNum && NexoLan::panel() && menu->window.name && !I_stricmp(menu->window.name,"main_text")){
+                 const auto &bounds=item->window.rectClient;
+                 if(item->type!=0 || bounds.w<400 || bounds.h<280)continue;

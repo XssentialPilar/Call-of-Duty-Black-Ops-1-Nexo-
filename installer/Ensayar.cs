@@ -8,12 +8,73 @@ using System.Drawing;
 namespace Nexo{
 internal class Ensayar {
     static void Assert(bool ok,string reason){if(!ok)throw new Exception(reason);Console.WriteLine("OK "+reason);}
-    [STAThread] static int Main(){
-        Console.OutputEncoding=System.Text.Encoding.UTF8;try{RunTests();return 0;}catch(Exception e){Console.Error.WriteLine(e);return 1;}
+    [STAThread] static int Main(string[] args){
+        Console.OutputEncoding=System.Text.Encoding.UTF8;
+        try{
+            Disco.RestrictDllSearch();
+            if(args.Length==1 && args[0]=="--verify-package"){
+                VerifyPackage();
+                return 0;
+            }
+            if(args.Length!=0)throw new ArgumentException("Expected --verify-package or no arguments");
+            RunTests();return 0;
+        }catch(Exception e){Console.Error.WriteLine(e);return 1;}
+    }
+    static bool Rejects(Action test){
+        try{test();return false;}
+        catch(InvalidDataException){return true;}
+        catch(IOException){return true;}
+    }
+    // Fully isolated. Do not scan for BO1, open a game, or invoke DXSETUP.
+    static void VerifyPackage(){
+        Plan.CheckPackage();
+        Console.WriteLine("OK hashes and lengths of "+(Contents.Game.Length+Contents.Ucrt.Length+Contents.Dx.Length)+" resources");
+        foreach(var path in new[]{@"..\BlackOps.exe",@"C:BlackOps.exe",@"\\server\share\BlackOps.exe",@"C:\game\BlackOps.exe:extra.exe"})
+            if(!Rejects(()=>Disco.LocalPath(path)))throw new Exception("Bad target accepted");
+        foreach(var path in new[]{@"NexoBO1\..\file.dll",@"NexoBO1\private:other",@"NexoBO1\NUL.dll",@"C:\other.dll",@"NexoBO1\\other.dll",@"NexoBO1\bad.\x"})
+            if(!Rejects(()=>new Pieza(path,"","",1).ValidateName(false)))throw new Exception("Bad package path accepted");
+        Assert(Rejects(()=>new Pieza(@"sub\DXSETUP.exe","","",1).ValidateName(true)),"path containment");
+        var f=Contents.Game.Where(x=>x.Name.EndsWith(".dll",StringComparison.OrdinalIgnoreCase)).OrderBy(x=>x.Length).First();
+        Assert(Rejects(()=>new Pieza(f.Name,"not.present",f.Sha,f.Length).Unpack(Stream.Null)) &&
+               Rejects(()=>new Pieza(f.Name,f.Resource,"-",f.Length).Unpack(Stream.Null)) &&
+               Rejects(()=>new Pieza(f.Name,f.Resource,f.Sha,f.Length-1).Unpack(Stream.Null)) &&
+               Rejects(()=>new Pieza(f.Name,f.Resource,f.Sha,f.Length+1).Unpack(Stream.Null)),"missing, corrupt or incorrectly sized resource");
+        string pathTemp=Path.Combine(Path.GetTempPath(),"Nexo-Integrity-"+Guid.NewGuid().ToString("N")+".bin");
+        try{
+            f.Extraer(pathTemp);
+            using(Plan.PinVerified(pathTemp,f)){
+                Assert(Plan.Hash(pathTemp)==f.Sha && Rejects(()=>File.OpenWrite(pathTemp).Dispose()),"verified read-only dependency");
+            }
+            using(var file=File.Open(pathTemp,FileMode.Open,FileAccess.ReadWrite)){
+                int b=file.ReadByte();file.Position=0;file.WriteByte((byte)(b^1));
+            }
+            Assert(Rejects(()=>Plan.PinVerified(pathTemp,f).Dispose()),"changed dependency rejected");
+            Assert(Rejects(()=>Disco.PE(pathTemp,true)),"invalid DLL header rejected");
+        }finally{File.Delete(pathTemp);}
+        Disco.PE(Assembly.GetExecutingAssembly().Location,false);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using(var v=new Ventana(false))
+        using(var d=GamePicker.Create(null,true))
+            Assert(v.Controls.Count>0 && d.RestoreDirectory,"WinForms initialization and native picker");
     }
     static void RunTests(){
         string area=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\Control Final"));
         if(!File.Exists(Path.Combine(area,"entorno.test")))throw new Exception("Ensayo");
+        foreach(string value in new[]{"5.1.2600","5.2.3790","6.0.6002","6.1.7600"})
+            Assert(!Disco.EngineSupported(PlatformID.Win32NT,new Version(value),
+                n=>{throw new Exception("premature loader probe");}),value);
+        foreach(string value in new[]{"6.1.7601","6.2.9200","6.3.9600","10.0.19045","10.0.22631"}){
+            var system=new Version(value);
+            Assert(Disco.EngineSupported(PlatformID.Win32NT,system,n=>true),value);
+            foreach(string missing in new[]{"LoadLibraryExW","AddDllDirectory","SetDefaultDllDirectories"})
+                Assert(!Disco.EngineSupported(PlatformID.Win32NT,system,n=>n!=missing),value+" "+missing);
+        }
+        Assert(!Disco.EngineSupported(PlatformID.Win32NT,new Version(10,0,19045),
+                n=>{throw new DllNotFoundException();}),"loader not present");
+        Assert(!Disco.EngineSupported(PlatformID.Win32NT,new Version(10,0,19045),
+                n=>{throw new EntryPointNotFoundException();}),"missing loader symbol");
+        Console.WriteLine("OK simulated OS and loader checks XP to Windows 11");
         var detect=Disco.Buscar(false,x=>{},()=>false);
         Console.WriteLine(String.Join(Environment.NewLine,detect));
         Assert(detect.Any(p=>p.EndsWith(@"\Call of Duty - Black Ops\BlackOps.exe")),"deteccion local");
@@ -106,6 +167,7 @@ internal class Ensayar {
         Assert(save==plan.Latest(),"segunda ejecucion sin duplicados");
         Console.WriteLine(plan.Run(true,false));
         Assert(Plan.Hash(file)==sha && !Directory.Exists(Path.Combine(area,"NexoBO1")),"restauracion exacta");
+        AudioTests.Run();
         var bink=Path.Combine(area,"binkw32.dll");
         var bak=File.ReadAllBytes(bink);
         try{
@@ -127,9 +189,69 @@ internal class Ensayar {
 
 internal sealed partial class Ventana {
     static void Require(bool ok,string text){if(!ok)throw new Exception(text);}
+    // Project the unshown form's logical grid through the same edge rounding
+    // and font sizes as PanelForm. Never change Windows DPI or resize the
+    // active installer. SaveFrame separately checks real, laid-out controls.
+    static void CheckGrid(Ventana v,string code,float scale){
+        v.UiScale=scale;
+        var client=new Rectangle(0,0,v.Px(v.ClientSize.Width),v.Px(v.ClientSize.Height));
+        var actions=new List<Rectangle>();
+        string test=code+" "+scale.ToString("P0")+" ";
+        foreach(Control c in v.Controls){
+            Rectangle r=Rectangle.FromLTRB(v.Px(c.Left),v.Px(c.Top),v.Px(c.Right),v.Px(c.Bottom));
+            Require(r.Width>0&&r.Height>0&&client.Contains(r),test+"outside client "+c.GetType().Name);
+            if(c is Button || c is ComboBox || c is TextBox){
+                Require(!actions.Any(other=>other.IntersectsWith(r)),test+"overlap "+c.GetType().Name);
+                actions.Add(r);
+            }
+            if(!(c is Button || c is Label || c==v.language))continue;
+            using(var font=new Font(c.Font.FontFamily,c.Font.Size*scale,c.Font.Style,GraphicsUnit.Pixel)){
+                string text=c==v.language?Languages.Native(code):c.Text;
+                int space=r.Width-(c==v.language?v.Px(28):0);
+                var measured=TextRenderer.MeasureText(text,font);
+                Require(measured.Width<=space&&measured.Height<=r.Height,
+                    test+"text does not fit "+text+" "+measured+" in "+r.Size);
+            }
+        }
+    }
+    static void CheckVisualStates(Plan fixture){
+        string saved=Languages.Code;
+        try{
+            // No search, writes or button clicks. CheckedFiles only consumes
+            // the existing plan's metadata and synthetic preflight results.
+            using(var v=new Ventana(false)){
+                v.target=fixture;
+                for(int i=0;i<Languages.Codes.Length;++i){
+                    string code=Languages.Codes[i];
+                    v.language.SelectedIndex=i;
+                    v.CheckedFiles(1234,true,null);v.Render();
+                    Require(!v.Verified()&&!v.Failure()&&v.install.Enabled&&v.undo.Enabled&&
+                        v.install.Text==T("Repair")&&v.turn.Text==T("Turn"),code+" repair state");
+                    foreach(float scale in new[]{.8f,.92f,1f,1.25f,1.5f,2f})CheckGrid(v,code,scale);
+                    v.UiScale=1f;
+                    v.CheckedFiles(0,false,null);v.Render();
+                    Require(v.Verified()&&!v.Failure()&&!v.install.Enabled&&!v.undo.Enabled&&
+                        v.install.Text==T("Verified"),code+" verified state");
+                    v.Lock(true);v.Render();
+                    Require(!v.Verified()&&!v.Failure()&&!v.find.Enabled&&!v.browse.Enabled&&
+                        !v.choice.Enabled&&!v.turn.Enabled&&v.language.Enabled,code+" busy state");
+                    v.Lock(false);
+                    v.headline=new Msg("Invalid");v.Render();
+                    Require(v.Failure()&&!v.Verified()&&!v.install.Enabled,code+" invalid state");
+                    v.headline=new Msg("Interrupted");v.Render();
+                    Require(v.Failure()&&!v.Verified()&&v.browse.Enabled&&v.find.Enabled,code+" retry state");
+                    v.CheckedFiles(1,false,null);v.Render();
+                    Require(!v.Failure()&&!v.Verified()&&v.install.Enabled&&!v.undo.Enabled&&
+                        v.install.Text==T("Install"),code+" fresh state");
+                }
+            }
+        }finally{Languages.Code=saved;}
+        Console.WriteLine("OK installer state transitions and six projected scales in all locales");
+    }
     static void SaveFrame(Form view,string path){
         Application.DoEvents();
         foreach(Control item in view.Controls){
+            Require(view.ClientRectangle.Contains(item.Bounds),path+" control outside client "+item.GetType().Name);
             if(item is Button || item is Label){
                 var size=TextRenderer.MeasureText(item.Text,item.Font);
                 Require(size.Width<=item.Width&&size.Height<=item.Height,
@@ -162,6 +284,7 @@ internal sealed partial class Ventana {
             Require(!view.busy&&view.target.Exe==game,"preflight");
             var initial=view.language.SelectedIndex;
             Require(Languages.Codes[initial]==Languages.WindowsLanguage(),"startup");
+            CheckVisualStates(view.target);
             bool canInstall=view.install.Enabled;
             var failure=Msg.Reason(Msg.IO("Rollback",Msg.Reason(Msg.Invalid("Corrupt","{test}")),@"C:\Test",new Msg("Space")));
             for(int i=0;i<Languages.Codes.Length;i++){
@@ -184,14 +307,23 @@ internal sealed partial class Ventana {
                 }
                 using(var confirm=new Confirmation(game,true,false){Opacity=0}){
                     confirm.Show();SaveFrame(confirm,Path.Combine(path,code+"-restore.png"));
+                    Require(confirm.ActiveControl==confirm.CancelButton,"restore safe default");
                 }
-                using(var choose=new GamePicker(null){Opacity=0}){
-                    choose.Show();SaveFrame(choose,Path.Combine(path,code+"-picker.png"));
-                    choose.Visit(Path.GetDirectoryName(game));
-                    choose.Visit("localization.txt");
-                    Require(choose.FileName==null,"reject non-executable");
-                    choose.Visit(Path.GetFileName(game));
-                    Require(choose.FileName==game,"manual selection");
+                foreach(bool modern in new[]{false,true}){
+                    using(var choose=GamePicker.Create(game,modern)){
+                        Require(choose.AutoUpgradeEnabled==modern&&choose.Title==T("Select")&&
+                            choose.RestoreDirectory&&choose.CheckFileExists&&choose.CheckPathExists&&
+                            choose.ValidateNames&&!choose.Multiselect&&choose.Filter.EndsWith("|*.exe")&&
+                            choose.InitialDirectory==Path.GetDirectoryName(game)&&
+                            Path.GetFileName(choose.FileName)==Path.GetFileName(game),code+" native picker");
+                    }
+                }
+                Require(GamePicker.Validate(game)==game,code+" manual selection");
+                foreach(string bad in new[]{Path.Combine(area,"localization.txt"),
+                        Path.Combine(area,"not-installed.exe"),"relative.exe"}){
+                    bool denied=false;
+                    try{GamePicker.Validate(bad);}catch(Exception){denied=true;}
+                    Require(denied,code+" reject non-game path");
                 }
                 foreach(var key in new[]{"Stop","Repair","Install","Verified","Restore","Close","Scan","Browse"}){
                     Button button=(key=="Browse"||key=="Scan"||key=="Stop")?view.find:view.install;
@@ -202,9 +334,12 @@ internal sealed partial class Ventana {
                 view.language.SelectedIndex=(i+1)%Languages.Codes.Length;
                 Require(view.status.Text==failure.ToString()&&view.status.Text.Contains("{test}")&&
                     view.status.Text.Contains(Languages.T("Space"))&&view.find.Text==Languages.T("Stop")&&
-                    !view.install.Enabled,"progress and errors");
+                    view.progress.Visible&&view.progress.Style==ProgressBarStyle.Marquee&&view.find.Enabled&&
+                    !view.install.Enabled&&!view.choice.Enabled,"progress and errors");
                 view.searching=false;view.Lock(false);view.install.Enabled=canInstall;
                 view.current=saved;view.language.SelectedIndex=i;view.Render();
+                Require(!view.progress.Visible&&view.choice.Enabled&&view.turn.Enabled&&
+                    view.choice.SelectedItem.ToString()==game&&view.install.Enabled==canInstall,code+" idle state");
                 Console.WriteLine("OK "+code+" controls, confirmations, picker and live switch");
             }
             view.language.SelectedIndex=initial;

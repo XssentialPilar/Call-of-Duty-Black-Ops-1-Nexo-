@@ -1,0 +1,201 @@
+--- a/src/openblops_directory/directory_engine.cpp
++++ b/src/openblops_directory/directory_engine.cpp
+@@ -36,6 +36,9 @@
+ #else
+ #include <wincrypt.h>
+ #endif
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_private_directory.inl>
++#else
+ #ifndef BO1_DIRECTORY_DEFAULT
+ #define BO1_DIRECTORY_DEFAULT ""
+ #endif
+@@ -821,3 +824,4 @@
+     return true;
+ }
+ #endif
++#endif
+--- a/src/openblops_directory/directory_frontend.cpp
++++ b/src/openblops_directory/directory_frontend.cpp
+@@ -521,6 +521,7 @@
+ #ifdef KISAK_NX
+     PatchRefreshPrompt(menu);
+ #endif
++#ifndef BO1_LOCAL_MODULES
+     PatchLobbyCaption(menu);
+     PatchServerSettings(menu);
+     PatchPasswordPopup(menu);
+@@ -530,6 +531,7 @@
+             (hostPhase == HostPhase::Active && !com_sv_running->current.enabled))
+             CancelPublic();
+     }
++#endif
+ }
+ bool Directory_HandleMenuEvent(int localClientNum, UiContext *dc, itemDef_s *item, const char *event)
+ {
+@@ -566,12 +568,15 @@
+                     Item_RunSingleEventScript(localClientNum, dc, item, script);
+ #ifdef BO1_LOCAL_MODULES
+                 Dvar_SetStringByName("ui_lobby_desc", Dvar_GetInt("loc_language") == LANGUAGE_SPANISH
+-                    ? "Crea una partida con NEXO u OpenBLOPS." : "Host a NEXO or OpenBLOPS match.");
++                    ? "Invita a tus amigos con un enlace." : "Host a private match by link.");
+ #else
+                 Dvar_SetStringByName("ui_lobby_desc", UI_SafeTranslateString("OPENBLOPS_HOST_HINT"));
+ #endif
+                 return true;
+             }
++#ifdef BO1_LOCAL_MODULES
++            return Named(event, "action");
++#else
+             if (Named(event, "action"))
+             {
+ #ifdef KISAK_NX
+@@ -594,8 +599,10 @@
+                 Com_Printf(14, "Directory host: public match setup selected; awaiting Start Match\n");
+                 return true;
+             }
++#endif
+             return false;
+         }
++#ifndef BO1_LOCAL_MODULES
+     if (Named(event, "action"))
+     {
+         if (Named(item->parent->window.name, "live_flyout"))
+@@ -603,6 +610,7 @@
+         else if (Named(item->parent->window.name, "main_text") && hostPhase != HostPhase::Queued)
+             CancelPublic();
+     }
++#endif
+     return false;
+ }
+ void Directory_ApplyHostPlayerLimit(const char *mode, bool publicMatch)
+@@ -618,6 +626,10 @@
+     Dvar_SetIntByName("sv_maxclients", capacity);
+     Dvar_SetIntByName("party_maxplayers", capacity);
+ }
++#ifdef BO1_LOCAL_MODULES
++bool Directory_StartHostMatch() { return false; }
++void Directory_FrontendFrame() {}
++#else
+ bool Directory_StartHostMatch()
+ {
+     if (hostPhase != HostPhase::Configuring)
+@@ -661,3 +673,4 @@
+         CancelPublic();
+ }
+ #endif
++#endif
+--- a/src/openblops_directory/directory_zombies.cpp
++++ b/src/openblops_directory/directory_zombies.cpp
+@@ -553,6 +553,9 @@
+ }
+ } // namespace
+ 
++#ifdef BO1_LOCAL_MODULES
++bool Directory_ZombiesPrepareMenus(UiContext *) { return false; }
++#else
+ bool Directory_ZombiesPrepareMenus(UiContext *dc)
+ {
+     if (!dc) return false;
+@@ -647,12 +650,15 @@
+     return true;
+ }
+ 
++#endif
+ void Directory_MenuOpening(int localClientNum, UiContext *dc, menuDef_t *menu)
+ {
+     if (localClientNum || !menu) return;
+     PatchEntry(menu);
++#ifndef BO1_LOCAL_MODULES
+     if (Named(menu->window.name, "main_online") || Named(menu->window.name, "menu_xboxlive"))
+         Directory_ZombiesPrepareMenus(dc);
++#endif
+     if (Named(menu->window.name, "main_online") && !startingHost)
+     {
+         configuringHost = choosingMap = false;
+@@ -713,6 +719,11 @@
+         Item_RunScript(0, dc, item, "play uin_navigation_click ; setDvar menu_parent_3d_tv_name main_online ; setDvar next_menu_name menu_xboxlive ; open blackout_3d_tv ;");
+         return true;
+     }
++#ifdef BO1_LOCAL_MODULES
++    // The native flyout already dispatched the private actions to NEXO.
++    return Named(name, "directory_zombie_browser") || Named(name, "directory_zombie_host") ||
++           Named(name, "directory_zombie_join");
++#else
+     if (Named(name, "directory_zombie_browser"))
+     {
+         ResetLocalSplit(); CancelHostSelection();
+@@ -737,6 +748,7 @@
+             return true;
+         }
+     }
++#endif
+     return false;
+ }
+ 
+@@ -767,6 +779,10 @@
+     Dvar_SetIntByName("sv_maxclients", capacity);
+     Dvar_SetIntByName("party_maxplayers", capacity);
+ }
++#ifdef BO1_LOCAL_MODULES
++bool Directory_StartHostMatch() { return false; }
++void Directory_FrontendFrame() {}
++#else
+ bool Directory_StartHostMatch()
+ {
+     if (!configuringHost || !ValidMap(selectedMap.c_str())) return false;
+@@ -805,3 +821,4 @@
+         players, cls.numunrankedservers);
+ }
+ #endif
++#endif
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -831,9 +831,9 @@
+ static const char *SV_DirectConnectCompatibilityError(char *userinfo)
+ {
+     if (I_strcmp(Info_ValueForKey(userinfo, "openblops_mode"), OPENBLOPS_GAME_MODE))
+-        return "Use a matching KisakBlack " OPENBLOPS_GAME_MODE " client build.";
++        return "Use a matching NEXO BO1 " OPENBLOPS_GAME_MODE " client build.";
+     if (I_strcmp(Info_ValueForKey(userinfo, "openblops_direct"), OPENBLOPS_DIRECT_PROTOCOL))
+-        return "Use a matching KisakBlack direct-IP test client build.";
++        return "Use a matching NEXO BO1 direct-IP test client build.";
+     return nullptr;
+ }
+ #endif
+@@ -917,7 +917,7 @@
+         && I_strcmp(Info_ValueForKey(userinfo, "openblops_mode"), OPENBLOPS_GAME_MODE))
+     {
+         NET_OutOfBandPrint(NS_SERVER, from,
+-            "error\nUse a matching OpenBLOPS " OPENBLOPS_GAME_MODE " client build.");
++            "error\nUse a matching NEXO BO1 " OPENBLOPS_GAME_MODE " client build.");
+         return;
+     }
+ #ifdef KISAK_SP
+@@ -925,7 +925,7 @@
+         && I_strcmp(Info_ValueForKey(userinfo, "openblops_sp_anim"), OPENBLOPS_SP_ANIM_PROTOCOL))
+     {
+         NET_OutOfBandPrint(NS_SERVER, from,
+-            "error\nThis Zombies server requires an updated OpenBLOPS SP client.");
++            "error\nThis Zombies server requires an updated NEXO BO1 Zombies client.");
+         return;
+     }
+ #endif
+--- a/src/stringed/port_ui_translations.inc
++++ b/src/stringed/port_ui_translations.inc
+@@ -1449,6 +1449,7 @@
+             "\343\202\271\343\202\255\343\203\203\343\203\227",
+             "P\305\231esko\304\215it",
+         }},
++#ifndef BO1_LOCAL_MODULES
+     {"OPENBLOPS_UPDATE_ACTION",
+         {
+             "UPDATE",
+@@ -2549,6 +2550,7 @@
+             "ZIP\343\201\256\343\203\207\343\202\243\343\203\254\343\202\257\343\203\210\343\203\252\343\201\214\347\240\264\346\220\215\343\201\227\343\201\246\343\201\204\343\201\276\343\201\231\343\200\202",
+             "Adres\303\241\305\231 archivu ZIP je po\305\241kozen\303\275.",
+         }},
++#endif
+     {"OPENBLOPS_ZOMBIES_BROWSER",
+         {
+             "ZOMBIES SERVER BROWSER",

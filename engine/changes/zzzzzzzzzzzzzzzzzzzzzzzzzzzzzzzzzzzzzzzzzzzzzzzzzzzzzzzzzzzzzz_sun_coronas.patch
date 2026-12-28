@@ -1,0 +1,245 @@
+--- a/src/gfx_d3d/rb_corona.cpp
++++ b/src/gfx_d3d/rb_corona.cpp
+@@ -8,7 +8,9 @@
+ #include "r_stream.h"
+ 
+ CoronaState coronaState[4];
+-int coronaTimeLastUpdated;
++// Split views share sceneDef.time, but advance their own sets of lights.
++static int lastCoronaTime[4];
++static unsigned nextCorona[4];
+ 
+ void __cdecl RB_DrawCoronas(unsigned int localClientNum)
+ {
+@@ -25,17 +27,10 @@
+ 
+     PROF_SCOPED("RB_DrawCoronas");
+ 
+-    if (localClientNum >= gfxCfg.maxClientViews
+-        && !Assert_MyHandler(
+-            "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\rb_corona.cpp",
+-            439,
+-            0,
+-            "localClientNum doesn't index gfxCfg.maxClientViews\n\t%i not in [0, %i)",
+-            localClientNum,
+-            gfxCfg.maxClientViews))
+-    {
+-        __debugbreak();
+-    }
++    if (localClientNum >= 4 || localClientNum >= gfxCfg.maxClientViews ||
++        !rgp.world || !rgp.world->coronaCount || !rgp.world->coronas)
++        return;
++    int &coronaTimeLastUpdated = lastCoronaTime[localClientNum];
+     state = &coronaState[localClientNum];
+     if (pixelCostMode == GFX_PIXEL_COST_MODE_MEASURE_COST || pixelCostMode == GFX_PIXEL_COST_MODE_MEASURE_MSEC)
+     {
+@@ -103,13 +98,13 @@
+     }
+ }
+ 
+-unsigned int id;
+ GfxLightCorona *__cdecl RB_FindBestCoronaToSpawn(CoronaState *state)
+ {
+     int j; // [esp+4h] [ebp-10h]
+     int i; // [esp+Ch] [ebp-8h]
+     GfxLightCorona *info; // [esp+10h] [ebp-4h]
+ 
++    unsigned &id = nextCorona[state - coronaState];
+     if ( ++id >= rgp.world->coronaCount )
+         id = 0;
+     info = &rgp.world->coronas[id];
+@@ -263,10 +258,10 @@
+ void __cdecl RB_DrawCoronaSprite(Corona *corona, const Material *material, GfxColor color, float radius, int query)
+ {
+     RB_SetTessTechnique(material, 4u);
+-    R_TrackPrims(&gfxCmdBufState.prim, GFX_PRIM_STATS_FX);
+     RB_SetIdentity();
+     RB_TessCoronaBillboard(corona, color, radius, query);
+-    RB_EndTessSurface();
++    if (tess.indexCount)
++        RB_EndTessSurface();
+ }
+ void __cdecl RB_TessCoronaBillboard(Corona *corona, GfxColor color, float radius, int query)
+ {
+@@ -313,14 +308,23 @@
+             * gfxCmdBufSourceState.viewParms3D->viewProjectionMatrix.m[1][3]))
+         + (float)(position[2] * gfxCmdBufSourceState.viewParms3D->viewProjectionMatrix.m[2][3]))
+         + gfxCmdBufSourceState.viewParms3D->viewProjectionMatrix.m[3][3];
++    GfxViewport viewport;
++    R_GetViewport(&gfxCmdBufSourceState, &viewport);
++    if (viewport.width <= 0 || viewport.height <= 0 || !(transformedPosition_12 > 0.001f))
++    {
++        corona->targetVisibility = 0.0f;
++        return;
++    }
+     sizeY = radius / transformedPosition_12;
+-    sizeX = (float)((float)gfxCmdBufSourceState.renderTargetHeight * (float)(radius / transformedPosition_12))
+-        / (float)gfxCmdBufSourceState.renderTargetWidth;
++    sizeX = sizeY * (float)viewport.height / (float)viewport.width;
+     if (rg.renderHiResShot)
+     {
+         sizeX = (float)rg.hiResShotTiles * sizeX;
+         sizeY = (float)rg.hiResShotTiles * sizeY;
+     }
++    // A culled sprite emits no indices and has no RB_EndSurfaceEpilogue.
++    // Bind FX stats only when this view is committed to submitting the quad.
++    R_TrackPrims(&gfxCmdBufState.prim, GFX_PRIM_STATS_FX);
+     vert = RB_SetTessQuad(color);
+     vert->xyzw[0] = transformedPosition;
+     vert->xyzw[1] = transformedPosition_4;
+@@ -584,6 +588,8 @@
+     for ( viewIndex = 0; viewIndex < gfxCfg.maxClientViews; ++viewIndex )
+     {
+         state = &coronaState[viewIndex];
++        lastCoronaTime[viewIndex] = 0;
++        nextCorona[viewIndex] = 0;
+         state->numActive = 0;
+         state->numPending = 0;
+         for ( coronaIndex = 0; coronaIndex < 0x10; ++coronaIndex )
+--- a/src/gfx_d3d/rb_sky.cpp
++++ b/src/gfx_d3d/rb_sky.cpp
+@@ -148,22 +148,8 @@
+ 
+     PROF_SCOPED("RB_DrawSun");
+ 
+-    if ( !rgp.world
+-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\rb_sky.cpp", 618, 0, "%s", "rgp.world") )
+-    {
+-        __debugbreak();
+-    }
+-    if ( localClientNum >= gfxCfg.maxClientViews
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\rb_sky.cpp",
+-                    619,
+-                    0,
+-                    "localClientNum doesn't index gfxCfg.maxClientViews\n\t%i not in [0, %i)",
+-                    localClientNum,
+-                    gfxCfg.maxClientViews) )
+-    {
+-        __debugbreak();
+-    }
++    if (localClientNum >= 4 || localClientNum >= gfxCfg.maxClientViews || !rgp.world)
++        return;
+     if ( !r_drawSun->current.enabled )
+     {
+         return;
+@@ -209,7 +195,12 @@
+     {
+         __debugbreak();
+     }
+-    if (!sunFlare->sunQuery[queryIndex])
++    // Match the calibration quad in physical pixels, even for a half-screen view.
++    GfxViewport viewport;
++    R_GetViewport(&gfxCmdBufSourceState, &viewport);
++    if (viewport.width <= 0 || viewport.height <= 0)
++        return;
++    if (!sunFlare->sunQuery[queryIndex] || !dx.sunSpriteSamples)
+     {
+         RB_UpdateSunVisibilityWithoutQuery(sunFlare);
+         return;
+@@ -228,8 +219,8 @@
+     R_TrackPrims(&gfxCmdBufState.prim, GFX_PRIM_STATS_FX);
+     RB_SetIdentity();
+     RB_TessSunBillboard(
+-        16.0 / (float)gfxCmdBufSourceState.renderTargetWidth,
+-        16.0 / (float)gfxCmdBufSourceState.renderTargetHeight,
++        16.0f / (float)viewport.width,
++        16.0f / (float)viewport.height,
+         (GfxColor)-16777216);
+     if (sunFlare->sunQueryIssued[queryIndex])
+     {
+@@ -425,6 +416,11 @@
+     float sunTransformedPosition_12; // [esp+4Ch] [ebp-Ch]
+     signed int bottom; // [esp+50h] [ebp-8h]
+ 
++    // Clip against this camera's local rectangle in the CPU fallback too.
++    GfxViewport viewport;
++    R_GetViewport(&gfxCmdBufSourceState, &viewport);
++    if (viewport.width <= 0 || viewport.height <= 0 || widthInPixels <= 0 || heightInPixels <= 0)
++        return 0.0;
+     transform = &gfxCmdBufSourceState.viewParms3D->viewProjectionMatrix;
+     if (!rgp.world
+         && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\rb_sky.cpp", 258, 0, "%s", "rgp.world"))
+@@ -444,7 +440,7 @@
+             * transform->m[2][0]))
+         / sunTransformedPosition_12)
+         + 1.0)
+-        * (float)(int)vidConfig.displayWidth)
++        * (float)(int)viewport.width)
+         - (float)widthInPixels)
+         * 0.5)
+         + 9.313225746154785e-10);
+@@ -456,7 +452,7 @@
+             * transform->m[2][1]))
+         / sunTransformedPosition_12)
+         + 1.0)
+-        * (float)(int)vidConfig.displayHeight)
++        * (float)(int)viewport.height)
+         - (float)heightInPixels)
+         * 0.5)
+         + 9.313225746154785e-10);
+@@ -464,12 +460,12 @@
+     bottom = heightInPixels + top;
+     if (left < 0)
+         left = 0;
+-    if (right > (int)vidConfig.displayWidth)
+-        right = vidConfig.displayWidth;
++    if (right > (int)viewport.width)
++        right = viewport.width;
+     if (top < 0)
+         top = 0;
+-    if (bottom > (int)vidConfig.displayHeight)
+-        bottom = vidConfig.displayHeight;
++    if (bottom > (int)viewport.height)
++        bottom = viewport.height;
+     if (right > left && bottom > top)
+         return (double)((bottom - top) * (right - left)) / (double)(heightInPixels * widthInPixels);
+     else
+@@ -502,17 +498,8 @@
+ 
+     PROF_SCOPED("RB_DrawSunPostEffects");
+ 
+-    if (localClientNum >= 4
+-        && !Assert_MyHandler(
+-            "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\rb_sky.cpp",
+-            650,
+-            0,
+-            "localClientNum doesn't index ARRAY_COUNT( sunFlareArray )\n\t%i not in [0, %i)",
+-            localClientNum,
+-            4))
+-    {
+-        __debugbreak();
+-    }
++    if (localClientNum >= 4 || localClientNum >= gfxCfg.maxClientViews || !rgp.world)
++        return;
+     sunFlare = &sunFlareArray[localClientNum];
+     sunFlare->sunVisibilityAdjust = sunVisibilityAdjust;
+     if (sunFlare->lastTime && sunFlare->lastTime <= gfxCmdBufSourceState.sceneDef.time)
+@@ -717,8 +704,15 @@
+         __debugbreak();
+     }
+     RB_SetIdentity();
++    GfxViewport viewport;
++    R_GetViewport(&gfxCmdBufSourceState, &viewport);
++    // Preserve the original full-display flare proportions in rectangular seats.
++    float aspectScale = 1.0f;
++    if (viewport.width > 0 && viewport.height > 0 && gfxCmdBufSourceState.renderTargetHeight > 0)
++        aspectScale = ((float)viewport.height / viewport.width) *
++                      ((float)gfxCmdBufSourceState.renderTargetWidth / gfxCmdBufSourceState.renderTargetHeight);
+     RB_TessSunBillboard(
+-        sizeIn640x480 / 640.0,
++        sizeIn640x480 * aspectScale / 640.0f,
+         sizeIn640x480 / 480.0,
+         (GfxColor)((unsigned __int8)(int)((float)(alpha * 255.0) + 9.313225746154785e-10)
+                          | ((unsigned __int8)(int)((float)(alpha * 255.0) + 9.313225746154785e-10) << 8)
+--- a/src/gfx_d3d/r_sky.cpp
++++ b/src/gfx_d3d/r_sky.cpp
+@@ -403,4 +403,8 @@
+         sunFlare->lastTime = 0;
+         sunFlare->lastVisibility = 0.0f;
++        sunFlare->sunVisibilityAdjust = 0.0f;
++        sunFlare->error = false;
++        // Keep the allocated D3D queries, discard the previous world's results.
++        sunFlare->sunQueryIssued[0] = sunFlare->sunQueryIssued[1] = false;
+     }
+ }

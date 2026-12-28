@@ -2,11 +2,20 @@
 namespace MonitorMenu {
 struct Picker { bool open=false,audio=false; int cursor=0,first=0; unsigned generation=0; };
 static Picker state[4];
-#ifdef KISAK_SP
-static constexpr float rowTop=-20.f;
-#else
-static constexpr float rowTop=0.f;
-#endif
+// In pause, Credits and Defaults vary by mode. Follow the last visible
+// settings button using the same origin for hit testing and drawing.
+static float firstMonitorRow(){
+    float y=-39.f;
+    auto *menu=Menu_GetFocused(&UI_GetInfo(0)->uiDC);
+    if(menu)for(int i=0;i<menu->itemCount;++i){
+        auto *it=menu->items[i];
+        if(!it || it->type!=3)continue;
+        const auto &r=it->window.rectClient;
+        if(r.x+r.w<0 && r.w==170 && r.h==17 && r.horzAlign==2 && r.vertAlign==2 &&
+           r.y>=-58 && r.y<=18 && Item_IsVisible(0,0,it))y=(std::max)(y,r.y+r.h+2.f);
+    }
+    return y;
+}
 static float footer(int n){return -105.f+45.f*(std::max)(1,(std::min)(n,5));}
 static const rectDef_s *soundRow(){
     auto *m=Menu_GetFocused(&UI_GetInfo(0)->uiDC);
@@ -76,6 +85,7 @@ static bool hostKey(int key,int down) {
             if(auto *r=soundRow())
                 if(u>=r->x && u<r->x+r->w && v>=r->y && v<r->y+r->h)return input(0,128);
             if(u< -266 || u>=-96)return false;
+            const float rowTop=firstMonitorRow();
             if(v>=rowTop && v<rowTop+17)return input(0,64);
             return v>=rowTop+19 && v<rowTop+36 && input(0,128);
         }
@@ -105,12 +115,13 @@ static void draw(int k) {
     if(!settings(k)){s={};return;}
     const ScreenPlacement previous=scrPlaceFull;
     scrPlaceFull=scrPlaceView[0];
-    const bool es=Dvar_GetInt("loc_language")==5;
+    const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH;
     const int pad=N4_Port(k);
     char sound[16]="F4",more[16]="F3",ok[16]="Enter",back[16]="Esc",line[192];
     if(pad>=0){label(pad,6,sound);label(pad,7,more);label(pad,0,ok);label(pad,1,back);}
     const char *audioTitle=es?"AUDIO DEL JUGADOR":"PLAYER AUDIO";
     if(!s.open){
+        const float rowTop=firstMonitorRow();
         box(-266,rowTop,170,17,.33f);
         write(-263,rowTop+12.5f,more,.30f,false,true);
         write(-239,rowTop+12.5f,es?"PANTALLA DEL JUGADOR":"PLAYER DISPLAY",es?.265f:.30f);
@@ -178,8 +189,10 @@ static void draw(int k) {
         write(-243,dy+end+20,hint,.28f,false,failed);
         if(n){
             box(72,dy+end+4,180,26,.85f,.16f);
-            snprintf(line,sizeof line,"<       %3d%%       >",PlayerAudio::level(k));
-            write(96,dy+end+22,line,.32f,false,true);
+            const float gold[]={1.f,.72f,.28f,1.f};
+            snprintf(line,sizeof line,"%d%%",PlayerAudio::level(k));
+            // Center on the same point used by hostKey to split decrease/increase.
+            NexoArrows::value(162,dy+end+22,line,180,.32f,gold,true);
         }
     }else if(PlayerDisplay::error())write(-243,dy+end+20,es?"Salida no disponible. Vista restaurada.":"Display unavailable. View restored.",.29f,false,true);
     else if(n==1)write(-243,dy+end+20,es?"Para usar otra pantalla, elige Extender en Windows (Win + P).":"For another screen, choose Extend in Windows (Win + P).",.29f);

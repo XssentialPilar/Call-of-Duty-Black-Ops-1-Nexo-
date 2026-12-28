@@ -2,13 +2,13 @@
 
 # Set up your controllers
 
-[Guía en español](guia-1.3.2.md#elegir-mando-y-teclado) · [Layout screenshots](gallery-1.3.0.md#controllers) · [Test coverage](validation-1.3.0.md#controllers)
+[Guía en español](guia-1.3.12.md#elegir-mando-y-teclado) · [Layout screenshots](gallery.md#controllers) · [Earlier controller tests](validation-1.3.0.md#controllers)
 
 ## First connection
 
 1. Install the complete package. Connect each controller by a supported USB data cable, wireless receiver or Bluetooth pairing. If Windows cannot see it, check the manufacturer's Windows driver or adapter first. Nexo loads its input libraries inside the game and leaves system drivers alone.
-2. At the main menu, use the device for Player 1. Open **Settings → Controller Layout** with **F1** or the top face button. Press a button on the pad you want to check. Look for the port number and model. Browsing the guide works with a keyboard even without a connected pad.
-3. In **Settings**, press **F2** to open **Gamepad**. Check **Button Layout** and **Stick Layout**. Set sensitivity, inversion and vibration here.
+2. At the main menu, use the device for Player 1. Open the options menu, switch to **Controls** and select **Controller Layout** below **Gamepad**. Press a button on the pad you want to check. Look for the port number and model. Browsing the guide works with a keyboard even without a connected pad.
+3. In **Controls**, open **Gamepad**. Check **Button Layout** and **Stick Layout**. Set sensitivity, inversion and vibration here.
 4. Open **Split Screen**. Have each guest press the lower face button once on a separate pad. Confirm that only one seat joins. Use **Tab** or the left face button to cycle available local profiles. [Start a match](play.md#join-and-choose-profiles).
 
 | Brand | Layouts in the guide | Select / Back | Notes |
@@ -27,14 +27,14 @@
 | Browse models | Left / Right | D-pad left / right |
 | Change brands | Tab or Up / Down | Shoulder buttons or D-pad up / down |
 | View extra controls on Nintendo and Steam pages | F2 | Left face button |
-| Apply the displayed prompts to the active port | F3 | Left trigger |
+| Apply the displayed prompts to the active port | Enter or F3 | Left trigger |
 | Return that port to automatic selection | F4 | Right trigger |
 | Toggle motion aiming on the active layout if available | F5 | Press the right stick |
 | Close the guide | Esc | Right face button |
 
 A manual selection only changes prompts. Change the action bindings in **Gamepad**. After enabling motion aiming, close the guide and hold the left trigger in a match. Motion, rear controls, touchpads, vibration and lights depend on the reports the device and its driver provide. A diagram alone cannot confirm that those inputs are available.
 
-[![Steam Deck guide with rear button assignments](media/v130/steamdeck.png)](gallery-1.3.0.md#controllers)
+[![Xbox 360 guide with the four brands and Button HUD row](media/v1312/controller-layout.png)](gallery.md#controllers)
 
 ## If a controller looks wrong
 

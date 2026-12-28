@@ -1,0 +1,927 @@
+--- a/src/live/live_combatrecord.cpp
++++ b/src/live/live_combatrecord.cpp
+@@ -2,6 +2,8 @@
+ #include <ui/ui_main.h>
+ #include <universal/com_stringtable.h>
+ #include <cstring>
++#include <cstdio>
++#include <initializer_list>
+ #include <bgame/bg_unlockable_items.h>
+ #include <ddl/ddl_api.h>
+ #include "live_stats.h"
+@@ -133,7 +135,7 @@
+     double result; // st7
+     sortedItemsData_t *v4; // [esp+4h] [ebp-8h]
+ 
+-    if ( index >= 0 && index < sharedUiInfo.clanTagFeature )
++    if ( index >= 0 && index < 256 && index < sharedUiInfo.clanTagFeature )
+     {
+         if ( (unsigned int)param <= SORT_KEY )
+         {
+@@ -186,7 +188,7 @@
+         v3 = s_otherPlayerSortedItemList;
+     else
+         v3 = s_sortedItemList;
+-    for ( currPos = 0; currPos < sharedUiInfo.clanTagFeature; ++currPos )
++    for ( currPos = 0; currPos < 256 && currPos < sharedUiInfo.clanTagFeature; ++currPos )
+     {
+         if ( v3[currPos].itemIndex == itemIndex )
+             return currPos;
+@@ -198,17 +200,18 @@
+ {
+     unsigned int i; // [esp+0h] [ebp-4h]
+ 
++    if (!equipmentName) return "";
+     for ( i = 0; i < 0xE; ++i )
+     {
+         if ( !I_stricmp(equipmentName, combatRecordEquipmentUsageStrings[i][0]) )
+             return combatRecordEquipmentUsageStrings[i][1];
+     }
+-    return 0;
++    return "";
+ }
+ 
+ const char *__cdecl LiveCombatRecord_GetPersonalBestStatNameByIndex(int index)
+ {
+-    return combatRecordPersonalBestStats[index];
++    return static_cast<unsigned>(index) < 5 ? combatRecordPersonalBestStats[index] : "";
+ }
+ 
+ const char *gameTypeNames[16];
+@@ -368,6 +371,9 @@
+     itemSortingCriteria_t criterion; // [esp+Ch] [ebp-8h]
+     playerStatsKeyIndex_t param2; // [esp+10h] [ebp-4h]
+ 
++    if (!ui_combatCurrView || !ui_combatCurrViewNum ||
++        static_cast<unsigned>(ui_combatCurrView->current.integer) >= 22)
++        return;
+     criterion = CRITERION_NULL;
+     param1 = (playerStatsKeyIndex_t)CombatRecordStatParams[ui_combatCurrView->current.integer][0];
+     param2 = (playerStatsKeyIndex_t)CombatRecordStatParams[ui_combatCurrView->current.integer][1];
+@@ -465,6 +471,7 @@
+     sortedItemsData_t *sortedItemList; // [esp+ECh] [ebp-8h]
+     bool forOtherPlayer; // [esp+F3h] [ebp-1h]
+ 
++    if (controllerIndex != 0) return;
+     if ( criterion != CRITERION_NULL )
+     {
+         forOtherPlayer = Dvar_GetBool("ui_showFriendsCombatRecord");
+@@ -546,9 +553,9 @@
+                     qsort(
+                         sortedItemList,
+                         index,
+-                        0x14u,
++                        sizeof(sortedItemsData_t),
+                         (int (__cdecl *)(const void *, const void *))LiveCombatRecord_CompareItemsByStats);
+-                    sortedItemsBuffer[currLoadout] = *sortedItemList;
++                    sortedItemsBuffer[currLoadout] = index ? *sortedItemList : sortedItemsData_t{};
+                 }
+                 for ( currLoadout = 0; currLoadout < 9; ++currLoadout )
+                 {
+@@ -619,13 +626,14 @@
+                 qsort(
+                     s_sortedItemList,
+                     index,
+-                    0x14u,
++                    sizeof(sortedItemsData_t),
+                     (int (__cdecl *)(const void *, const void *))LiveCombatRecord_CompareItemsByStats);
+-                qsort(
+-                    s_otherPlayerSortedItemList,
+-                    sharedUiInfo.clanTagFeature,
+-                    0x14u,
+-                    (int (__cdecl *)(const void *, const void *))LiveCombatRecord_CompareItemsByStats);
++                if (forOtherPlayer || comparisonModeOn)
++                    qsort(
++                        s_otherPlayerSortedItemList,
++                        sharedUiInfo.clanTagFeature,
++                        sizeof(sortedItemsData_t),
++                        (int (__cdecl *)(const void *, const void *))LiveCombatRecord_CompareItemsByStats);
+                 break;
+             case WEAPON_HITLOCATION_HEATMAP:
+                 for ( index = 0; index < 19; ++index )
+@@ -651,7 +659,7 @@
+                 qsort(
+                     sortedItemList,
+                     index,
+-                    0x14u,
++                    sizeof(sortedItemsData_t),
+                     (int (__cdecl *)(const void *, const void *))LiveCombatRecord_CompareMatchCount);
+                 for ( index = 0; index < 3; ++index )
+                 {
+@@ -677,7 +685,7 @@
+                 qsort(
+                     sortedItemList,
+                     index,
+-                    0x14u,
++                    sizeof(sortedItemsData_t),
+                     (int (__cdecl *)(const void *, const void *))LiveCombatRecord_CompareMatchCount);
+                 for ( index = 0; index < 3; ++index )
+                 {
+@@ -752,7 +760,7 @@
+     itemGroup_t group0; // [esp+10h] [ebp-14h]
+     itemGroup_t group1; // [esp+14h] [ebp-10h]
+ 
+-    if ( arg0[1] == 2147483600.0 && arg1[1] == 2147483600.0 )
++    if ( arg0[1] == 2147483600.0f && arg1[1] == 2147483600.0f )
+     {
+         if ( *((unsigned int *)arg0 + 2) == *((unsigned int *)arg1 + 2) )
+             return *(unsigned int *)arg0 - *(unsigned int *)arg1;
+@@ -812,7 +820,7 @@
+ 
+ int __cdecl LiveCombatRecord_CompareMatchCount(float *arg0, float *arg1)
+ {
+-    if ( arg0[1] == 2147483600.0 && arg1[1] == 2147483600.0 )
++    if ( arg0[1] == 2147483600.0f && arg1[1] == 2147483600.0f )
+     {
+         if ( *((unsigned int *)arg0 + 2) == *((unsigned int *)arg1 + 2) )
+             return *(unsigned int *)arg0 - *(unsigned int *)arg1;
+@@ -834,6 +842,81 @@
+     {
+         return *(unsigned int *)arg0 - *(unsigned int *)arg1;
+     }
++}
++
++namespace
++{
++    // Resolve each segment with a fresh state. A failed lookup can leave a
++    // partially advanced state, including a null member. Never read it or
++    // carry a permission-dependent buffer over to the next field.
++    class CombatRecordReader
++    {
++        const ddlState_t *root;
++        int controller;
++        char *primary = nullptr;
++        char *global = nullptr;
++        bool allowGlobal = false;
++
++        char *buffer(statsLocation location) const
++        {
++            auto *record = LiveStorage_GetStatsBuffer(controller, location, false);
++            if (!record)
++                return nullptr;
++            char *data = reinterpret_cast<char *>(record->statsBuffer);
++            return DDL_GetHeaderVersion(data) == root->ddl->version ? data : nullptr;
++        }
++
++    public:
++        CombatRecordReader(int controllerIndex, bool other) :
++            root(LiveStats_GetRootDDLState()), controller(controllerIndex)
++        {
++            // This PC build has one controllerNetworkData slot. The local
++            // profile selection is handled by LiveStorage_GetStatsBuffer.
++            if (controller != 0 || !xblive_basictraining || !root || !root->ddl ||
++                root->ddl != LiveStats_GetStatsDDL() || root->ddl->size <= 0 ||
++                static_cast<unsigned>(root->ddl->size) > STATS_PERSISTENT_PAYLOAD_SIZE * 8u - 320u)
++                return;
++            // The viewer is read-only. A missing or incompatible comparison
++            // record must never trigger a conversion of the shared buffer.
++            primary = buffer(other ? STATS_LOCATION_OTHERPLAYER : STATS_LOCATION_NORMAL);
++            allowGlobal = primary && !other && !xblive_basictraining->current.enabled &&
++                !LiveStats_GetBasicTrainingState(reinterpret_cast<unsigned char *>(primary));
++        }
++
++        bool valid() const { return primary != nullptr; }
++
++        int get(std::initializer_list<const char *> path)
++        {
++            if (!primary)
++                return 0;
++            ddlState_t state = *root;
++            for (const char *key : path)
++            {
++                ddlState_t next{};
++                if (!key || !*key || !DDL_MoveToName(&state, &next, key) ||
++                    !next.member || next.ddl != root->ddl)
++                    return 0;
++                state = next;
++            }
++            const auto *field = state.member;
++            if (!field || static_cast<unsigned>(field->type) > 2 || field->arraySize < 1 || field->size <= 0 ||
++                (field->arraySize > 1 && (state.arrayIndex < 0 || state.arrayIndex >= field->arraySize)) ||
++                state.absoluteOffset < 0 || field->size % field->arraySize)
++                return 0;
++            const int bits = field->size / field->arraySize;
++            if (bits < 1 || bits > 32 || state.absoluteOffset > root->ddl->size - bits ||
++                !DDL_IsStateReadyForIO(&state))
++                return 0;
++            char *data = primary;
++            if (field->permission == 2 && allowGlobal)
++            {
++                if (!global)
++                    global = buffer(STATS_LOCATION_GLOBAL);
++                data = global;
++            }
++            return data ? static_cast<int>(DDL_GetInt(&state, data)) : 0;
++        }
++    };
+ }
+ 
+ void __cdecl LiveCombatRecord_BuildSortedItem(
+@@ -845,461 +928,123 @@
+                 playerStatsKeyIndex_t param,
+                 playerStatsKeyIndex_t divisionParam)
+ {
+-    ddlDef_t *StatsDDL; // eax
+-    ddlDef_t *v8; // eax
+-    ddlDef_t *v9; // eax
+-    ddlDef_t *v10; // eax
+-    const ddlState_t *RootDDLState; // eax
+-    unsigned int Int; // eax
+-    const ddlState_t *v13; // eax
+-    unsigned int v14; // eax
+-    const ddlState_t *v15; // eax
+-    unsigned int v16; // eax
+-    const ddlState_t *v17; // eax
+-    unsigned int v18; // eax
+-    const ddlState_t *v19; // eax
+-    const ddlState_t *v20; // eax
+-    const ddlState_t *v21; // eax
+-    unsigned int v22; // eax
+-    const ddlState_t *v23; // eax
+-    unsigned int v24; // eax
+-    const ddlState_t *v25; // eax
+-    unsigned int v26; // eax
+-    const ddlState_t *v27; // eax
+-    const ddlState_t *v28; // eax
+-    unsigned int v29; // eax
+-    const ddlState_t *v30; // eax
+-    unsigned int v31; // eax
+-    const ddlState_t *v32; // eax
+-    const ddlState_t *v33; // eax
+-    const ddlState_t *v34; // eax
+-    const ddlState_t *v35; // eax
+-    const ddlState_t *v36; // eax
+-    const ddlState_t *v37; // eax
+-    unsigned int v38; // eax
+-    const ddlState_t *v39; // eax
+-    unsigned int v40; // eax
+-    const ddlState_t *v41; // eax
+-    unsigned int v42; // eax
+-    char *v43; // [esp-10h] [ebp-9DC4h]
+-    char *v44; // [esp-10h] [ebp-9DC4h]
+-    char *v45; // [esp-10h] [ebp-9DC4h]
+-    const char *v46; // [esp-10h] [ebp-9DC4h]
+-    const char *v47; // [esp-10h] [ebp-9DC4h]
+-    char *v48; // [esp-Ch] [ebp-9DC0h]
+-    char *v49; // [esp-Ch] [ebp-9DC0h]
+-    char *v50; // [esp-8h] [ebp-9DBCh]
+-    char *v51; // [esp-8h] [ebp-9DBCh]
+-    char *v52; // [esp-8h] [ebp-9DBCh]
+-    char *v53; // [esp-8h] [ebp-9DBCh]
+-    char *v54; // [esp-8h] [ebp-9DBCh]
+-    char *v55; // [esp-8h] [ebp-9DBCh]
+-    const char *v56; // [esp-8h] [ebp-9DBCh]
+-    const char *v57; // [esp-8h] [ebp-9DBCh]
+-    const char *v58; // [esp-8h] [ebp-9DBCh]
+-    const char *v59; // [esp-8h] [ebp-9DBCh]
+-    char *v60; // [esp-8h] [ebp-9DBCh]
+-    char *v61; // [esp-8h] [ebp-9DBCh]
+-    char *v62; // [esp-8h] [ebp-9DBCh]
+-    char *v63; // [esp-8h] [ebp-9DBCh]
+-    const char *v64; // [esp-4h] [ebp-9DB8h]
+-    const char *v65; // [esp-4h] [ebp-9DB8h]
+-    const char *v66; // [esp-4h] [ebp-9DB8h]
+-    const char *v67; // [esp-4h] [ebp-9DB8h]
+-    const char *v68; // [esp-4h] [ebp-9DB8h]
+-    __int64 v69; // [esp+4h] [ebp-9DB0h]
+-    __int64 v70; // [esp+Ch] [ebp-9DA8h]
+-    __int64 v71; // [esp+14h] [ebp-9DA0h]
+-    __int64 v72; // [esp+1Ch] [ebp-9D98h]
+-    __int64 v73; // [esp+24h] [ebp-9D90h]
+-    float sortKey; // [esp+2Ch] [ebp-9D88h]
+-    int v75; // [esp+30h] [ebp-9D84h]
+-    __int64 v76; // [esp+34h] [ebp-9D80h]
+-    bool v77; // [esp+43h] [ebp-9D71h]
+-    bool v78; // [esp+4Bh] [ebp-9D69h]
+-    bool v79; // [esp+53h] [ebp-9D61h]
+-    bool v80; // [esp+5Bh] [ebp-9D59h]
+-    bool v81; // [esp+63h] [ebp-9D51h]
+-    bool v82; // [esp+6Fh] [ebp-9D45h]
+-    bool v83; // [esp+77h] [ebp-9D3Dh]
+-    bool v84; // [esp+7Fh] [ebp-9D35h]
+-    int v85; // [esp+84h] [ebp-9D30h]
+-    int j; // [esp+88h] [ebp-9D2Ch]
+-    int v87; // [esp+8Ch] [ebp-9D28h]
+-    int i; // [esp+90h] [ebp-9D24h]
+-    char backupBuffer[STATS_RECORD_SIZE]; // [esp+94h] [ebp-9D20h] BYREF
+-    int HeaderVersion; // [esp+9D84h] [ebp-30h]
+-    const char *PlayerStatStringByKey; // [esp+9D88h] [ebp-2Ch]
+-    char *buffer; // [esp+9D8Ch] [ebp-28h]
+-    int v93; // [esp+9D90h] [ebp-24h]
+-    const char *v94; // [esp+9D94h] [ebp-20h]
+-    ddlState_t resultState; // [esp+9D98h] [ebp-1Ch] BYREF
+-    sortedItemsData_t *v96; // [esp+9DA8h] [ebp-Ch]
+-    int v97; // [esp+9DACh] [ebp-8h]
+-    char v98; // [esp+9DB3h] [ebp-1h]
+-    int v99; // [esp+9DC8h] [ebp+14h]
+-
+-    v98 = 0;
+-    PlayerStatStringByKey = 0;
+-    v94 = 0;
+-    v93 = 0;
+-    v97 = 0;
+-    if ( index >= 256
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\live\\live_combatrecord.cpp",
+-                    282,
+-                    0,
+-                    "%s",
+-                    "index < MAX_UNLOCKABLE_ITEMS") )
+-    {
+-        __debugbreak();
+-    }
+-    if ( index < 256 )
+-    {
+-        if ( param != -1 )
+-            PlayerStatStringByKey = LiveStats_GetPlayerStatStringByKey(param);
+-        if ( divisionParam != -1 )
+-            v94 = LiveStats_GetPlayerStatStringByKey(divisionParam);
+-        if ( forOtherPlayer )
+-        {
+-            buffer = (char *)LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_OTHERPLAYER, 1);
+-            v96 = s_otherPlayerSortedItemList;
+-            HeaderVersion = DDL_GetHeaderVersion(buffer);
+-            if ( LiveStats_GetStatsDDL() && LiveStats_GetStatsDDL()->version != HeaderVersion )
++    if (static_cast<unsigned>(index) >= 256 || static_cast<unsigned>(itemNumber) >= 256)
++        return;
++    auto *items = forOtherPlayer ? s_otherPlayerSortedItemList : s_sortedItemList;
++    auto &row = items[index];
++    // The two history grids have a separate destination index. Their caller
++    // deliberately passes zero for every item, including the previous rows.
++    if (criterion != MATCH_PERFORMANCE && criterion != RECENT_EARNINGS)
++        row = {};
++    CombatRecordReader reader(controllerIndex, forOtherPlayer);
++    const char *key = static_cast<unsigned>(param) < MP_PLAYERSTATSKEY_COUNT ?
++        LiveStats_GetPlayerStatStringByKey(param) : nullptr;
++    const char *divisor = static_cast<unsigned>(divisionParam) < MP_PLAYERSTATSKEY_COUNT ?
++        LiveStats_GetPlayerStatStringByKey(divisionParam) : nullptr;
++    char number[12];
++    std::snprintf(number, sizeof(number), "%d", itemNumber);
++    switch (criterion)
++    {
++        case PERSONAL_BESTS:
++            if (itemNumber >= 5) return;
++            row.itemIndex = itemNumber;
++            row.param1 = reader.get({itemNumber >= 3 ? "PlayerStatsList" : "PersonalBests",
++                                     combatRecordPersonalBestStats[itemNumber]});
++            row.sortKey = static_cast<float>(row.param1);
++            break;
++        case RECENT_PERFORMANCE:
++        case FAVORITE_WEAPON:
++        {
++            if (itemNumber >= 10) return;
++            row.param2 = reader.get({"RecentScores", number, "GAMETYPE"});
++            if (criterion == RECENT_PERFORMANCE)
++                row.param1 = reader.get({"RecentScores", number, key});
++            row.itemIndex = reader.get({"RecentScores", number, "valid"});
++            const int kills = reader.get({"RecentScores", number, "KILLS"});
++            const int deaths = reader.get({"RecentScores", number, "DEATHS"});
++            row.sortKey = kills || deaths ? static_cast<float>(kills) / (deaths > 1 ? deaths : 1) : 1.f;
++            if (row.itemIndex) ++items[10].itemIndex;
++            break;
++        }
++        case WEAPON_STATS:
++        case WEAPON_ACCURACY:
++        case WEAPON_HEADSHOTS:
++        case EQUIPMENT_KILLS:
++        case EQUIPMENT_USAGE:
++        case TIME_SPENT_USING_ITEM:
++        case KILLSTREAKS_FAVORITES:
++        case KILLSTREAKS_CALLED:
++        case KILLSTREAKS_KILLS:
++            row.itemIndex = itemNumber;
++            row.param1 = reader.get({"ItemStats", number, "stats", key, "statValue"});
++            row.param3 = reader.get({"ItemStats", number, "stats", key, "challengeTier"});
++            row.sortKey = static_cast<float>(row.param1);
++            if (divisor)
+             {
+-                StatsDDL = LiveStats_GetStatsDDL();
+-                if ( !DDL_FixBufferVersion(buffer, StatsDDL, STATS_ARCHIVE_DDL_ASSET_NAME, backupBuffer, STATS_BUFFER_SIZE) )
+-                {
+-                    v8 = LiveStats_GetStatsDDL();
+-                    if ( !DDL_FixBufferVersion(buffer, v8, STATS_DDL_ASSET_NAME, backupBuffer, STATS_BUFFER_SIZE) )
+-                    {
+-                        v9 = LiveStats_GetStatsDDL();
+-                        Com_PrintError(
+-                            16,
+-                            "DDL: Could not convert other player stats from version %d to version %d.\n",
+-                            HeaderVersion,
+-                            v9->version);
+-                        v98 = 1;
+-                    }
+-                }
+-                if ( !v98 )
+-                {
+-                    v10 = LiveStats_GetStatsDDL();
+-                    Com_PrintWarning(
+-                        16,
+-                        "DDL: Converted other player stats from version %d to version %d.\n",
+-                        HeaderVersion,
+-                        v10->version);
+-                }
++                row.param2 = reader.get({"ItemStats", number, "stats", divisor, "statValue"});
++                row.sortKey = row.param2 ? static_cast<float>(row.param1) / row.param2 :
++                              (row.param1 ? 2.1474836e9f : 0.f);
+             }
+-        }
+-        else
+-        {
+-            buffer = (char *)LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_NORMAL, 1);
+-            v96 = s_sortedItemList;
+-        }
+-        switch ( criterion )
+-        {
+-            case PERSONAL_BESTS:
+-                if ( !v98 )
+-                {
+-                    v64 = combatRecordPersonalBestStats[itemNumber];
+-                    RootDDLState = LiveStats_GetRootDDLState();
+-                    if ( itemNumber >= 3 )
+-                        DDL_MoveTo(RootDDLState, &resultState, 2, "PlayerStatsList", v64);
+-                    else
+-                        DDL_MoveTo(RootDDLState, &resultState, 2, "PersonalBests", v64);
+-                    if ( !forOtherPlayer )
+-                    {
+-                        v84 = xblive_basictraining && xblive_basictraining->current.enabled
+-                             || LiveStats_GetBasicTrainingState((unsigned __int8 *)buffer);
+-                        if ( !v84 && resultState.member->permission == 2 )
+-                            buffer = (char *)LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_GLOBAL, 1);
+-                    }
+-                    v96[index].itemIndex = itemNumber;
+-                    Int = DDL_GetInt(&resultState, buffer);
+-                    v96[index].param1 = Int;
+-                    v76 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].sortKey = (float)v76;
+-                }
+-                break;
+-            case RECENT_PERFORMANCE:
+-            case FAVORITE_WEAPON:
+-                if ( !v98 )
+-                {
+-                    LiveStats_GetPlayerStatStringByKey(MP_PLAYERSTATSKEY_GAMETYPE);
+-                    v50 = va("%d", itemNumber);
+-                    v13 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v13, &resultState, 3, "RecentScores", v50);
+-                    if ( !forOtherPlayer )
+-                    {
+-                        v83 = xblive_basictraining && xblive_basictraining->current.enabled
+-                             || LiveStats_GetBasicTrainingState((unsigned __int8 *)buffer);
+-                        if ( !v83 && resultState.member->permission == 2 )
+-                            buffer = (char *)LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_GLOBAL, 1);
+-                    }
+-                    v14 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].param2 = v14;
+-                    if ( criterion == RECENT_PERFORMANCE )
+-                    {
+-                        v51 = va("%d", itemNumber);
+-                        v15 = LiveStats_GetRootDDLState();
+-                        DDL_MoveTo(v15, &resultState, 3, "RecentScores", v51);
+-                        v16 = DDL_GetInt(&resultState, buffer);
+-                        v96[index].param1 = v16;
+-                    }
+-                    v52 = va("%d", itemNumber);
+-                    v17 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v17, &resultState, 3, "RecentScores", v52);
+-                    v18 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].itemIndex = v18;
+-                    LiveStats_GetPlayerStatStringByKey(MP_PLAYERSTATSKEY_KILLS);
+-                    v53 = va("%d", itemNumber);
+-                    v19 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v19, &resultState, 3, "RecentScores", v53);
+-                    v93 = DDL_GetInt(&resultState, buffer);
+-                    LiveStats_GetPlayerStatStringByKey(MP_PLAYERSTATSKEY_DEATHS);
+-                    v54 = va("%d", itemNumber);
+-                    v20 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v20, &resultState, 3, "RecentScores", v54);
+-                    v97 = DDL_GetInt(&resultState, buffer);
+-                    if ( v93 || v97 )
+-                    {
+-                        if ( v97 > 1 )
+-                            v75 = v97;
+-                        else
+-                            v75 = 1;
+-                        v96[index].sortKey = (float)v93 / (float)v75;
+-                    }
+-                    else
+-                    {
+-                        v96[index].sortKey = 1.0f;
+-                    }
+-                    if ( v96[index].itemIndex )
+-                        ++v96[10].itemIndex;
+-                }
+-                break;
+-            case WEAPON_STATS:
+-            case WEAPON_ACCURACY:
+-            case WEAPON_HEADSHOTS:
+-            case EQUIPMENT_KILLS:
+-            case EQUIPMENT_USAGE:
+-            case TIME_SPENT_USING_ITEM:
+-            case KILLSTREAKS_FAVORITES:
+-            case KILLSTREAKS_CALLED:
+-            case KILLSTREAKS_KILLS:
+-                v96[index].itemIndex = itemNumber;
+-                if ( !v98 )
+-                {
+-                    v43 = va("%d", itemNumber);
+-                    v21 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v21, &resultState, 5, "ItemStats", v43);
+-                    if ( !forOtherPlayer )
+-                    {
+-                        v82 = xblive_basictraining && xblive_basictraining->current.enabled
+-                             || LiveStats_GetBasicTrainingState((unsigned __int8 *)buffer);
+-                        if ( !v82 && resultState.member->permission == 2 )
+-                            buffer = (char *)LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_GLOBAL, 1);
+-                    }
+-                    v22 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].param1 = v22;
+-                    v44 = va("%d", itemNumber);
+-                    v23 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v23, &resultState, 5, "ItemStats", v44);
+-                    v24 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].param3 = v24;
+-                    v96[index].sortKey = (float)v96[index].param1;
+-                    if ( v94 )
+-                    {
+-                        v45 = va("%d", itemNumber);
+-                        v25 = LiveStats_GetRootDDLState();
+-                        DDL_MoveTo(v25, &resultState, 5, "ItemStats", v45);
+-                        v26 = DDL_GetInt(&resultState, buffer);
+-                        v96[index].param2 = v26;
+-                        if ( v96[index].param2 )
+-                        {
+-                            v96[index].sortKey = (float)v96[index].param1 / (float)v96[index].param2;
+-                        }
+-                        else if ( v96[index].param1 )
+-                        {
+-                            v96[index].sortKey = 2.1474836e9;
+-                        }
+-                        else
+-                        {
+-                            v96[index].sortKey = 0.0f;
+-                        }
+-                    }
+-                    if ( criterion == WEAPON_ACCURACY )
+-                    {
+-                        if ( (float)(v96[index].sortKey - 1.0) < 0.0 )
+-                            sortKey = v96[index].sortKey;
+-                        else
+-                            sortKey = 1.0f;
+-                        v96[index].sortKey = sortKey;
+-                    }
+-                }
+-                break;
+-            case WEAPON_HITLOCATION_HEATMAP:
+-                for ( i = 0; i < 10; ++i )
+-                {
+-                    v55 = va("%d", i);
+-                    v27 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v27, &resultState, 4, "RecentHitLocCounts", v55);
+-                    if ( !forOtherPlayer )
+-                    {
+-                        v81 = xblive_basictraining && xblive_basictraining->current.enabled
+-                             || LiveStats_GetBasicTrainingState((unsigned __int8 *)buffer);
+-                        if ( !v81 && resultState.member->permission == 2 )
+-                            buffer = (char *)LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_GLOBAL, 1);
+-                    }
+-                    if ( !DDL_GetInt(&resultState, buffer) )
+-                        break;
+-                    va("%d", index);
+-                    v48 = va("%d", i);
+-                    v28 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v28, &resultState, 4, "RecentHitLocCounts", v48);
+-                    v29 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].param1 += v29;
+-                    va("%d", index);
+-                    v49 = va("%d", i);
+-                    v30 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v30, &resultState, 4, "RecentHitLocCounts", v49);
+-                    v31 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].param2 += v31;
+-                }
+-                break;
+-            case MATCH_TYPES:
+-                v96[index].itemIndex = itemNumber;
+-                if ( !v98 )
+-                {
+-                    v65 = LiveStats_GetPlayerStatStringByKey(MP_PLAYERSTATSKEY_WINS);
+-                    v56 = lbTypeEnum_5[itemNumber];
+-                    v32 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v32, &resultState, 3, "PlayerStatsByGameMode", v56, v65);
+-                    if ( !forOtherPlayer )
+-                    {
+-                        v80 = xblive_basictraining && xblive_basictraining->current.enabled
+-                             || LiveStats_GetBasicTrainingState((unsigned __int8 *)buffer);
+-                        if ( !v80 && resultState.member->permission == 2 )
+-                            buffer = (char *)LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_GLOBAL, 1);
+-                    }
+-                    v73 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].sortKey = (float)v73;
+-                    v66 = LiveStats_GetPlayerStatStringByKey(MP_PLAYERSTATSKEY_LOSSES);
+-                    v57 = lbTypeEnum_5[itemNumber];
+-                    v33 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v33, &resultState, 3, "PlayerStatsByGameMode", v57, v66);
+-                    v72 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].sortKey = (double)v72 + v96[index].sortKey;
+-                }
+-                break;
+-            case WAGER_MATCH_TYPES:
+-                v96[index].itemIndex = itemNumber;
+-                if ( !v98 )
+-                {
+-                    v67 = LiveStats_GetPlayerStatStringByKey(MP_PLAYERSTATSKEY_WINS);
+-                    v58 = lbWagerGameModeEnum_5[itemNumber];
+-                    v34 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v34, &resultState, 3, "PlayerStatsByGameMode", v58, v67);
+-                    if ( !forOtherPlayer )
+-                    {
+-                        v79 = xblive_basictraining && xblive_basictraining->current.enabled
+-                             || LiveStats_GetBasicTrainingState((unsigned __int8 *)buffer);
+-                        if ( !v79 && resultState.member->permission == 2 )
+-                            buffer = (char *)LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_GLOBAL, 1);
+-                    }
+-                    v71 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].sortKey = (float)v71;
+-                    v68 = LiveStats_GetPlayerStatStringByKey(MP_PLAYERSTATSKEY_LOSSES);
+-                    v59 = lbWagerGameModeEnum_5[itemNumber];
+-                    v35 = LiveStats_GetRootDDLState();
+-                    DDL_MoveTo(v35, &resultState, 3, "PlayerStatsByGameMode", v59, v68);
+-                    v70 = DDL_GetInt(&resultState, buffer);
+-                    v96[index].sortKey = (double)v70 + v96[index].sortKey;
+-                }
+-                break;
+-            case MATCH_PERFORMANCE:
+-                if ( !v98 )
+-                {
+-                    v87 = 0;
+-                    v85 = 0;
+-                    for ( j = 0; j < 10; ++j )
+-                    {
+-                        v99 = j + 10 * itemNumber;
+-                        if ( v99 >= 256
+-                            && !Assert_MyHandler(
+-                                        "C:\\projects_pc\\cod\\codsrc\\src\\live\\live_combatrecord.cpp",
+-                                        513,
+-                                        0,
+-                                        "%s",
+-                                        "index < MAX_UNLOCKABLE_ITEMS") )
+-                        {
+-                            __debugbreak();
+-                        }
+-                        LiveStats_GetPlayerStatStringByKey(MP_PLAYERSTATSKEY_SCORE);
+-                        v60 = va("%d", j);
+-                        v46 = lbTypeEnum_5[itemNumber];
+-                        v36 = LiveStats_GetRootDDLState();
+-                        DDL_MoveTo(v36, &resultState, 5, "PlayerStatsByGameMode", v46, "prevScores", v60);
+-                        if ( !forOtherPlayer )
+-                        {
+-                            v78 = xblive_basictraining && xblive_basictraining->current.enabled
+-                                 || LiveStats_GetBasicTrainingState((unsigned __int8 *)buffer);
+-                            if ( !v78 && resultState.member->permission == 2 )
+-                                buffer = (char *)LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_GLOBAL, 1);
+-                        }
+-                        v69 = DDL_GetInt(&resultState, buffer);
+-                        v96[v99].sortKey = (float)v69;
+-                        v61 = va("%d", j);
+-                        v47 = lbTypeEnum_5[itemNumber];
+-                        v37 = LiveStats_GetRootDDLState();
+-                        DDL_MoveTo(v37, &resultState, 5, "PlayerStatsByGameMode", v47, "prevScores", v61);
+-                        v38 = DDL_GetInt(&resultState, buffer);
+-                        v96[v99].itemIndex = v38;
+-                        if ( !v96[v99].itemIndex )
+-                            break;
+-                        if ( !j )
+-                        {
+-                            v87 = (int)v96[v99].sortKey;
+-                            v85 = v87;
+-                        }
+-                        if ( v96[v99].sortKey > (float)v85 )
+-                            v85 = (int)v96[v99].sortKey;
+-                        if ( (float)v87 > v96[v99].sortKey )
+-                            v87 = (int)v96[v99].sortKey;
+-                    }
+-                    v96[10 * itemNumber].itemIndex = j;
+-                    v96[10 * itemNumber].param1 = v87;
+-                    v96[10 * itemNumber].param2 = v85;
+-                }
+-                break;
+-            case RECENT_EARNINGS:
+-                LiveStats_GetPlayerStatStringByKey(MP_PLAYERSTATSKEY_SCORE);
+-                v62 = va("%d", itemNumber);
+-                v39 = LiveStats_GetRootDDLState();
+-                DDL_MoveTo(v39, &resultState, 3, "RecentEarnings", v62);
+-                if ( !forOtherPlayer )
+-                {
+-                    v77 = xblive_basictraining && xblive_basictraining->current.enabled
+-                         || LiveStats_GetBasicTrainingState((unsigned __int8 *)buffer);
+-                    if ( !v77 && resultState.member->permission == 2 )
+-                        buffer = (char *)LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_GLOBAL, 1);
+-                }
+-                v40 = DDL_GetInt(&resultState, buffer);
+-                v96[itemNumber].param1 = v40;
+-                v63 = va("%d", itemNumber);
+-                v41 = LiveStats_GetRootDDLState();
+-                DDL_MoveTo(v41, &resultState, 3, "RecentEarnings", v63);
+-                v42 = DDL_GetInt(&resultState, buffer);
+-                v96[itemNumber].itemIndex = v42;
+-                break;
+-            default:
+-                return;
+-        }
+-    }
+-    else
+-    {
+-        Com_PrintError(16, "LiveStats_BuildSortedItem: Sorted Item Buffer Overflow.");
++            if (criterion == WEAPON_ACCURACY && row.sortKey > 1.f)
++                row.sortKey = 1.f;
++            break;
++        case WEAPON_HITLOCATION_HEATMAP:
++        {
++            if (index >= 19) return;
++            char location[12];
++            std::snprintf(location, sizeof(location), "%d", index);
++            for (int i = 0; i < 10; ++i)
++            {
++                char sample[12];
++                std::snprintf(sample, sizeof(sample), "%d", i);
++                if (!reader.get({"RecentHitLocCounts", sample, "valid"})) break;
++                row.param1 += reader.get({"RecentHitLocCounts", sample, "criticalHitLocations", location});
++                row.param2 += reader.get({"RecentHitLocCounts", sample, "hitLocations", location});
++            }
++            break;
++        }
++        case MATCH_TYPES:
++        case WAGER_MATCH_TYPES:
++        {
++            const bool wager = criterion == WAGER_MATCH_TYPES;
++            if (itemNumber >= (wager ? 4 : 16)) return;
++            const char *mode = wager ? lbWagerGameModeEnum_5[itemNumber] : lbTypeEnum_5[itemNumber];
++            row.itemIndex = itemNumber;
++            row.sortKey = static_cast<float>(reader.get({"PlayerStatsByGameMode", mode, "WINS"})) +
++                          static_cast<float>(reader.get({"PlayerStatsByGameMode", mode, "LOSSES"}));
++            break;
++        }
++        case MATCH_PERFORMANCE:
++        {
++            if (itemNumber >= 16 || !reader.valid()) return;
++            const char *mode = lbTypeEnum_5[itemNumber];
++            auto *history = &items[10 * itemNumber];
++            int low = 0, high = 0, count = 0;
++            for (; count < 10; ++count)
++            {
++                char sample[12];
++                std::snprintf(sample, sizeof(sample), "%d", count);
++                auto &entry = history[count];
++                entry = {};
++                entry.itemIndex = reader.get({"PlayerStatsByGameMode", mode, "prevScores", sample, "valid"});
++                if (!entry.itemIndex) break;
++                const int score = reader.get({"PlayerStatsByGameMode", mode, "prevScores", sample, "SCORE"});
++                entry.sortKey = static_cast<float>(score);
++                if (!count || score < low) low = score;
++                if (!count || score > high) high = score;
++            }
++            history[0].itemIndex = count;
++            history[0].param1 = low;
++            history[0].param2 = high;
++            break;
++        }
++        case RECENT_EARNINGS:
++            if (itemNumber >= 10) return;
++            items[itemNumber].param1 = reader.get({"RecentEarnings", number, "SCORE"});
++            items[itemNumber].itemIndex = reader.get({"RecentEarnings", number, "valid"});
++            break;
++        default:
++            break;
+     }
+ }
+ 
+@@ -1326,6 +1071,9 @@
+     bool isItemValid; // [esp+3Eh] [ebp-2h]
+     bool isPassive; // [esp+3Fh] [ebp-1h]
+ 
++    if (controllerIndex != 0 || static_cast<unsigned>(itemNumber) >= 256 ||
++        (criterion == TIME_SPENT_USING_ITEM && static_cast<unsigned>(currLoadout) >= 9))
++        return false;
+     if ( !BG_UnlockablesIsItemValidNotNull(itemNumber) )
+         return 0;
+     if ( BG_UnlockablesIsItemClassifiedGeneric(controllerIndex, itemNumber) )
+--- a/src/ui_mp/ui_main_mp.cpp
++++ b/src/ui_mp/ui_main_mp.cpp
+@@ -1663,8 +1663,9 @@
+     const char *hitlocImage; // [esp+E0h] [ebp-14h]
+     float yellow[4]; // [esp+E4h] [ebp-10h] BYREF
+ 
+-    maxhitCount = 0.0f;
+-    maxCriticalHitCount = 0.0f;
++    // An empty Combat Record has no hits yet. Keep both overlay alphas finite.
++    maxhitCount = 1.0f;
++    maxCriticalHitCount = 1.0f;
+     forFriend = Dvar_GetBool("ui_showFriendsCombatRecord");
+     for ( currIndex = 0; currIndex < 19; ++currIndex )
+     {
+@@ -2509,6 +2510,12 @@
+         horzAlign = rect->horzAlign;
+         y = rect->y;
+         x = (float)((float)((float)startIndex * separation) + rect->x) - 15.0;
++        if (static_cast<unsigned>(recentGametypes[currIndex]) >= 16)
++        {
++            --currIndex;
++            ++startIndex;
++            continue;
++        }
+         v7 = va("MPUI_%s_SHORT_CAPS", lbTypeEnum_3[recentGametypes[currIndex]]);
+         v8 = UI_SafeTranslateString(v7);
+         UI_DrawText(&scrPlaceView[contextIndex], v8, 0x7FFFFFFF, font, x, y, horzAlign, vertAlign, textScale, color, style);
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -13,6 +13,7 @@
+ #include <qcommon/cmd.h>
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
+ #include "ui_emblem.h"
++#include <live/live_combatrecord.h>
+ #endif
+ #include <cstring>
+ #include <algorithm>
+--- a/src/universal/com_expressions_eval.cpp
++++ b/src/universal/com_expressions_eval.cpp
+@@ -8935,10 +8935,10 @@
+         forFriend = list.operands[0].internals.intVal != 0;
+         if ( list.operands[2].internals.intVal && index >= 0 && index < sharedUiInfo.clanTagFeature )
+         {
+-            if ( LiveCombatRecord_GetSortedItemData(index, forFriend, SORT_KEY) == 2147483600.0 )
++            if ( LiveCombatRecord_GetSortedItemData(index, forFriend, SORT_KEY) == 2147483600.0f )
+             {
+-                while ( LiveCombatRecord_GetSortedItemData(index, forFriend, SORT_KEY) == 2147483600.0
+-                         && index < sharedUiInfo.clanTagFeature )
++                while (index + 1 < sharedUiInfo.clanTagFeature && index + 1 < 256 &&
++                       LiveCombatRecord_GetSortedItemData(index, forFriend, SORT_KEY) == 2147483600.0f)
+                     ++index;
+             }
+             itemIndex = (int)LiveCombatRecord_GetSortedItemData(index, forFriend, ITEM_INDEX);
+@@ -9104,7 +9104,9 @@
+     totalHeightOfScrollBar = GetSourceFloat(&source);
+     result.dataType = VAL_FLOAT;
+     currPos = Dvar_GetInt("ui_combatCurrScrollBarPos");
+-    if ( (float)(totalHeightOfScrollBar
++    if (sharedUiInfo.clanTagFeature <= 5 || currPos <= 0)
++        v3.floatVal = 0.0f;
++    else if ( (float)(totalHeightOfScrollBar
+                          - (float)((float)currPos * (float)(totalHeightOfScrollBar / (float)(sharedUiInfo.clanTagFeature - 5)))) < 0.0 )
+         v3.floatVal = totalHeightOfScrollBar;
+     else
+@@ -9202,17 +9204,19 @@
+                 {
+                     if ( (int)LiveCombatRecord_GetSortedItemData(currIndex, forFriend, PARAM2) )
+                     {
+-                        if ( LiveCombatRecord_GetSortedItemData(topIndexWithDefinedKDR, forFriend, SORT_KEY) == 2147483600.0 )
++                        if ( LiveCombatRecord_GetSortedItemData(topIndexWithDefinedKDR, forFriend, SORT_KEY) == 2147483600.0f )
+                         {
+-                            while ( LiveCombatRecord_GetSortedItemData(topIndexWithDefinedKDR, forFriend, SORT_KEY) == 2147483600.0 )
++                            while (topIndexWithDefinedKDR + 1 < sharedUiInfo.clanTagFeature && topIndexWithDefinedKDR + 1 < 256 &&
++                                    LiveCombatRecord_GetSortedItemData(topIndexWithDefinedKDR, forFriend, SORT_KEY) == 2147483600.0f)
+                                 ++topIndexWithDefinedKDR;
+                         }
+                         topKDR = LiveCombatRecord_GetSortedItemData(topIndexWithDefinedKDR, forFriend, SORT_KEY);
+                         if ( Dvar_GetBool("ui_combatComparisonModeOn") )
+                         {
+-                            if ( LiveCombatRecord_GetSortedItemData(topIndexWithDefinedKDRforOtherPlayer, !forFriend, SORT_KEY) == 2147483600.0 )
++                            if ( LiveCombatRecord_GetSortedItemData(topIndexWithDefinedKDRforOtherPlayer, !forFriend, SORT_KEY) == 2147483600.0f )
+                             {
+-                                while ( LiveCombatRecord_GetSortedItemData(topIndexWithDefinedKDRforOtherPlayer, !forFriend, SORT_KEY) == 2147483600.0 )
++                                while (topIndexWithDefinedKDRforOtherPlayer + 1 < sharedUiInfo.clanTagFeature && topIndexWithDefinedKDRforOtherPlayer + 1 < 256 &&
++                                    LiveCombatRecord_GetSortedItemData(topIndexWithDefinedKDRforOtherPlayer, !forFriend, SORT_KEY) == 2147483600.0f)
+                                     ++topIndexWithDefinedKDRforOtherPlayer;
+                             }
+                             topKDRforComparedPlayer = LiveCombatRecord_GetSortedItemData(
+@@ -9223,11 +9227,11 @@
+                                 v8 = topKDRforComparedPlayer;
+                             else
+                                 v8 = topKDR;
+-                            width = LiveCombatRecord_GetSortedItemData(currIndex, forFriend, SORT_KEY) / v8 * infoBarMaxWidth;
++                            width = v8 > 0.0f ? LiveCombatRecord_GetSortedItemData(currIndex, forFriend, SORT_KEY) / v8 * infoBarMaxWidth : 0.0f;
+                         }
+                         else
+                         {
+-                            width = LiveCombatRecord_GetSortedItemData(currIndex, forFriend, SORT_KEY) / topKDR * infoBarMaxWidth;
++                            width = topKDR > 0.0f ? LiveCombatRecord_GetSortedItemData(currIndex, forFriend, SORT_KEY) / topKDR * infoBarMaxWidth : 0.0f;
+                         }
+                     }
+                     else
+@@ -9419,7 +9423,7 @@
+                                                     currMilestoneStat,
+                                                     1,
+                                                     v6);
+-    if ( nextMilestoneRowNum == -1 )
++    if (nextMilestoneRowNum == -1 || currMilestoneRowNum < 0 || !statsMilestonesTable)
+     {
+         result.internals.string = UI_SafeTranslateString("STATS_NO_MORE_MILESTONES");
+         AddOperandToStack(dataStack, &result);
+@@ -9792,7 +9796,8 @@
+     {
+         currIndex_0 = 0;
+     }
+-    if ( currIndex_0 != -1 )
++    if (currIndex_0 != -1 &&
++        static_cast<unsigned>(itemTypes[currIndex_0]) < (pieChartType == 1 ? 4u : pieChartType == 0 ? 16u : 256u))
+     {
+         if ( pieChartType )
+         {

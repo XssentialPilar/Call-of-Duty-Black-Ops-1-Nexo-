@@ -24,7 +24,8 @@ static void guestLobby(const char *a,bool pad){
     }
     text(seam-10,-171,NexoLan::Ice::active()?"NEXO P2P":"LAN PARTY",176,.66f,false,6,true);
     const char *rows[]={es?"UNIRSE":"JOIN MATCH",es?"CREAR UNA CLASE":"CREATE A CLASS",
-        es?"RACHAS DE BAJAS":"KILLSTREAKS",es?"RANGO":"RANK DISPLAY"};
+        es?"RACHAS DE BAJAS":"KILLSTREAKS",es?"RANGO":"RANK DISPLAY",
+        es?"TARJETA DE JUGADOR":"PLAYERCARD"};
     for(int i=0;i<actions();++i){
         const bool hot=i==focus;
         const float y=actionY(i);
@@ -35,7 +36,8 @@ static void guestLobby(const char *a,bool pad){
 #ifndef KISAK_SP
         if(i==3){
             const char *style=rankStyle==0?(es?"AMBOS":"BOTH"):rankStyle==1?(es?"NIVEL":"LEVEL"):(es?"ICONO":"ICON");
-            text(seam-5,y+actionBaseline-2,va("< %s >",style),60,.263f,hot,0,true);
+            const float tone=hot?0.f:1.f,color[]={tone,tone,tone,1.f};
+            NexoArrows::value(seam-5,y+actionBaseline-2,style,60,.263f,color,false,hot?0:3,hot);
         }
 #endif
     }
@@ -46,8 +48,9 @@ static void guestLobby(const char *a,bool pad){
         !secure?(es?"Sin respuesta del anfitrion.":"No response from the host."):
         (es?"Consultando al anfitrion.":"Checking with the host."),
         es?"Editar tus clases.":"Edit your classes.",es?"Elegir tus rachas.":"Choose your killstreaks.",
-        es?"Mostrar tu nivel, insignia o ambos.":"Show your level, icon or both."};
-    text(left+3,-43,help[focus],175,.28f);
+        es?"Mostrar tu nivel, insignia o ambos.":"Show your level, icon or both.",
+        es?"Editar el emblema, fondo y clan.":"Edit your emblem, background and clan."};
+    text(left+3,NexoLan::zombies?-43.f:-33.f,help[focus],175,.28f);
     const auto &server=live?live->server:readyServer;
     const char *title=*server.map?UI_GetMapDisplayName(server.map):nullptr;
     const char *kind="ZOMBIES";
@@ -71,7 +74,11 @@ static void guestLobby(const char *a,bool pad){
     // One row per live server entry. Headings and contents share the
     // same alignment edge. The first member is the verified primary host.
     const float right=rx+width-8.f;
-    const float names=rx+(NexoLan::zombies?8.f:29.f);
+    float names=rx+8.f;
+#ifndef KISAK_SP
+    const float cards=rx+1.f;
+    names=cards+Roster::inset;
+#endif
     const float role=right-120.f;
     const float statusWidth=76.f;
     box(rx,-184,width,19,.48f);
@@ -79,6 +86,7 @@ static void guestLobby(const char *a,bool pad){
     text(right,-170,es?"ESTADO":"STATUS",statusWidth,.265f,false,0,true);
     box(rx,-165,width,.65f,.22f,1);
     if(live){
+#ifdef KISAK_SP
         char label[NexoLan::maxName+1]{};
         const bool returned=waiting && NexoLan::Lobby::guest() && NexoLan::Lobby::seat>=0;
         const char *display=NexoLan::GuestId::assigned(draft,returned?NexoLan::Lobby::seat:-1,label);
@@ -90,6 +98,11 @@ static void guestLobby(const char *a,bool pad){
                 self=i;
             }
         }
+#else
+        // currentRoom() has already validated this peer and roster. A name
+        // or the original game slot cannot identify a compacted lobby row.
+        const int self=NexoLan::Cards::ownRow();
+#endif
         for(int i=0;i<server.players && i<NexoLan::seats;++i){
             const auto &p=live->players[i];
             const float y=rowY(-164,i);
@@ -98,15 +111,12 @@ static void guestLobby(const char *a,bool pad){
             const bool mine=i==self;
             if(mine)box(rx,y,1.5f,rowHeight,.86f,1);
 #ifndef KISAK_SP
-            if(p.rank>0 && (!mine || rankStyle!=2))text(rx+6,base,va("%d",p.rank),14,.24f);
-            if(mine && rankStyle!=1 && p.rank>0 && LiveStorage_OfflineStatsReady(0)){
-                Material *icon=nullptr;
-                const int prestige=LiveStats_GetPrestige(0);
-                CL_GetRankIcon(p.rank-1,prestige>=0 && prestige<=15?prestige:0,&icon);
-                if(icon)UI_DrawHandlePic(&scrPlaceFull,rx+15,y+2,12,12,2,2,white,icon);
-            }
-#endif
+            Roster::Line line;
+            line.draw(cards,y,-1,i,p.name,mine?rankStyle:0,p.rank);
+            text(names,base,line.label,role-names-4,.269f);
+#else
             text(names,base,p.name,role-names-4,.269f);
+#endif
             if(!i)write(role,base,es?"ANFITRION":"HOST",.224f,false,true);
             else if(mine)write(role,base,es?"TU":"YOU",.224f,false,true);
             const char *connection=waiting?(es?"EN SALA":"IN LOBBY"):
@@ -117,20 +127,11 @@ static void guestLobby(const char *a,bool pad){
         // Before joining there is no server seat for this client. A local
         // loadout preview belongs in the left column, outside the roster.
 #ifndef KISAK_SP
-        if(!waiting && *draft){
-            const bool stats=LiveStorage_OfflineStatsReady(0);
-            const int rank=stats?LiveStats_GetRank(0):-1;
-            float x=left+4;
-            if(rank>=0 && rank<50){
-                if(rankStyle!=2){text(x,7,va("%d",rank+1),14,.26f);x+=15;}
-                if(rankStyle!=1){
-                    Material *icon=nullptr;
-                    const int prestige=LiveStats_GetPrestige(0);
-                    CL_GetRankIcon(rank,prestige>=0 && prestige<=15?prestige:0,&icon);
-                    if(icon){UI_DrawHandlePic(&scrPlaceFull,x,-6,15,15,2,2,white,icon);x+=18;}
-                }
-            }
-            text(x,7,draft,seam-x-7,.27f);
+        if(self<0 && *draft){
+            const float x=left+4;
+            Roster::Line line;
+            line.draw(x,-6,0,-1,draft,rankStyle);
+            text(x+Roster::inset,7,line.label,seam-x-Roster::inset-7,.27f);
         }
 #endif
         text(rx+width,157,va("%d/%d %s",server.players,NexoLan::seats,es?"JUGADORES":"PLAYERS"),

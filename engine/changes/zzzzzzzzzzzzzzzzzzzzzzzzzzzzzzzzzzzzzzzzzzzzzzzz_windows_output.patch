@@ -1,0 +1,665 @@
+--- a/src/sound/snd_driver_xaudio2_dsp.h
++++ b/src/sound/snd_driver_xaudio2_dsp.h
+@@ -7,6 +7,7 @@
+ 
+ #define SDXA2_MAX_FRAME_COUNT 480
+ #define SDXA2_MAX_SOURCE_CHANNELS 2
++#define SDXA2_MAX_OUTPUT_CHANNELS 24
+ 
+ static const GUID HACK_IID_IXAPOParameters = { 0xA90BC001, 0xE897, 0xE897, { 0x55, 0xE4, 0x9E, 0x47, 0x00, 0x00, 0x00, 0x01 } };
+ 
+@@ -15,6 +16,9 @@
+ {                                       // XREF: SDXA2MasterNoVoiceBusEffect/r
+     int locked;
+     int started;
++    // Large planar storage is only needed on the two output stages.
++    virtual float *planes() { return interleave; }
++    virtual unsigned maxChannels() const { return SDXA2_MAX_SOURCE_CHANNELS; }
+     unsigned int frameRate;
+     unsigned int frameCount;
+     unsigned int channelCount;
+@@ -190,7 +194,10 @@
+ struct SDXA2MasterBusEffect : SDXA2Effect // sizeof=0xBD00
+ {                                       // XREF: SoundState/r
+     snd_dsp_master_params params;
+-    snd_dsp_master_state state[8];
++    snd_dsp_master_state state[SDXA2_MAX_OUTPUT_CHANNELS];
++    __declspec(align(32)) float outputPlanes[SDXA2_MAX_OUTPUT_CHANNELS*SDXA2_MAX_FRAME_COUNT];
++    float *planes() override { return outputPlanes; }
++    unsigned maxChannels() const override { return SDXA2_MAX_OUTPUT_CHANNELS; }
+ 
+     SDXA2MasterBusEffect();
+ 
+@@ -207,6 +214,7 @@
+                                         // .data:00E1F42C/o ...
+     snd_rv_params params;
+ 
++    unsigned maxChannels() const override { return 4; }
+     float temp[3840];
+ 
+     SDXA2RadverbEffect();
+@@ -281,7 +289,10 @@
+ struct SDXA2MasterNoVoiceBusEffect : SDXA2Effect // sizeof=0xB900
+ {                                       // XREF: SoundState/r
+     snd_dsp_master_no_voice_params params;
+-    snd_dsp_master_no_voice_state state[8];
++    snd_dsp_master_no_voice_state state[SDXA2_MAX_OUTPUT_CHANNELS];
++    __declspec(align(32)) float outputPlanes[SDXA2_MAX_OUTPUT_CHANNELS*SDXA2_MAX_FRAME_COUNT];
++    float *planes() override { return outputPlanes; }
++    unsigned maxChannels() const override { return SDXA2_MAX_OUTPUT_CHANNELS; }
+ 
+     SDXA2MasterNoVoiceBusEffect();
+ 
+--- a/src/sound/snd_driver_xaudio2_dsp.cpp
++++ b/src/sound/snd_driver_xaudio2_dsp.cpp
+@@ -120,6 +120,13 @@
+ {
+     iassert(!locked);
+ 
++    if(InputLockedParameterCount!=1 || OutputLockedParameterCount!=1 ||
++       !in || !out || !in->pFormat || !out->pFormat ||
++       !in->pFormat->nChannels || in->pFormat->nChannels>maxChannels() ||
++       in->pFormat->nChannels!=out->pFormat->nChannels ||
++       in->pFormat->wBitsPerSample!=32 || out->pFormat->wBitsPerSample!=32 ||
++       in->MaxFrameCount>SDXA2_MAX_FRAME_COUNT || in->MaxFrameCount!=out->MaxFrameCount ||
++       !in->MaxFrameCount)return E_INVALIDARG;
+     this->locked = 1;
+     this->started = 0;
+ 
+@@ -150,23 +157,35 @@
+     iassert(locked);
+     iassert(InputProcessParameterCount == 1);
+     iassert(OutputProcessParameterCount == 1);
+-    iassert(pInputProcessParameters[0].ValidFrameCount == frameCount);
+-    iassert(SDXA2_MAX_FRAME_COUNT >= frameCount);
+-
+-    if (pInputProcessParameters->BufferFlags == XAPO_BUFFER_SILENT)
+-    {
+-        memset(pInputProcessParameters->pBuffer, 0, 4 * this->frameCount * this->channelCount);
+-    }
+-    pOutputProcessParameters->BufferFlags = XAPO_BUFFER_VALID;
+-
++    const unsigned n=pInputProcessParameters->ValidFrameCount;
++    const bool silent=pInputProcessParameters->BufferFlags==XAPO_BUFFER_SILENT;
++    pOutputProcessParameters->ValidFrameCount=0;
++    pOutputProcessParameters->BufferFlags=XAPO_BUFFER_SILENT;
++    if(!locked || !n || n>frameCount || !pOutputProcessParameters->pBuffer ||
++       !pInputProcessParameters->pBuffer)return;
+     input = (float *)pInputProcessParameters->pBuffer;
+     output = (float *)pOutputProcessParameters->pBuffer;
+-
+-    iassert(frameCount == 480);
+-
+-    SND_DspUninterleave(this->channelCount, this->frameCount, input, this->interleave);
+-    this->Process(this->channelCount, this->frameCount, this->interleave);
+-    SND_DspInterleave(this->channelCount, this->frameCount, this->interleave, output);
++    if(silent)
++        memset(input,0,sizeof(float)*n*channelCount);
++    float *data=planes();
++    // The legacy dynamics ring is 960 samples; all legacy DSP processes
++    // one full 480-sample block. Never read past a short final XA2 buffer.
++    if(n==SDXA2_MAX_FRAME_COUNT){
++        SND_DspUninterleave(channelCount,n,input,data);
++        this->Process(channelCount,n,data);
++        SND_DspInterleave(channelCount,n,data,output);
++    }else{
++        for(unsigned c=0;c<channelCount;++c){
++            float *plane=data+c*SDXA2_MAX_FRAME_COUNT;
++            for(unsigned i=0;i<n;++i)plane[i]=input[i*channelCount+c];
++            memset(plane+n,0,(SDXA2_MAX_FRAME_COUNT-n)*sizeof(float));
++        }
++        this->Process(channelCount,SDXA2_MAX_FRAME_COUNT,data);
++        for(unsigned c=0;c<channelCount;++c)
++            for(unsigned i=0;i<n;++i)output[i*channelCount+c]=data[c*SDXA2_MAX_FRAME_COUNT+i];
++    }
++    pOutputProcessParameters->ValidFrameCount=n;
++    pOutputProcessParameters->BufferFlags=XAPO_BUFFER_VALID;
+ }
+ 
+ SDXA2SourceEffect::SDXA2SourceEffect() 
+@@ -222,6 +241,12 @@
+     //return this;
+ }
+ 
++static snd_dsp_meters *SD_OutputMeter(unsigned i)
++{
++    static snd_dsp_meters extra[SDXA2_MAX_OUTPUT_CHANNELS-8]{};
++    return i<8 ? &g_snd.meters[i] : &extra[i-8];
++}
++
+ void __thiscall SDXA2MasterNoVoiceBusEffect::Process(
+                 unsigned int channelCount,
+                 unsigned int frameCount,
+@@ -235,7 +260,7 @@
+             &data[frameCount * i],
+             &this->params,
+             &this->state[i],
+-            &g_snd.meters[i]);
++            SD_OutputMeter(i));
+     }
+ }
+ 
+@@ -284,7 +309,7 @@
+             &data[frameCount * i],
+             &this->params,
+             &this->state[i],
+-            &g_snd.meters[i]);
++            SD_OutputMeter(i));
+     }
+     // lwss: seems like some kind of cinematic hack
+     if ( mjpeg_is_encoding() )
+--- a/src/sound/snd_driver_xaudio2.cpp
++++ b/src/sound/snd_driver_xaudio2.cpp
+@@ -19,6 +19,9 @@
+ #include "snd_radverb.h"
+ #include "snd_bank.h"
+ #include "snd_globals.h"
++#include "bo1_output.h"
++static NexoOutput::Layout speakerOutput;
++static_assert(NexoOutput::MaxChannels == SDXA2_MAX_OUTPUT_CHANNELS);
+ 
+ const dvar_t *sd_xa2_num_devices;
+ const dvar_t *sd_xa2_can_switch_device;
+@@ -31,8 +34,8 @@
+ #include "bo1_audio.inl"
+ #endif
+ char sd_xa2_device_names[16][256];
+-const char *sd_xa2_devices_value_list[16];
+-const char *sd_xa2_device_guids_value_list[16];
++const char *sd_xa2_devices_value_list[17];
++const char *sd_xa2_device_guids_value_list[17];
+ int sd_xa2_device_indices[16];
+ _GUID sd_deviceGUIDs[16];
+ char sd_xa2_device_guids[16][256];
+@@ -130,12 +133,16 @@
+     unsigned int i; // [esp+Ch] [ebp-134h]
+     HRESULT hr; // [esp+10h] [ebp-130h]
+     IXAudio2SubmixVoice *voice; // [esp+14h] [ebp-12Ch] BYREF
+-    float matrix[65]; // [esp+18h] [ebp-128h] BYREF
++    float matrix[NexoOutput::MaxChannels*NexoOutput::MaxChannels]; // [esp+18h] [ebp-128h] BYREF
+     XAUDIO2_VOICE_SENDS sends; // [esp+11Ch] [ebp-24h] BYREF
+     XAUDIO2_EFFECT_CHAIN effects; // [esp+124h] [ebp-1Ch] BYREF
+     XAUDIO2_EFFECT_DESCRIPTOR effectDescriptors[1]; // [esp+12Ch] [ebp-14h] BYREF
+     XAUDIO2_SEND_DESCRIPTOR outputSend; // [esp+138h] [ebp-8h] BYREF
+ 
++    if(!inputChannelCount || !outputChannelCount ||
++       inputChannelCount>NexoOutput::MaxChannels || outputChannelCount>NexoOutput::MaxChannels ||
++       !outputVoice || !g_sd.xa2)return nullptr;
++    voice=nullptr;
+     outputSend.Flags = 0;
+     outputSend.pOutputVoice = outputVoice;
+     sends.SendCount = 1;
+@@ -155,10 +162,7 @@
+                  &sends,
+                  dsp != 0 ? &effects : 0);
+ 
+-    iassert(hr == S_OK);
+-    iassert(inputChannelCount <= 8);
+-    iassert(outputChannelCount <= 8);
+-
++    if(FAILED(hr) || !voice)return nullptr;
+     for ( i = 0; i < inputChannelCount; ++i )
+     {
+         for ( j = 0; j < outputChannelCount; ++j )
+@@ -172,8 +176,7 @@
+     }
+ 
+     hr = voice->SetOutputMatrix(outputVoice, inputChannelCount, outputChannelCount, matrix, 0);
+-    iassert(hr == S_OK);
+-
++    if(FAILED(hr)){voice->DestroyVoice();return nullptr;}
+     return voice;
+ }
+ 
+@@ -390,6 +393,7 @@
+ 
+     isStreaming = SND_IsStream(voiceIndex);
+     streamVoice = isStreaming ? iSND_GetStreamChannel(voiceIndex) : -1;
++    if(!snd->channel_count || snd->channel_count>SDXA2_MAX_SOURCE_CHANNELS)return 0;
+     isStereo = snd->channel_count != 1;
+     isADPCM = snd->format == SND_ASSET_FORMAT_MSADPCM;
+     voiceInfo = &g_sd.voiceInfos[voiceIndex];
+@@ -521,6 +525,16 @@
+ 
+     if (g_sd.voices[voiceIndex])
+     {
++        // There is no XAudio2 default matrix for a destination above 8.
++        // Silence until the first full voice update, including an early unpause.
++        if(speakerOutput.count>8){
++            const float quiet[2*NexoOutput::MaxChannels]{};
++            if(FAILED(g_sd.voices[voiceIndex]->SetOutputMatrix(masterBus,snd->channel_count,speakerOutput.count,quiet,0))){
++                g_sd.voices[voiceIndex]->DestroyVoice();
++                g_sd.voices[voiceIndex]=nullptr;
++                return 0;
++            }
++        }
+         if (isStreaming)
+         {
+             g_sd.streamVoices[streamVoice].bufferQueuedCount = 0;
+@@ -576,7 +590,9 @@
+         if ( SD_XAudio2Init() )
+         {
+             SND_InitMasterVoice();
+-            return 1;
++            if (g_sd.masterVoice && g_sd.masterBus && g_sd.novoiceBus && g_sd.radverbBus)return 1;
++            SD_XAudio2Done();
++            return 0;
+         }
+         else
+         {
+@@ -619,7 +635,7 @@
+     if ( sd_xa2_num_devices->current.integer )
+     {
+         hr = XAudio2Create(&g_sd.xa2, debug, XAUDIO2_ANY_PROCESSOR);
+-        iassert(hr == S_OK);
++        if(FAILED(hr) || !g_sd.xa2)return 0;
+         SD_SwitchDevice();
+     }
+     sd_xa2_can_switch_device = _Dvar_RegisterBool("sd_can_switch_device", sd_xa2_num_devices->current.integer != 0, 0x40u, "Allow Switching sound device");
+@@ -749,7 +765,7 @@
+         return 0;
+     testVoice->GetVoiceDetails(deviceDetails);
+     testVoice->DestroyVoice();
+-    return deviceDetails->InputChannels >= 2u;
++    return deviceDetails->InputChannels >= 1u;
+ }
+ #else
+ char __cdecl SD_XAudio2CheckDevice(
+@@ -761,21 +777,14 @@
+     HRESULT hr; // [esp+8h] [ebp-8h]
+     unsigned int nChannels; // [esp+Ch] [ebp-4h]
+ 
+-    if (deviceDetails->OutputFormat.Format.nChannels < 2u)
+-    {
+-        return 0;
+-    }
+-    nChannels = deviceDetails->OutputFormat.Format.nChannels <= 8u ? 0 : 8;
+-    testVoice = 0;
+-    hr = pXAudio2->CreateMasteringVoice(&testVoice, nChannels, 48000u, 0, deviceIndex, 0);
+-    if ( hr )
+-    {
+-        hr = pXAudio2->CreateMasteringVoice(&testVoice, nChannels, deviceDetails->OutputFormat.Format.nSamplesPerSec > 48000 ? 48000 : 0, 0, deviceIndex, 0);
+-        if (hr)
+-        {
+-            return 0;
+-        }
+-    }
++    const unsigned reported=deviceDetails->OutputFormat.Format.nChannels;
++    if(!reported)return 0;
++    nChannels=reported<=NexoOutput::MaxChannels?0u:8u;
++    testVoice=nullptr;
++    hr=pXAudio2->CreateMasteringVoice(&testVoice,nChannels,0,0,deviceIndex,0);
++    if(FAILED(hr))hr=pXAudio2->CreateMasteringVoice(&testVoice,nChannels,48000,0,deviceIndex,0);
++    if(FAILED(hr))hr=pXAudio2->CreateMasteringVoice(&testVoice,2,48000,0,deviceIndex,0);
++    if(FAILED(hr) || !testVoice)return 0;
+     testVoice->DestroyVoice();
+     return 1;
+ }
+@@ -794,11 +803,21 @@
+             Dvar_SetInt((dvar_s*)sd_xa2_device_guid,row);
+         }
+ #endif
++        if(row<0 || row>=sd_xa2_num_devices->current.integer || row>=sd_max_num_devices)row=0;
+         int deviceIndex=sd_xa2_device_indices[row];
+         iassert(g_sd.deviceIndex != deviceIndex);
+         g_sd.deviceIndex = deviceIndex;
+ #ifdef XAUDIO2_DLL
+         g_sd.deviceGUIDValid = 0;
++#ifdef BO1_LOCAL_MODULES
++        IMMDeviceEnumerator *api=nullptr;
++        PlayerAudio::nativeId.clear();
++        if(SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,
++                       __uuidof(IMMDeviceEnumerator),(void**)&api))){
++            PlayerAudio::nativeId=PlayerAudio::systemOutput(api);
++            api->Release();
++        }
++#endif
+ #else
+         g_sd.xa2->GetDeviceDetails(deviceIndex, &g_sd.details);
+         g_sd.deviceGUID = sd_deviceGUIDs[row];
+@@ -811,133 +830,95 @@
+     }
+ }
+ 
++// Create destinations before sends. Tear down in the reverse order, even
++// when an endpoint disappeared between enumeration and initialization.
++static void SD_ReleaseOutputs()
++{
++    auto release=[](auto *&v){if(v){v->DestroyVoice();v=nullptr;}};
++    release(g_sd.radverbBus);
++    release(g_sd.novoiceBus);
++    release(g_sd.masterBus);
++    release(g_sd.masterVoice);
++    g_sd.masterVoiceDetails={};
++    speakerOutput={};
++}
++
++static bool SD_TryOutput(unsigned request,unsigned rate)
++{
++#ifdef XAUDIO2_DLL
++    HRESULT hr=g_sd.xa2->CreateMasteringVoice(&g_sd.masterVoice,request,rate,0,nullptr,nullptr,AudioCategory_GameEffects);
++#else
++    const unsigned index=g_sd.deviceIndex<0?0u:unsigned(g_sd.deviceIndex);
++    HRESULT hr=g_sd.xa2->CreateMasteringVoice(&g_sd.masterVoice,request,rate,0,index,nullptr);
++#endif
++    if(FAILED(hr) || !g_sd.masterVoice)return false;
++    if(N4_BackgroundTest() || BO1_Standby())g_sd.masterVoice->SetVolume(0.f);
++    g_sd.masterVoice->GetVoiceDetails(&g_sd.masterVoiceDetails);
++    const unsigned channels=g_sd.masterVoiceDetails.InputChannels;
++    if(!channels || channels>NexoOutput::MaxChannels)return false;
++    DWORD mask=0;
++#ifdef XAUDIO2_DLL
++    if(FAILED(g_sd.masterVoice->GetChannelMask(&mask)))mask=0;
++#else
++    if(channels==g_sd.details.OutputFormat.Format.nChannels)
++        mask=g_sd.details.OutputFormat.dwChannelMask;
++#endif
++    speakerOutput=NexoOutput::layout(channels,mask);
++#ifdef BO1_LOCAL_MODULES
++    hr=NexoMix::attach(g_sd.masterVoice,channels);
++    if(FAILED(hr)){
++        BO1_Trace(va("Audio protection unavailable hr=%08x",unsigned(hr)));
++        return false;
++    }
++#endif
++
++    // DSP and source voices use the bank's 48 kHz clock. XAudio2 converts
++    // once on the final send to the system rate, including 44.1/96 kHz.
++    g_sd.masterBus=SD_CreateBus(channels,channels,48000,3,&g_sd.masterDsp,g_sd.masterVoice);
++    g_sd.novoiceBus=SD_CreateBus(channels,channels,48000,2,&g_sd.novoiceDsp,g_sd.masterBus);
++    g_sd.radverbBus=SD_CreateBus(4,channels,48000,1,&g_sd.radverbDsp,g_sd.novoiceBus);
++    if(!g_sd.radverbBus)return false;
++    float wet[4*NexoOutput::MaxChannels]{};
++    NexoOutput::reverb(speakerOutput,wet);
++    if(FAILED(g_sd.radverbBus->SetOutputMatrix(g_sd.novoiceBus,4,channels,wet,0)))return false;
++
++    const unsigned bed=speakerOutput.bed;
++    Snd_SetConfigStringsBySpeakerCount(bed);
++    for(unsigned i=0;i<SND_GetSpeakerConfigCount();++i){
++        if(Snd_GetSpeakerConfig(i)->speakerCount==bed){
++            Dvar_SetInt((dvar_s*)snd_speakerConfiguration,i);
++            break;
++        }
++    }
++#ifdef BO1_LOCAL_MODULES
++    char note[180];
++    snprintf(note,sizeof note,"Audio master channels=%u mask=0x%08x rate=%u bed=%u positional=%u UHD=%u limiter=1",
++        channels,unsigned(mask),g_sd.masterVoiceDetails.InputSampleRate,bed,unsigned(speakerOutput.extended),
++        unsigned(speakerOutput.uhd));
++    BO1_Trace(note);
++#endif
++    return true;
++}
++
+ void SND_InitMasterVoice()
+ {
+-    unsigned int index; // [esp+8h] [ebp-11Ch]
+-    int i; // [esp+10h] [ebp-114h]
+-    HRESULT hr; // [esp+14h] [ebp-110h]
+-    float matrix[64]; // [esp+1Ch] [ebp-108h] BYREF
+-    int inputChannels; // [esp+11Ch] [ebp-8h]
+-    int inputSampleRate; // [esp+120h] [ebp-4h]
+-
+-#ifdef XAUDIO2_DLL
+-    inputChannels = g_sd.details.InputChannels <= 8u ? 0 : 8;
+-    inputSampleRate = g_sd.details.InputSampleRate > 48000 ? 48000 : 0;
+-
+-    hr = g_sd.xa2->CreateMasteringVoice(&g_sd.masterVoice, inputChannels, inputSampleRate, 0, 0, 0, AudioCategory_GameEffects);
+-#else
+-    inputChannels = g_sd.details.OutputFormat.Format.nChannels <= 8u ? 0 : 8;
+-    inputSampleRate = g_sd.details.OutputFormat.Format.nSamplesPerSec > 48000 ? 48000 : 0;
+-
+-    hr = g_sd.xa2->CreateMasteringVoice(&g_sd.masterVoice, inputChannels, inputSampleRate, 0, g_sd.deviceIndex < 0 ? 0 : g_sd.deviceIndex, 0);
+-#endif
+-
+-    iassert(hr == S_OK);
+-    
+-    if ( g_sd.masterVoice )
+-    {
+-        if (N4_BackgroundTest() || BO1_Standby()) g_sd.masterVoice->SetVolume(0.0f);
+-        g_sd.masterVoice->GetVoiceDetails(&g_sd.masterVoiceDetails);
+-        iassert(g_sd.masterVoiceDetails.InputChannels <= 8);
+-
+-        g_sd.masterBus = SD_CreateBus(
+-                                             g_sd.masterVoiceDetails.InputChannels,
+-                                             g_sd.masterVoiceDetails.InputChannels,
+-                                             48000,
+-                                             3u,
+-                                             &g_sd.masterDsp,
+-                                             g_sd.masterVoice);
+-        g_sd.novoiceBus = SD_CreateBus(
+-                                                g_sd.masterVoiceDetails.InputChannels,
+-                                                g_sd.masterVoiceDetails.InputChannels,
+-                                                48000,
+-                                                2u,
+-                                                &g_sd.novoiceDsp,
+-                                                g_sd.masterBus);
+-        g_sd.radverbBus = SD_CreateBus(
+-                                                4u,
+-                                                g_sd.masterVoiceDetails.InputChannels,
+-                                                48000,
+-                                                1u,
+-                                                &g_sd.radverbDsp,
+-                                                g_sd.novoiceBus);
+-        iassert(g_sd.masterVoiceDetails.InputChannels <= 8);
+-
+-        for ( i = 0; i < 64; ++i )
+-            matrix[i] = 0.0f;
+-        switch ( g_sd.masterVoiceDetails.InputChannels )
+-        {
+-            case 1u:
+-                matrix[0] = sqrtf(0.25);
+-                matrix[1] = matrix[0];
+-                matrix[2] = matrix[0];
+-                matrix[3] = matrix[0];
+-                break;
+-            case 2u:
+-            case 3u:
+-            case 4u:
+-            case 5u:
+-            case 7u:
+-                memset(matrix, 0, 12);
+-                matrix[3] = 1.0f;
+-                matrix[4] = 0.0f;
+-                matrix[5] = 1.0f;
+-                matrix[6] = 0.0f;
+-                matrix[7] = 0.0f;
+-                break;
+-            case 6u:
+-                memset(matrix, 0, 12);
+-                matrix[3] = 1.0f;
+-                matrix[4] = 0.0f;
+-                matrix[5] = 1.0f;
+-                matrix[6] = 0.0f;
+-                matrix[7] = 0.0f;
+-                matrix[16] = 1.0f;
+-                memset(&matrix[17], 0, 20);
+-                matrix[22] = 1.0f;
+-                matrix[23] = 0.0f;
+-                break;
+-            case 8u:
+-                memset(matrix, 0, 12);
+-                matrix[3] = 1.0f;
+-                matrix[4] = 0.0f;
+-                matrix[5] = 1.0f;
+-                matrix[6] = 0.0f;
+-                matrix[7] = 0.0f;
+-                matrix[16] = sqrtf(0.5);
+-                memset(&matrix[17], 0, 20);
+-                matrix[22] = matrix[16];
+-                matrix[23] = 0.0f;
+-                matrix[24] = matrix[16];
+-                memset(&matrix[25], 0, 20);
+-                matrix[30] = matrix[16];
+-                matrix[31] = 0.0f;
+-                break;
+-            default:
+-                break;
+-        }
+-        hr = g_sd.radverbBus->SetOutputMatrix(
+-                     g_sd.novoiceBus,
+-                     4u,
+-                     g_sd.masterVoiceDetails.InputChannels,
+-                     matrix,
+-                     0);
+-        iassert(hr == S_OK);
+-        
+-        Snd_SetConfigStringsBySpeakerCount(g_sd.masterVoiceDetails.InputChannels);
+-        for ( index = 0; index < SND_GetSpeakerConfigCount(); ++index )
+-        {
+-            if ( g_sd.masterVoiceDetails.InputChannels == Snd_GetSpeakerConfig(index)->speakerCount )
+-            {
+-                Dvar_SetInt((dvar_s *)snd_speakerConfiguration, index);
+-                return;
+-            }
+-        }
+-    }
+-    else
+-    {
+-        Com_PrintError(9, "Unable to initialize master voice\n");
+-    }
++    if(!g_sd.xa2)return;
++    // Zero requests the default format of the chosen Windows endpoint.
++    // Older XAudio drivers sometimes accept only a fixed clock or stereo.
++#ifdef BO1_LOCAL_MODULES
++    // Test the complete multichannel graph on a muted local QA client.
++    if(N4_BackgroundTest() && std::getenv("NEXO_QA_UHD")){
++        if(SD_TryOutput(24,48000) && speakerOutput.count==24)return;
++        SD_ReleaseOutputs();
++        N4_TestFailure("24 channel master graph");
++    }
++#endif
++    const unsigned options[][2]={{0,0},{0,48000},{2,48000}};
++    for(const auto &option:options){
++        if(SD_TryOutput(option[0],option[1]))return;
++        SD_ReleaseOutputs();
++    }
++    Com_PrintError(9,"Cannot create protected audio output on this endpoint.\n");
+ }
+ 
+ void SD_Shutdown()
+@@ -948,6 +929,7 @@
+ 
+ void SND_ShutdownMasterVoice()
+ {
++    if(!g_sd.xa2)return;
+     g_sd.xa2->StopEngine();
+ 
+     for (int i = 0; i < SND_MAX_VOICES; i = i + 1)
+@@ -961,18 +943,7 @@
+ #ifdef BO1_LOCAL_MODULES
+     PlayerAudio::shutdown();
+ #endif
+-    g_sd.radverbBus->DestroyVoice();
+-    g_sd.radverbBus = 0;
+-
+-    g_sd.novoiceBus->DestroyVoice();
+-    g_sd.novoiceBus = 0;
+-
+-    g_sd.masterBus->DestroyVoice();
+-    g_sd.masterBus = 0;
+-
+-    g_sd.masterVoice->DestroyVoice();
+-    g_sd.masterVoice = 0;
+-
++    SD_ReleaseOutputs();
+     g_sd.xa2->Release();
+     g_sd.xa2 = 0;
+ 
+@@ -1199,6 +1170,8 @@
+ #endif
+     inputChannels = voice->pan.input_channel_count;
+     outputChannels = voice->pan.output_channel_count;
++    if(!inputChannels || inputChannels>2 || !speakerOutput.count ||
++       (outputChannels!=2 && outputChannels!=6 && outputChannels!=8))return;
+ 
+     for (i = 0; i < 64; ++i)
+     {
+@@ -1266,14 +1239,32 @@
+             volumes[j + channel * inputChannels] = Snd_SpeakerMapGetVolume( &voice->pan, j, out) * voice->dryLevel;
+         }
+     }
+-    if ((voice->alias->flags & 0x3000) >> 12 == 2)
+-    {
+-        hr = xvoice->SetOutputMatrix(g_sd.masterBus, inputChannels, outputChannels, volumes, 0);
+-    }
+-    else
+-    {
+-        hr = xvoice->SetOutputMatrix(g_sd.novoiceBus, inputChannels, outputChannels, volumes, 0);
+-    }
++    NexoOutput::Vec relative{};
++    bool positional=false;
++    float omni=0.f;
++    const unsigned listener=unsigned(voice->closestListenerIndex);
++    if(speakerOutput.extended && (voice->alias->flags&2) && listener<4 &&
++       g_snd.listeners[listener].active && voice->dryLevel>0.f &&
++       (inputChannels==1 || snd_stereo_3d->current.enabled)){
++        const auto &ear=g_snd.listeners[listener].orient;
++        float delta[3];
++        Vec3Sub(voice->position,ear.origin,delta);
++        relative={Vec3Dot(delta,ear.axis[0]),-Vec3Dot(delta,ear.axis[1]),Vec3Dot(delta,ear.axis[2])};
++        omni=float(SND_GetOmni(voice));
++        positional=true;
++    }
++    float dry[2*NexoOutput::MaxChannels];
++    NexoOutput::route(speakerOutput,volumes,outputChannels,inputChannels,dry,
++                      positional?&relative:nullptr,omni);
++    auto *bus=(voice->alias->flags&0x3000)==0x2000?g_sd.masterBus:g_sd.novoiceBus;
++    hr=xvoice->SetOutputMatrix(bus,inputChannels,speakerOutput.count,dry,0);
++#ifdef BO1_LOCAL_MODULES
++    if(N4_BackgroundTest() && speakerOutput.count>8){
++        if(FAILED(hr))N4_TestFailure("surround dry matrix");
++        static bool traced=false;
++        if(positional && !traced){BO1_Trace("Audio spatial source routed");traced=true;}
++    }
++#endif
+ 
+     iassert(hr == S_OK);
+ }
+--- a/src/sound/snd_driver_xaudio2_cinematic.cpp
++++ b/src/sound/snd_driver_xaudio2_cinematic.cpp
+@@ -30,6 +30,15 @@
+         {
+             m_voice = 0;
+             return false;
++        }
++        if(g_sd.masterVoiceDetails.InputChannels>8){
++            // Extended layouts place movie audio on the front stereo pair.
++            float matrix[48]={1.f,0.f,0.f,1.f};
++            const unsigned count=g_sd.masterVoiceDetails.InputChannels;
++            if(count>24 || FAILED(m_voice->SetOutputMatrix(g_sd.masterVoice,2,count,matrix,0))){
++                destroy();
++                return false;
++            }
+         }
+         for (unsigned i = 0; i < kBuffers; ++i)
+             submit();
+--- a/src/gfx_d3d/r_cinematic.cpp
++++ b/src/gfx_d3d/r_cinematic.cpp
+@@ -1,4 +1,7 @@
+ #include "r_cinematic.h"
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_BINK_FFMPEG)
++#include <sound/bo1_output.h>
++#endif
+ #ifdef KISAK_BINK_FFMPEG
+ #include <binklib/bink_ffmpeg.h>
+ #include <sound/snd_dvar.h>
+@@ -1782,6 +1785,10 @@
+ 
+ void __cdecl R_Cinematic_InitBinkVolumes()
+ {
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_BINK_FFMPEG)
++    if(!cinematicGlob.bink)return;
++    const int v0=NexoOutput::movieTrackGain(cinematicGlob.playbackVolume,cinematicGlob.bink->NumTracks);
++#else
+     int v0; // [esp+0h] [ebp-20h]
+     int v1; // [esp+14h] [ebp-Ch]
+ 
+@@ -1793,6 +1800,7 @@
+         v0 = v1;
+     else
+         v0 = 0;
++#endif
+     BinkSetVolume(cinematicGlob.bink, 0, v0);
+     BinkSetVolume(cinematicGlob.bink, 1, v0);
+     BinkSetVolume(cinematicGlob.bink, 2, 0);

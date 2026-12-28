@@ -1,0 +1,223 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -493,6 +493,10 @@
+ int SplitBots::lobbySeats()
+ {
+     return splitLobby && bo1pad::room.active ? bo1pad::room.count : 0;
++}
++int SplitBots::roomHumans()
++{
++    return splitLobby ? bo1pad::reservedRoomSeats() : 0;
+ }
+ #endif
+ #endif
+@@ -2797,9 +2801,33 @@
+         case 66:
+             if(!visible() || !action(nullptr,"open custom_game_create") || !splitLobby->editing)
+                 N4_TestFailure("MP LAN options");
++            if(const char *test=std::getenv("NEXO_QA_ROOM_BOTS"))
++                Dvar_SetStringByName("ui_gametype",const_cast<char*>(Named(test,"ffa")?"dm":Named(test,"dom")?"dom":"tdm"));
+             step=67;return;
+         case 67:
+-            BO1_CaptureMenu("lan_rules");step=68;return;
++            BO1_CaptureMenu("lan_rules");step=std::getenv("NEXO_QA_ROOM_BOTS")?111:68;return;
++        case 111:
++            if(!action(nullptr,"open openblops_bot_settings"))N4_TestFailure("MP room bot row");
++            step=112;return;
++        case 112:{
++            if(!Named(name,"openblops_bot_settings"))N4_TestFailure("MP room bot dialog");
++            const char *test=std::getenv("NEXO_QA_ROOM_BOTS");
++            const bool ffa=Named(test,"ffa");
++            const int right=host()>=0?K_DPAD_RIGHT:K_RIGHTARROW;
++            const int down=host()>=0?K_DPAD_DOWN:K_DOWNARROW;
++            if(!Named(test,"off")){
++                if(ffa)for(int n=0;n<4;++n)press(right);
++                else {press(down);for(int n=0;n<3;++n)press(right);}
++                press(down);press(right);
++                if(Dvar_GetInt(ffa?"nexo_room_bots_total":"nexo_room_bots_enemy")!=(ffa?4:3) ||
++                   !Named(Dvar_GetString("nexo_room_bots_difficulty"),"hard"))N4_TestFailure("MP room bot controls");
++            }
++            step=113;return;
++        }
++        case 113:
++            BO1_CaptureMenu("lan_bots");step=114;return;
++        case 114:
++            press(K_ESCAPE);step=68;return;
+         case 68:
+             press(K_ESCAPE);
+             if(!visible() || splitLobby->editing)N4_TestFailure("MP LAN options return");
+--- a/src/ui_mp/ui_custom_bots_mp.cpp
++++ b/src/ui_mp/ui_custom_bots_mp.cpp
+@@ -201,9 +201,11 @@
+     const char *gametype = Dvar_GetString("ui_gametype");
+ #ifdef BO1_LOCAL_MODULES
+     const int seats = SplitBots::lobbySeats();
++    const int humans = SplitBots::roomHumans();
+     const bool teams = SplitBots::teamMode(gametype);
+     // The dialog is reused by Private Match. Reset its range on every open.
+-    auto cap = seats ? SplitBots::limits(seats, Dvar_GetInt("sv_maxclients"))
++    auto cap = humans ? SplitBots::roomLimits(humans)
++                     : seats ? SplitBots::limits(seats, Dvar_GetInt("sv_maxclients"))
+                      : SplitBots::Limits{8,9,17};
+     friendlyCount.count = cap.friendly + 1;
+     enemyCount.count = cap.enemy + 1;
+@@ -214,12 +216,13 @@
+             int value = Dvar_GetInt(key);
+             if (value > limit) Dvar_SetIntByName(key, limit);
+         };
+-        normalize("nexo_bots_friendly", cap.friendly);
+-        normalize("nexo_bots_enemy", cap.enemy);
+-        normalize("nexo_bots_total", cap.total);
++        normalize(humans ? "nexo_room_bots_friendly" : "nexo_bots_friendly", cap.friendly);
++        normalize(humans ? "nexo_room_bots_enemy" : "nexo_bots_enemy", cap.enemy);
++        normalize(humans ? "nexo_room_bots_total" : "nexo_bots_total", cap.total);
+     }
+ #else
+     constexpr int seats = 0;
++    constexpr int humans = 0;
+     if (!I_strnicmp(gametype, "hc", 2))
+         gametype += 2;
+     const bool teams = I_stricmp(gametype, "dm") && I_stricmp(gametype, "gun")
+@@ -257,18 +260,19 @@
+     float y = row[4]->window.rectClient.y;
+     AddBotRow(botRows[0], row, y, "bots_count",
+         teams ? "@OPENBLOPS_BOTS_FRIENDLY" : "@OPENBLOPS_BOTS_COUNT",
+-        seats ? (teams ? "nexo_bots_friendly" : "nexo_bots_total")
++        humans ? (teams ? "nexo_room_bots_friendly" : "nexo_room_bots_total")
++              : seats ? (teams ? "nexo_bots_friendly" : "nexo_bots_total")
+               : (teams ? "scr_num_bots_friendly" : "scr_num_bots"), teams ? &friendlyCount : &botCount);
+     if (teams)
+     {
+         y += rowSpacing;
+         AddBotRow(botRows[1], row, y, "bots_enemies", "@OPENBLOPS_BOTS_ENEMY",
+-            seats ? "nexo_bots_enemy" : "scr_num_bots_enemy", &enemyCount);
++            humans ? "nexo_room_bots_enemy" : seats ? "nexo_bots_enemy" : "scr_num_bots_enemy", &enemyCount);
+     }
+     y += rowSpacing;
+     AddBotRow(botRows[2], row, y, "bots_difficulty", "@MENU_BASICTRAINING_DIFFICULTY_CAPS",
+-        seats ? "nexo_bots_difficulty" : "scr_bot_difficulty", &botDifficulty);
+-    if (teams && seats)
++        humans ? "nexo_room_bots_difficulty" : seats ? "nexo_bots_difficulty" : "scr_bot_difficulty", &botDifficulty);
++    if (teams && seats > 1)
+     {
+         y += rowSpacing;
+         localTeams.count = 2;
+@@ -277,7 +281,7 @@
+         localTeams.dvarList[0] = "@OPENBLOPS_LOCAL_CHOOSE";
+         localTeams.dvarList[1] = "@OPENBLOPS_LOCAL_TOGETHER";
+         AddBotRow(botRows[3], row, y, "bots_players", "@OPENBLOPS_LOCAL_GUESTS",
+-            "nexo_bots_together", &localTeams);
++            humans ? "nexo_room_bots_together" : "nexo_bots_together", &localTeams);
+     }
+ 
+     CopyBotItem(botHint, hint);
+@@ -287,7 +291,13 @@
+     botHint.window.rect = botHint.window.rectClient;
+     botHint.window.staticFlags |= 0x900000;
+     const char *help = teams ? "@OPENBLOPS_BOTS_TEAM_HINT" : "@OPENBLOPS_BOTS_SOLO_HINT";
+-    if (seats)
++    if (humans)
++    {
++        help = Dvar_GetInt("loc_language") == LANGUAGE_SPANISH
++            ? "Los jugadores tienen prioridad. Los bots ocupan plazas libres al iniciar."
++            : "Players take priority. Bots use available slots at match start.";
++    }
++    else if (seats)
+     {
+         help = teams ? "@OPENBLOPS_LOCAL_TEAM_HINT" : "@OPENBLOPS_LOCAL_FFA_HINT";
+     }
+@@ -335,6 +345,12 @@
+     _Dvar_RegisterInt("nexo_bots_total", 0, 0, 17, 1u, "Bots in split-screen free-for-all");
+     _Dvar_RegisterInt("nexo_bots_together", 1, 0, 1, 1u, "Guests join P1 against enemy bots");
+     _Dvar_RegisterString("nexo_bots_difficulty", (char *)"normal", 1u, "Split-screen bot difficulty");
++    // Ephemeral settings of a NEXO host. Do not write them to player profiles.
++    _Dvar_RegisterInt("nexo_room_bots_friendly", 0, 0, 8, 0, "Friendly bots on the host's team");
++    _Dvar_RegisterInt("nexo_room_bots_enemy", 0, 0, 9, 0, "Enemy bots in a network room");
++    _Dvar_RegisterInt("nexo_room_bots_total", 0, 0, 17, 0, "Free-for-all bots in a network room");
++    _Dvar_RegisterInt("nexo_room_bots_together", 1, 0, 1, 0, "Local guests join P1 against bots");
++    _Dvar_RegisterString("nexo_room_bots_difficulty", (char *)"normal", 0, "Network room bot difficulty");
+ #endif
+     if (Menu_FindItemByName(menu, "openblops_bot_settings_button"))
+     {
+--- a/src/client/splitscreen_session.cpp
++++ b/src/client/splitscreen_session.cpp
+@@ -21,8 +21,21 @@
+ #include "bo1_split_bots.h"
+ namespace SplitBots
+ {
+-    static Plan current{};
+-    Plan match() { return current; }
++    static Plan current{}, network{};
++    Plan match()
++    {
++        if (!NexoLan::hosting()) return current;
++        return NexoLan::gameTransportOwned() ? network : Plan{};
++    }
++
++    // Loading a single-controller LAN game resets the split session. The
++    // host's plan must survive that reset, just as it does for 2-4 locals.
++    void prepareRoom(int locals, int humans, const char *gametype)
++    {
++        network = resolveRoom(teamMode(gametype), locals, humans,
++            Dvar_GetInt("nexo_room_bots_friendly"), Dvar_GetInt("nexo_room_bots_enemy"),
++            Dvar_GetInt("nexo_room_bots_total"), Dvar_GetInt("nexo_room_bots_together") != 0);
++    }
+ 
+     bool teamMode(const char *mode)
+     {
+--- a/src/clientscript/cscr_parser.cpp
++++ b/src/clientscript/cscr_parser.cpp
+@@ -1115,6 +1115,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/splitscreen.h>
+ #include <client/bo1_split_bots.h>
++#include <client/bo1_lan.h>
+ #endif
+ static char *Scr_AdjustCustomMatchBots(scriptInstance_t inst, const char *filename, char *source, int *length)
+ {
+@@ -1173,12 +1174,13 @@
+         return source;
+     }
+     std::string script(source, *length);
+-    // Freeze only the split-screen counts. The stock manager still resolves
++    // Freeze NEXO counts. The stock manager still resolves
+     // team changes relative to the host and handles spawns and replacements.
+     std::string settings(adjustment);
+ #ifdef BO1_LOCAL_MODULES
+-    const bool split = CL_SplitScreenSessionRequested();
+-    if (split)
++    const bool networkRoom = NexoLan::hosting() && NexoLan::gameTransportOwned();
++    const bool localPlan = networkRoom || CL_SplitScreenSessionRequested();
++    if (localPlan)
+     {
+         const auto bots = SplitBots::match();
+         auto fixedCount = [&](const char *name, int count) {
+@@ -1206,13 +1208,13 @@
+         offset += sizeof(customDifficulty) - 1;
+     }
+ #ifdef BO1_LOCAL_MODULES
+-    if (split)
+-    {
+-        static const char localDifficulty[] = "#\"nexo_bots_difficulty\"";
++    if (localPlan)
++    {
++        const std::string localDifficulty = networkRoom ? "#\"nexo_room_bots_difficulty\"" : "#\"nexo_bots_difficulty\"";
+         for (size_t at = 0; (at = script.find(customDifficulty, at)) != std::string::npos; )
+         {
+             script.replace(at, sizeof(customDifficulty) - 1, localDifficulty);
+-            at += sizeof(localDifficulty) - 1;
++            at += localDifficulty.size();
+         }
+     }
+ #endif
+--- a/src/server_mp/sv_bot_mp.cpp
++++ b/src/server_mp/sv_bot_mp.cpp
+@@ -47,7 +47,7 @@
+ #ifdef BO1_LOCAL_MODULES
+     if (privateMatch && (NexoLan::hosting() || CL_SplitScreenSessionRequested()))
+     {
+-        const auto bots = NexoLan::hosting() ? SplitBots::Plan{} : SplitBots::match();
++        const auto bots = SplitBots::match();
+         Dvar_SetIntByName("scr_bots_managed_all", bots.total);
+         Dvar_SetIntByName("scr_bots_managed_axis", 0);
+         Dvar_SetIntByName("scr_bots_managed_allies", 0);

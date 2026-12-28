@@ -1,0 +1,54 @@
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -1,6 +1,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
+ #include <ui/bo1_card_ui.h>
++#include <ui/bo1_menu_cues.h>
+ #include <client/bo1_lan.h>
+ #endif
+ #include <openblops_directory/directory_engine.h>
+@@ -14502,6 +14503,12 @@
+ 
+ void __cdecl UI_PlaySound(char context, char *aliasname)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (unsigned(context)<4 && aliasname &&
++        (!I_stricmp(aliasname,NexoMenuCues::alias(NexoMenuCues::Cue::Open)) ||
++         !I_stricmp(aliasname,NexoMenuCues::alias(NexoMenuCues::Cue::Close))))
++        NexoMenuCues::seats[unsigned(context)].native=true;
++#endif
+     SndEntHandle entHandle; // [esp+1Ch] [ebp-4h]
+ 
+     SND_FadeIn();
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -403,6 +403,10 @@
+ #endif
+ #include <client/bo1_survivors.h>
+ #include "bo1_room.inl"
++#include "bo1_menu_cues.h"
++namespace bo1pad {
++#include "bo1_menu_cues.inl"
++}
+ bool BO1_KeyboardActive(){return bo1pad::Party::editing();}
+ bool BO1_KeyboardChar(int c){
+     // Clipboard shortcuts belong to the private exchange before console,
+@@ -978,6 +982,7 @@
+     if(cls.uiStarted)BO1_CardsFrame();
+ #endif
+     if(cls.uiStarted){bo1pad::syncPause();bo1pad::progressFrame();bo1pad::Online::frame();}
++    bo1pad::updateMenuSounds(cls.uiStarted!=0);
+ #endif
+     static int stable=0;
+     constexpr int stableFrames=2;
+@@ -2424,7 +2429,8 @@
+             if(Party::focus!=0 || Party::moveCount!=count+4)N4_TestFailure("LAN selection sound count");
+             BO1_Trace("LAN navigation hover keyboard pad wheel OK");
+             if(!SND_FindAlias("uin_navigation_over") || !SND_FindAlias("uin_navigation_click") ||
+-               !SND_FindAlias("uin_navigation_backout") || !SND_FindAlias("uin_text_type_zork"))
++               !SND_FindAlias("uin_navigation_backout") || !SND_FindAlias("uin_text_type_zork") ||
++               !SND_FindAlias("uin_navigation_menu_lg_open") || !SND_FindAlias("uin_navigation_menu_lg_close"))
+                 N4_TestFailure("Missing BO1 menu sound");
+         }
+ #ifdef KISAK_MP

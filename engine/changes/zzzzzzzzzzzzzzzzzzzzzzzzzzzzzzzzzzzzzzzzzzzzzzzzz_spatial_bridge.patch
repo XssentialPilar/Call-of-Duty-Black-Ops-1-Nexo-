@@ -1,0 +1,171 @@
+--- a/src/sound/snd_driver_xaudio2.cpp
++++ b/src/sound/snd_driver_xaudio2.cpp
+@@ -20,6 +20,10 @@
+ #include "snd_bank.h"
+ #include "snd_globals.h"
+ #include "bo1_output.h"
++#undef small
++#undef min
++#undef max
++#include "../spatial24/src/hook_x86/engine.h"
+ static NexoOutput::Layout speakerOutput;
+ static_assert(NexoOutput::MaxChannels == SDXA2_MAX_OUTPUT_CHANNELS);
+ 
+@@ -29,6 +33,15 @@
+ const dvar_t *sd_xa2_device_name;
+ 
+ SoundState g_sd;
++void NexoSpatialCapture(SDXA2SourceEffect* dsp,unsigned n,unsigned frames,const float* data){
++    spatial24::engine.source(unsigned(dsp-g_sd.voiceDsp),n,frames,data);
++}
++void NexoSpatialSum(bool master,unsigned n,unsigned frames,float* data){
++    spatial24::engine.sum(master,n,frames,data);
++}
++void NexoSpatialFinish(unsigned n,unsigned frames,float* data){
++    spatial24::engine.finish(n,frames,data);
++}
+ #ifdef BO1_LOCAL_MODULES
+ #include "snd_local.h"
+ #include "bo1_audio.inl"
+@@ -505,6 +518,8 @@
+     sendList.pSends = outputVoices;
+ 
+     voiceInfo->sourceDsp = SDXA2_VoiceDspAllocate();
++    if(!voiceInfo->sourceDsp)return 0;
++    spatial24::engine.begin(unsigned(voiceInfo->sourceDsp-g_sd.voiceDsp),wfx->nSamplesPerSec,wfx->wFormatTag);
+     effect.pEffect = (CXAPOBase*)voiceInfo->sourceDsp;
+     effect.InitialState = 1;
+     effect.OutputChannels = snd->channel_count;
+@@ -839,6 +854,7 @@
+     release(g_sd.novoiceBus);
+     release(g_sd.masterBus);
+     release(g_sd.masterVoice);
++    spatial24::engine.stop();
+     g_sd.masterVoiceDetails={};
+     speakerOutput={};
+ }
+@@ -882,6 +898,23 @@
+     NexoOutput::reverb(speakerOutput,wet);
+     if(FAILED(g_sd.radverbBus->SetOutputMatrix(g_sd.novoiceBus,4,channels,wet,0)))return false;
+ 
++    spatial24::Layout autoLayout{};
++    autoLayout.count=channels;
++    const char *names[]={"FL","FR","FC","LFE","BL","BR","FLC","FRC","BC","SL","SR","TC","TFL","TFC","TFR","TBL","TBC","TBR","LFE2","TSL","TSR","BFC","BFL","BFR","?"};
++    for(unsigned i=0;i<channels;++i){
++        const auto p=speakerOutput.slot[i];
++        auto& sp=autoLayout.speakers[i];
++        snprintf(sp.label,sizeof sp.label,"%s",names[p]);
++        sp.lfe=NexoOutput::bass(p);
++        const auto v=speakerOutput.axis[i];
++        sp.az=std::atan2(v.right,v.front)*57.2957795f;
++        sp.el=std::asin(v.up)*57.2957795f;
++        if(p==NexoOutput::Unused)autoLayout.count=0;
++    }
++    if(!spatial24::engine.configure(autoLayout,N4_BackgroundTest() || BO1_Standby()))
++        BO1_Trace("Spatial config or target unavailable. Retaining native audio.");
++    if(spatial24::engine.client)BO1_Trace("Spatial bridge launched. Native until confirmed.");
++    if(spatial24::engine.local)BO1_Trace("Spatial per-voice DSP embedded");
+     const unsigned bed=speakerOutput.bed;
+     Snd_SetConfigStringsBySpeakerCount(bed);
+     for(unsigned i=0;i<SND_GetSpeakerConfigCount();++i){
+@@ -952,6 +985,7 @@
+ 
+ #ifdef BO1_LOCAL_MODULES
+ void BO1_ModeVolume(bool muted) {
++    spatial24::engine.muted=muted;
+     PlayerAudio::muted=muted;
+     if (g_sd.masterVoice && !N4_BackgroundTest()) g_sd.masterVoice->SetVolume(muted ? 0.0f : 1.0f);
+ }
+@@ -963,6 +997,7 @@
+         const int paused = BO1_Standby();
+         if (last != paused) {
+ #ifdef BO1_LOCAL_MODULES
++            spatial24::engine.muted=paused!=0;
+             PlayerAudio::muted=paused!=0;
+ #endif
+             g_sd.masterVoice->SetVolume(paused ? 0.0f : 1.0f);
+@@ -1243,7 +1278,7 @@
+     bool positional=false;
+     float omni=0.f;
+     const unsigned listener=unsigned(voice->closestListenerIndex);
+-    if(speakerOutput.extended && (voice->alias->flags&2) && listener<4 &&
++    if((speakerOutput.extended || spatial24::engine.enabled) && (voice->alias->flags&2) && listener<4 &&
+        g_snd.listeners[listener].active && voice->dryLevel>0.f &&
+        (inputChannels==1 || snd_stereo_3d->current.enabled)){
+         const auto &ear=g_snd.listeners[listener].orient;
+@@ -1257,6 +1292,31 @@
+     NexoOutput::route(speakerOutput,volumes,outputChannels,inputChannels,dry,
+                       positional?&relative:nullptr,omni);
+     auto *bus=(voice->alias->flags&0x3000)==0x2000?g_sd.masterBus:g_sd.novoiceBus;
++    if(spatial24::engine.enabled && params->sourceDsp){
++        spatial24::Meta m{};
++        m.id=voice->playbackId;m.channels=inputChannels;
++        const auto category=SND_GroupCategory(voice->group);
++        m.bus=category==SND_CATEGORY_MUSIC?spatial24::MUSIC_2D:
++              category==SND_CATEGORY_UI?spatial24::UI_2D:
++              (voice->alias->flags&2)?spatial24::WORLD_3D:
++              category==SND_CATEGORY_VOICE?spatial24::DIALOGUE_CENTER:spatial24::UI_2D;
++        spatial24::fromMatrix(m,volumes,outputChannels);
++        if(m.gain[0]==0 && m.gain[1]==0 && (m.lfe[0] || m.lfe[1]))m.bus=spatial24::LFE_DIRECT;
++        m.spread=omni;
++        m.minDist=.0254f*voice->alias->distMin;m.maxDist=.0254f*voice->alias->distMax;
++        m.occlusion=-1.f; // Unavailable. BO1's own filter and gain are already applied.
++        if(positional && spatial24::direction(m.aed,relative.front,-relative.right,relative.up)){
++            m.fallback=0;
++            const auto &ear=g_snd.listeners[listener].orient;
++            for(unsigned j=0;j<3;++j){
++                m.world[j]=voice->position[j];m.origin[j]=ear.origin[j];
++                m.forward[j]=ear.axis[0][j];m.right[j]=-ear.axis[1][j];m.up[j]=ear.axis[2][j];
++            }
++        }
++        spatial24::engine.update(unsigned(params->sourceDsp-g_sd.voiceDsp),m,bus==g_sd.masterBus);
++        // Leave the original wet send and all independent split-screen outputs intact.
++        if(spatial24::engine.local)std::fill_n(dry,inputChannels*speakerOutput.count,0.f);
++    }
+     hr=xvoice->SetOutputMatrix(bus,inputChannels,speakerOutput.count,dry,0);
+ #ifdef BO1_LOCAL_MODULES
+     if(N4_BackgroundTest() && speakerOutput.count>8){
+--- a/src/sound/snd_driver_xaudio2_dsp.cpp
++++ b/src/sound/snd_driver_xaudio2_dsp.cpp
+@@ -4,6 +4,9 @@
+ #include <mjpeg/mjpeg.h>
+ #include <mjpeg/avi.h>
+ #include "snd_radverb.h"
++extern void NexoSpatialCapture(SDXA2SourceEffect*,unsigned,unsigned,const float*);
++extern void NexoSpatialSum(bool,unsigned,unsigned,float*);
++extern void NexoSpatialFinish(unsigned,unsigned,float*);
+ 
+ XAPO_REGISTRATION_PROPERTIES g_sourceEffectProps = {
+     /* clsid                */ { 0u, 1u, 2u, { 3u, 0u, 0u, 0u, 0u, 0u, 0u, 0u } },
+@@ -223,6 +226,7 @@
+             &data[frameCount * i],
+             this->tempa,
+             this->tempb);
++    NexoSpatialCapture(this,channelCount,frameCount,data);
+ }
+ 
+ void STDMETHODCALLTYPE SDXA2SourceEffect::SetParameters(const void *pParams, unsigned int cbParams)
+@@ -252,6 +256,7 @@
+                 unsigned int frameCount,
+                 float *data)
+ {
++    NexoSpatialSum(false,channelCount,frameCount,data);
+     for ( int i = 0; i < channelCount; ++i )
+     {
+         SND_DspFxMasterNoVoiceSingleChannel(
+@@ -300,6 +305,7 @@
+     unsigned int framesProcessed; // [esp+244h] [ebp-8h]
+     unsigned int i; // [esp+248h] [ebp-4h]
+ 
++    NexoSpatialSum(true,channelCount,frameCount,data);
+     for ( i = 0; i < channelCount; ++i )
+     {
+         frameRate = (float)this->frameRate;
+@@ -311,6 +317,7 @@
+             &this->state[i],
+             SD_OutputMeter(i));
+     }
++    NexoSpatialFinish(channelCount,frameCount,data);
+     // lwss: seems like some kind of cinematic hack
+     if ( mjpeg_is_encoding() )
+     {

@@ -12,12 +12,12 @@ static constexpr int pageSize=10;
 static std::string profile;
 static const char *status="";
 static unsigned lastFetch=0;
-static bool entry=false,standalone=false;
+static bool entry=false;
 static bool active(){return entry || tab>=0;}
 static const char *tr(const char *en,const char *es){return spanish()?es:en;}
 static const char *title(int i){
-    const char *en[]={"SERVERS","HOST MATCH","FRIENDS","RECENT PLAYERS","GAME INVITES"};
-    const char *es[]={"SERVIDORES","CREAR PARTIDA","AMIGOS","RECIENTES","INVITACIONES"};
+    const char *en[]={"SERVERS","HOST MATCH","FRIENDS","RECENT PLAYERS"};
+    const char *es[]={"SERVIDORES","CREAR PARTIDA","AMIGOS","RECIENTES"};
     return (spanish()?es:en)[i];
 }
 struct Recent {char alias[32];char map[48];unsigned stamp;};
@@ -65,8 +65,11 @@ static void fetch(){
     if(!NexoOnline::refresh(profile.c_str()))status=tr("Directory unavailable.","Directorio no disponible.");
     else status="";
 }
+// Private rooms are owned by the Play flyout, not a page of the public browser.
+static constexpr int directoryTabs[]={0,2,3};
+static constexpr int tabCount=int(sizeof(directoryTabs)/sizeof(directoryTabs[0]));
 static void selectTab(int requested){
-    tab=(requested+5)%5;top=row=0;hover=-1;status="";
+    tab=requested;top=row=0;hover=-1;status="";
     if((tab==0 || tab==2) && (!data.valid || GetTickCount()-data.stamp>=30000))fetch();
 }
 static bool open(int t){
@@ -79,16 +82,19 @@ static bool open(int t){
     if(N4_BackgroundTest())BO1_Trace(va("T5 open %d parent=%s",t,parent->window.name));
     return true;
 }
+#include "bo1_classic_menu.inl"
 #include "bo1_online_ice.inl"
 static void close(){
     Pair::discard();
-    entry=false;standalone=false;tab=-1;parent=nullptr;hover=-1;status="";
+    entry=false;tab=-1;parent=nullptr;hover=-1;status="";
 }
 #include "bo1_online_access.inl"
+static void privateMenu(bool join){
+    if(active() || !open(1))return;
+    Pair::start(!join);
+}
 static void resumeLink(bool host,Notice why){
     if(!open(1))return;
-    standalone=true;
-    Access::index=host?0:1;
     Pair::start(host);
     if(why!=Notice::None)Pair::failed(why);
 }
@@ -117,7 +123,6 @@ static int count(){
         case 1:return Pair::rows();
         case 2:return int(data.friends.size());
         case 3:return int(recent.size());
-        case 4:return 1;
         default:return 0;
     }
 }
@@ -157,53 +162,48 @@ static void activate(bool copy){
         if(!parent || Menu_GetFocused(dc)!=parent || room.active || NexoLan::gameTransportOwned()){close();return;}
         const char *home=NexoLan::zombies?"main_online":"main_text";
         const char *flyout=NexoLan::zombies?"menu_xboxlive":"live_flyout";
-        if(!Pair::open && (row==0 || row==2)){Pair::start(row==0);return;}
-        if(Pair::open){
-            const bool guest=!Pair::hosting;
-            const bool autoName=!Pair::askName;
-            if(!Pair::choose())return;
-            if(Named(parent->window.name,flyout))Menus_CloseByName(0,dc,flyout);
-            auto *focus=Menu_GetFocused(dc);
-            if(!focus || !Named(focus->window.name,home))Menus_OpenByName(0,dc,home);
-            focus=Menu_GetFocused(dc);
-            if(!focus || !Named(focus->window.name,home)){close();return;}
-            Pair::open=false;
-            close();nexoGuest=true;
-            Party::enter(guest?Party::Page::Find:Party::Page::Home);
-            if(guest)Party::selected=NexoLan::Ice::host;
-            Party::prompt(guest?Party::Action::Manual:Party::Action::Create);
-            if(guest && NexoLan::Ice::sharedGuest()){
-                if(N4_BackgroundTest())BO1_Trace(va("Shared route ready ms=%u",Party::joiningRoom.elapsed(GetTickCount())));
-                if(!NexoLan::secureBegin(Party::selected))Party::leaveLink(Notice::NoReply);
-                else if(autoName)Party::confirm();
-            }
-            return;
+        if(!Pair::open)return;
+        const bool guest=!Pair::hosting;
+        const bool autoName=!Pair::askName;
+        if(!Pair::choose())return;
+        if(Named(parent->window.name,flyout))Menus_CloseByName(0,dc,flyout);
+        auto *focus=Menu_GetFocused(dc);
+        if(!focus || !Named(focus->window.name,home))Menus_OpenByName(0,dc,home);
+        focus=Menu_GetFocused(dc);
+        if(!focus || !Named(focus->window.name,home)){close();return;}
+        Pair::open=false;
+        close();nexoGuest=true;
+        Party::enter(guest?Party::Page::Find:Party::Page::Home);
+        if(guest)Party::selected=NexoLan::Ice::host;
+        Party::prompt(guest?Party::Action::Manual:Party::Action::Create);
+        if(guest && NexoLan::Ice::sharedGuest()){
+            // A previous LAN inspection may have left a completed query.
+            // The name prompt can stay open before confirm() runs.
+            Party::submittedKey=Party::requestedRoom=false;
+            if(N4_BackgroundTest())BO1_Trace(va("Shared route ready ms=%u",Party::joiningRoom.elapsed(GetTickCount())));
+            if(!NexoLan::secureBegin(Party::selected))Party::leaveLink(Notice::SecureFailed);
+            else if(autoName)Party::confirm();
         }
-        // Use the stock host action, including the game's native defaults.
-        // No launcher, directory fetch or private profile is needed to configure it.
-        auto *menu=Menus_FindByName(dc,flyout);
-        // The entry shortcut can precede the first opening of the stock flyout.
-        if(menu && standalone)Directory_MenuOpening(0,dc,menu);
-        if(menu)for(int i=0;i<menu->itemCount;++i){
-            auto *it=menu->items[i];
-            if(!it || !(NexoLan::zombies?Named(it->window.name,"directory_zombie_host"):HasAction(it,"quickmatch")))continue;
-            if(Directory_HandleMenuEvent(0,dc,it,"action")){close();return;}
-        }
-        status=tr("OpenBLOPS hosting is unavailable.","No se pudo abrir la sala de OpenBLOPS.");
         return;
     }
     status=NexoOnline::launch()?tr("Use the Plutonium client to continue.","Continua en el cliente de Plutonium."):
         tr("Install or update the Plutonium launcher first.","Instala o actualiza el lanzador de Plutonium.");
 }
-static constexpr float xs[]={-280,-191,-83,1,136,280};
+static constexpr float xs[]={-280,-94,93,280};
 static int hit(int x,int y){
+    Pair::PaintPhase snapshot;
     const float s=float(ScrPlace_HiResGetScale());
     const auto place=NexoFit::canvas(scrPlaceFull);
     const float px=float(ScrPlace_ApplyXinverse(&place,x/s,2));
     const float py=float(ScrPlace_ApplyYinverse(&place,y/s,2));
     if(entry)return Access::target(px,py);
     if(px< -285 || px>285)return -1;
-    if(!Pair::open && !standalone && py>=-166 && py<-142)for(int i=0;i<5;++i)if(px>=xs[i] && px<xs[i+1])return 100+i;
+    if(Pair::timing()){
+        if(JoinProgress::cancelHit(px,py))return 0;
+        return count()>1 && JoinProgress::reverseHit(px,py)?1:-1;
+    }
+    if(Pair::compact())return Pair::layout().hit(px,py);
+    if(!Pair::open && py>=-166 && py<-142)for(int i=0;i<tabCount;++i)if(px>=xs[i] && px<xs[i+1])return 100+i;
     if(tab==1){
         for(int i=0;i<count();++i)
             if(py>=Pair::actionY(i) && py<Pair::actionY(i)+Pair::actionHeight())return i;
@@ -248,28 +248,36 @@ static bool key(int k,int down){
         }
         target=hit(x,y);
         if(target<0)return true;
-        if(!entry && target<100){move(target);if(tab!=1 && tab!=4)return true;}
+        if(!entry && Pair::compact() && target>=2 && target<count() && *Pair::value(target)){
+            PanelCanvas fit;
+            const float px=float(ScrPlace_ApplyXinverse(&scrPlaceFull,x/float(ScrPlace_HiResGetScale()),2));
+            if(NexoArrows::leftHit(px,Classic::edge-6,Pair::value(target),146,.31f)){
+                if(down==1){move(target);Pair::choose(true);sound(Cue::Move);}
+                return true;
+            }
+        }
+        if(!entry && target<100){move(target);if(tab!=1)return true;}
     }
     if(entry){Access::key(k,down,target);return true;}
     if(k==K_ESCAPE || k==K_BUTTON_B || k==K_MOUSE2 || target==110){
         if(down==1){
-            if(Pair::open && NexoLan::Ice::phase()==NexoLan::Ice::Phase::Checking)Pair::next();
-            else if(standalone && (!Pair::open || !Pair::hosting)){
-                Pair::discard();standalone=false;entry=true;tab=-1;hover=-1;status="";
-                // A level transition can rebuild the menu and invalidate its action.
-                bool valid=false;
-                if(parent)for(int i=0;i<parent->itemCount;++i)if(parent->items[i]==Access::origin)valid=true;
-                if(!valid)close();
-            }
-            else if(Pair::open){row=Pair::hosting?0:2;Pair::discard();status="";hover=-1;}
+            const auto phase=Pair::open?Pair::stage():Pair::Phase::Idle;
+            if(Pair::open && (phase==Pair::Phase::Checking || phase==Pair::Phase::Connected))Pair::next();
             else close();
             sound(Cue::Back);
         }return true;
     }
     const bool left=k==K_LEFTARROW || k==K_DPAD_LEFT || k==K_BUTTON_LSHLDR || k==K_APAD_LEFT;
     const bool right=k==K_RIGHTARROW || k==K_DPAD_RIGHT || k==K_BUTTON_RSHLDR || k==K_TAB || k==K_APAD_RIGHT;
-    if(!Pair::open && !standalone && (left || right || (target>=100 && target<105))){
-        selectTab(target>=100?target-100:tab+(right?1:-1));sound(Cue::Move);return true;
+    if(!Pair::open && (left || right || (target>=100 && target<100+tabCount))){
+        int index=0;
+        while(index<tabCount && directoryTabs[index]!=tab)++index;
+        index=target>=100?target-100:(index+tabCount+(right?1:-1))%tabCount;
+        selectTab(directoryTabs[index]);sound(Cue::Move);return true;
+    }
+    if(k!=K_TAB && (left || right) && Pair::compact() && row>=2 && *Pair::value(row)){
+        if(down==1){Pair::choose(left);sound(Cue::Move);}
+        return true;
     }
     int old=row;
     if(k==K_UPARROW || k==K_MWHEELUP || k==K_DPAD_UP || k==K_APAD_UP)move(row-1);
@@ -290,47 +298,50 @@ static bool key(int k,int down){
     }
     return true;
 }
-static Material *panelArt(){
-    auto *dc=&UI_GetInfo(0)->uiDC;
-    for(auto name:{"menu_leaderboard","menu_leaderboards","menu_friends","menu_players"}){
-        auto *m=Menus_FindByName(dc,name);
-        if(!m)continue;
-        for(int i=0;i<m->itemCount;i++){
-            auto &w=m->items[i]->window;
-            auto &r=w.rectClient;
-            if(!w.background || r.w<300 || r.h<195)continue;
-            auto *key=Material_GetName(w.background);
-            if(!key || Named(key,"white") || Named(key,"black") ||
-               Named(key,"menu_background_coop_blurred"))continue;
-            return w.background;
-        }
-    }
-    return Party::stock(NexoLan::zombies?"menu_zombie_lobby_frame_outer_ingame":"menu_sp_lobby_frame_outer_ingame");
+static void shade(){Party::modalShade();}
+static void panel(){
+    Party::modalFrame(-296,-204,592,385);
+}
+static void joinHeader(){
+    text(-277,-174,tr("JOIN BY LINK","UNIRSE POR ENLACE"),342,.56f,false,6);
+    text(276,-175,NexoLan::zombies?"ZOMBIES":"MULTIPLAYER",198,.28f,false,0,true,.80f);
+    text(-272,-149,tr("NEXO   /   PRIVATE MATCH","NEXO   /   PARTIDA PRIVADA"),532,.28f);
+}
+static void drawVerification(const char *back){
+    shade();
+    PanelCanvas fitted;
+    Pair::progress(JoinProgress::verify(NexoLan::secureState(),Party::requestedRoom),back,false);
 }
 static void draw(){
-    auto &dc=UI_GetInfo(0)->uiDC;
-    dc.blurRadiusOut=(std::max)(dc.blurRadiusOut,6.f);
-    const float half=scrPlaceFull.realViewportSize[0]*scrPlaceFull.scaleRealToVirtual[0]*.5f;
-    box(-half,-240,half*2.f,480,.76f);
+    Pair::PaintPhase snapshot;
+    const bool waiting=Pair::timing();
+    shade();
     PanelCanvas fitted;
-    const float white[]={1,1,1,1},red[]={.19f,.034f,.035f,.95f},blue[]={.04f,.122f,.197f,.94f};
-    if(auto *art=panelArt())UI_DrawHandlePic(&scrPlaceFull,-330,-224,660,428,2,2,white,art);
-    else UI_FillRect(&scrPlaceFull,-296,-200,592,382,2,2,NexoLan::zombies?red:blue);
-    // Leave the native frame's alpha and rounded top corners untouched.
-    // The stock texture already contains its own separator.
+    if(waiting){
+        char back[12]="Esc";
+        int p=bo1pad::host();
+        if(p>=0)label(p,1,back);
+        Pair::progress(JoinProgress::route(snapshot.value,NexoLan::Ice::hostChallengeReceived()),back,Pair::rows()>1);
+        return;
+    }
     if(entry){Access::draw();return;}
-    const char *heading=Pair::open?(Pair::hosting?tr("CREATE ROOM","CREAR SALA"):
-        tr("JOIN BY LINK","UNIRSE POR ENLACE")):title(tab);
-    text(-277,-174,heading,342,.56f,false,6);
-    text(276,-175,tab==1?(NexoLan::zombies?"ZOMBIES":"MULTIPLAYER"):NexoLan::zombies?"PLUTONIUM   /   T5 ZM":"PLUTONIUM   /   T5 MP",198,.28f,false,0,true,.80f);
-    if(Pair::open)text(-272,-149,Pair::personal?tr("NEXO   /   INDIVIDUAL PASS","NEXO   /   PASE INDIVIDUAL"):
-        tr("NEXO   /   PRIVATE MATCH","NEXO   /   PARTIDA PRIVADA"),532,.28f);
-    else if(standalone)text(-272,-149,tr("SELECT A HOST","ELIGE EL TIPO DE SALA"),532,.28f);
-    else for(int i=0;i<5;++i){
+    if(Pair::compact()){Pair::details();return;}
+    panel();
+    if(Pair::open && !Pair::hosting && !Pair::personal)joinHeader();
+    else{
+        const char *heading=Pair::open?(Pair::hosting?tr("CREATE ROOM","CREAR SALA"):
+            tr("JOIN BY LINK","UNIRSE POR ENLACE")):title(tab);
+        text(-277,-174,heading,342,.56f,false,6);
+        text(276,-175,tab==1?(NexoLan::zombies?"ZOMBIES":"MULTIPLAYER"):NexoLan::zombies?"PLUTONIUM   /   T5 ZM":"PLUTONIUM   /   T5 MP",198,.28f,false,0,true,.80f);
+        if(Pair::open)text(-272,-149,Pair::personal?tr("NEXO   /   INDIVIDUAL PASS","NEXO   /   PASE INDIVIDUAL"):
+            tr("NEXO   /   PRIVATE MATCH","NEXO   /   PARTIDA PRIVADA"),532,.28f);
+    }
+    if(!Pair::open)for(int i=0;i<tabCount;++i){
+        const int page=directoryTabs[i];
         float x=xs[i],w=xs[i+1]-x;
-        box(x,-165,w-2,22,tab==i?.64f:.3f,hover==100+i && tab!=i?.64f:0.f);
-        if(tab==i)write(x+6,-149,title(i),.292f,false,true);
-        else text(x+6,-149,title(i),w-12,.292f,false,0,false,.84f);
+        box(x,-165,w-2,22,tab==page?.64f:.3f,hover==100+i && tab!=page?.64f:0.f);
+        if(tab==page)write(x+6,-149,title(page),.292f,false,true);
+        else text(x+6,-149,title(page),w-12,.292f,false,0,false,.84f);
     }
     box(-279,111,558,1,.18f,1);
     const int total=count();
@@ -383,21 +394,13 @@ static void draw(){
             const auto &p=recent[k];
             text(-272,y+15,p.alias,228,.30f,hot);text(-28,y+15,p.map,161,.3f,hot);
             text(268,y+15,va("%u min",(GetTickCount()-p.stamp)/60000),115,.30f,hot,0,true);
-        }else text(-272,y+15,tr("OPEN GAME INVITES IN T5","ABRIR INVITACIONES EN T5"),520,.32f,hot);
+        }
     }
-    if(tab==1){
-        Pair::details();
-    }
-    if(tab==4){
-        text(-272,-30,tr("Accept or decline invitations in the official client.","Acepta o rechaza las invitaciones en el cliente oficial."),530,.33f);
-        text(-272,0,NexoLan::zombies?tr("Zombies supports invites in the lobby.","Zombies permite invitar desde la sala."):
-            tr("Start the MP match before inviting players.","Inicia la partida de MP antes de invitar."),528,.307f);
-    }
+    if(tab==1)Pair::details();
     if(total && (tab==0 || tab==2 || tab==3))text(268,135,va("%d / %d",row+1,total),90,.28f,false,0,true);
     const char *info=tab==0?tr("Copy the server name and select it in T5.","Copia el nombre y selecciona el servidor en T5."):
         tab==2?tr("Only public matches show activity. See T5 for presence.","Solo se muestran partidas publicas. Consulta el estado en T5."):
-        tab==3?tr("NEXO   /   Current session","NEXO   /   Sesion actual"):
-        tr("Invitations are private to your T5 account.","Las invitaciones son privadas de tu cuenta T5.");
+        tr("NEXO   /   Current session","NEXO   /   Sesion actual");
     if(tab!=1)text(-272,135,*status?status:info,431,.28f);
     else if(Pair::hasCode() && *status)text(-272,135,status,530,.28f);
     char a[12]="Enter",b[12]="Esc",x[12]="F5",y[12]="F2";

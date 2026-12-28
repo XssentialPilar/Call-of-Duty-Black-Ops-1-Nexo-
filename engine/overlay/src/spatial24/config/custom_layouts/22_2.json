@@ -1,0 +1,29 @@
+{
+  "name": "22.2_ITU_SystemH",
+  "speakers": [
+    {"label":"FL","az":45,"el":0,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"main"},
+    {"label":"FR","az":-45,"el":0,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"main"},
+    {"label":"FC","az":0,"el":0,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"main"},
+    {"label":"LFE1","az":45,"el":-30,"radius_m":2,"lfe":true,"small":false,"trim_db":0,"delay_ms":0,"invert":false,"role":"lfe"},
+    {"label":"BL","az":135,"el":0,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"main"},
+    {"label":"BR","az":-135,"el":0,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"main"},
+    {"label":"FLC","az":22.5,"el":0,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"main"},
+    {"label":"FRC","az":-22.5,"el":0,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"main"},
+    {"label":"BC","az":-180,"el":0,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"main"},
+    {"label":"LFE2","az":-45,"el":-30,"radius_m":2,"lfe":true,"small":false,"trim_db":0,"delay_ms":0,"invert":false,"role":"lfe"},
+    {"label":"SL","az":90,"el":0,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"main"},
+    {"label":"SR","az":-90,"el":0,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"main"},
+    {"label":"TFL","az":45,"el":45,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"height"},
+    {"label":"TFR","az":-45,"el":45,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"height"},
+    {"label":"TFC","az":0,"el":45,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"height"},
+    {"label":"TC","az":0,"el":90,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"height"},
+    {"label":"TBL","az":135,"el":45,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"height"},
+    {"label":"TBR","az":-135,"el":45,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"height"},
+    {"label":"TSL","az":90,"el":45,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"height"},
+    {"label":"TSR","az":-90,"el":45,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"height"},
+    {"label":"TBC","az":-180,"el":45,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"height"},
+    {"label":"BFC","az":0,"el":-30,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"bottom"},
+    {"label":"BFL","az":45,"el":-30,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"bottom"},
+    {"label":"BFR","az":-45,"el":-30,"radius_m":2,"lfe":false,"small":true,"trim_db":0,"delay_ms":0,"invert":false,"role":"bottom"}
+  ]
+}

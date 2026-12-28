@@ -5,10 +5,45 @@ struct Knock { char host[33]{},guest[33]{}; };
 struct Gate {
     std::mutex lock;
     Knock requests[48]{};
-    unsigned size=0;
-    void clear(){std::lock_guard<std::mutex> guard(lock);size=0;}
+    // Independent of established clients and their packet budgets. A full
+    // queue preserves the oldest outstanding requests, including ICE retries.
+    NexoLan::Ingress::Bucket<64,48> budget;
+    unsigned size=0,head=0;
+    Knock &at(unsigned offset){return requests[(head+offset)%std::size(requests)];}
+    Knock pop(){
+        Knock result=at(0);
+        head=(head+1)%std::size(requests);
+        --size;
+        return result;
+    }
+    void clear(){std::lock_guard<std::mutex> guard(lock);size=head=0;budget={};}
 } gate;
 std::atomic<bool> reverseListener{false};
+std::atomic<bool> preferBridge{false},pinnedBridge{false};
+
+// Room kind 3 has no ICE section, not even a placeholder candidate. The
+// original format rejects both this kind and a candidate count of zero.
+// Reuse the room key, identifier and integrity check from the current URL.
+constexpr Byte bridgeKind=3;
+constexpr unsigned bridgePayload=common+32;
+bool privateCode(Code &data,const Byte *id,const Secret &key,char (&out)[maxCode]){
+    auto *b=data.bytes;
+    b[0]=bridgeKind;b[1]=Byte(seats);b[2]=0;
+    std::memcpy(b+3,id,12);std::memcpy(b+common,key.data(),32);
+    Secret tag{};Wipe clear{tag.data(),tag.size()};
+    if(!hash(key,b,bridgePayload,tag))return false;
+    std::memcpy(b+bridgePayload,tag.data(),auth);
+    return linkText("room",b,bridgePayload+auth,out);
+}
+bool privateRoom(const Byte *b,unsigned n,Byte *id,Secret &key){
+    if(n!=bridgePayload+auth || b[0]!=bridgeKind || b[1]!=seats || b[2])return false;
+    std::memcpy(id,b+3,12);std::memcpy(key.data(),b+common,32);
+    Secret tag{};Wipe clear{tag.data(),tag.size()};
+    if(!hash(key,b,bridgePayload,tag))return false;
+    unsigned diff=0;
+    for(unsigned i=0;i<auth;++i)diff|=tag[i]^b[bridgePayload+i];
+    return !diff;
+}
 struct InvitationRoom {
     RoomPort::Owner mapping;
     Bridge::Lobby bridge;
@@ -53,11 +88,12 @@ bool identifier(const char *s){
     return s && std::strlen(s)==32 && std::strspn(s,"0123456789abcdef")==32;
 }
 void incoming(const juice_mux_binding_request_t *info,void*){
-    if((!roomHost.load() && !reverseListener.load()) || !info || !identifier(info->local_ufrag) || !identifier(info->remote_ufrag))return;
+    if(pinnedBridge || (!roomHost.load() && !reverseListener.load()) || !info || !identifier(info->local_ufrag) || !identifier(info->remote_ufrag))return;
     std::lock_guard<std::mutex> guard(gate.lock);
     if(gate.size>=std::size(gate.requests))return;
-    for(unsigned i=0;i<gate.size;++i)if(!std::strcmp(info->local_ufrag,gate.requests[i].host))return;
-    auto &q=gate.requests[gate.size++];
+    for(unsigned i=0;i<gate.size;++i)if(!std::strcmp(info->local_ufrag,gate.at(i).host))return;
+    if(!gate.budget.take(GetTickCount()))return;
+    auto &q=gate.at(gate.size++);
     strcpy_s(q.host,info->local_ufrag);strcpy_s(q.guest,info->remote_ufrag);
 }
 // ICE usernames are public. Scope the two ICE passwords and the independent
@@ -66,23 +102,29 @@ struct Attributes {
     char host[33]{},guestPwd[33]{},hostPwd[33]{};
     Secret binding{};
     ~Attributes(){SecureZeroMemory(this,sizeof *this);}
-    bool make(const Secret &key,const char *guest,bool reverse=false){
-        char input[64]{};
+    bool make(const Secret &key,const char *guest,bool reverse=false,const char *expected=nullptr){
+        char input[96]{};
         Secret digest{};Wipe wipe{digest.data(),digest.size()};
         auto derive=[&](const char *purpose,char *out){
-            int n=std::snprintf(input,sizeof input,"NEXO-%s-%s%s-%s",zombies?"ZM":"MP",reverse?"INV-":"",purpose,guest);
+            int n=std::snprintf(input,sizeof input,"NEXO-BO1/%s/%s/%s%s/%s",NexoVersion::text,zombies?"ZM":"MP",reverse?"INV-":"",purpose,guest);
             if(n<=0 || n>=int(sizeof input) || !hash(key,reinterpret_cast<const Byte*>(input),n,digest))return false;
             if(out)hex(digest.data(),out);else binding=digest;
             return true;
         };
-        return identifier(guest) && derive("route",host) && derive("sender",guestPwd) &&
+        // Reject unrelated ICE routing tags before computing the three secrets.
+        if(!identifier(guest) || !derive("route",host))return false;
+        if(expected && std::strcmp(host,expected))return false;
+        return derive("sender",guestPwd) &&
                derive("listener",hostPwd) && derive("channel",nullptr);
     }
 };
 void stopSharedRoom(){
     shared.mapping.stop();
     bool waiting=reverseListener.exchange(false);
-    if(roomHost.exchange(false) || waiting)juice_mux_listen(nullptr,0,nullptr,nullptr);
+    const bool hosting=roomHost.exchange(false);
+    if((hosting || waiting) && shared.listener && shared.listener->agent)
+        juice_mux_listen(nullptr,0,nullptr,nullptr);
+    pinnedBridge=false;
     {
         std::lock_guard<std::mutex> guard(routes);
         shared.bridge.close();
@@ -99,14 +141,16 @@ void stopSharedRoom(){
 // therefore start ICE checks with the same credentials before either hears
 // from the other. Shared room links still use a fresh nonce per caller.
 bool reverseCaller(const Secret &root,char (&user)[33]){
-    static constexpr Byte label[]="NEXO-INV-caller";
+    static constexpr Byte label[]="NEXO-BO1/1.3.12/INV-caller";
     Secret result{};Wipe wipe{result.data(),result.size()};
     if(!hash(root,label,sizeof label-1,result))return false;
     hex(result.data(),user);return true;
 }
 bool dial(const char *code,bool reverse,std::unique_ptr<LinkIce> &p,bool internet=false){
     lastIssue=LinkIssue::None;
-    if(!std::strncmp(code,zombies?"nexo://mp/":"nexo://zm/",10))return reject(LinkIssue::WrongMode);
+    if(!code || std::strncmp(code,NexoVersion::scheme,sizeof(NexoVersion::scheme)-1))
+        return reject(LinkIssue::Version);
+    if(!std::strncmp(code+sizeof(NexoVersion::scheme)-1,zombies?"mp/":"zm/",3))return reject(LinkIssue::WrongMode);
     char expected[40]{};
     prefix(reverse?"guest":"room",expected);
     if(std::strncmp(code,expected,std::strlen(expected)))
@@ -116,9 +160,19 @@ bool dial(const char *code,bool reverse,std::unique_ptr<LinkIce> &p,bool interne
     if(!parseLink(code,reverse?"guest":"room",saved.bytes,n))return reject(LinkIssue::Invalid);
     p=std::make_unique<LinkIce>();
     Secret root{};Wipe scrub{root.data(),root.size()};
-    if(!decode(saved.bytes,n,true,p->id,root,p->remote))return reject(LinkIssue::Invalid);
-    const char *addresses=std::strstr(p->remote,"a=candidate:");
-    if(!addresses)return reject(LinkIssue::Invalid);
+    p->relayOnly=saved.bytes[0]==bridgeKind;
+    const char *addresses=nullptr;
+    if(p->relayOnly){
+        if(reverse || !internet)return reject(LinkIssue::Privacy);
+        if(!privateRoom(saved.bytes,n,p->id,root))return reject(LinkIssue::Invalid);
+    }else{
+        // Enforce the local preference before gathering anything, including
+        // when the caller was handed a direct link from an older client.
+        if(bridgeOnly())return reject(LinkIssue::Privacy);
+        if(!decode(saved.bytes,n,true,p->id,root,p->remote))return reject(LinkIssue::Invalid);
+        addresses=std::strstr(p->remote,"a=candidate:");
+        if(!addresses)return reject(LinkIssue::Invalid);
+    }
     if(reverse)for(int i=1;i<seats;++i)
         if(peers[i] && members[i].outgoing && !std::memcmp(peers[i]->id,p->id,sizeof p->id))
             return reject(LinkIssue::Duplicate);
@@ -133,7 +187,16 @@ bool dial(const char *code,bool reverse,std::unique_ptr<LinkIce> &p,bool interne
     }
     Attributes attr;
     if(!attr.make(root,guest,reverse))return false;
-    // A legacy link or a local-only selection on either PC never starts
+    if(p->relayOnly){
+        p->secret=attr.binding;
+        auto peer=std::make_unique<Bridge::Peer>();
+        if(!peer->guest(p->id,root,p->secret,nonce))return reject(LinkIssue::BridgeUnavailable);
+        p->bridge=std::move(peer);
+        p->checking=GetTickCount();p->started=true;
+        lastIssue=LinkIssue::None;
+        return true;
+    }
+    // A local-only selection on either PC never starts
     // a WebSocket. The marker occupies the existing dummy ICE username.
     constexpr char marker[]="a=ice-ufrag:brg1\r\n";
     bool assisted=internet && !reverse && !std::strncmp(p->remote,marker,sizeof marker-1);
@@ -160,14 +223,20 @@ bool connectSharedRoom(const char *code,bool internet){
     RoomPort::Candidates routesInLink;
     routesInLink.scan(pending->remote,0);
     exchange->publicRoute=routesInLink.global;
+    pinnedBridge=pending->relayOnly;
     roomGuest=true;
     return true;
 }
 std::unique_ptr<LinkIce> answerKnock(const Knock &request,bool reverse,const char *hints=nullptr){
     Attributes credentials;
-    if(!credentials.make(shared.secret,request.guest,reverse) || std::strcmp(credentials.host,request.host))return {};
+    if(!credentials.make(shared.secret,request.guest,reverse,request.host))return {};
     auto p=std::make_unique<LinkIce>();
     p->hosting=!reverse;p->secret=credentials.binding;p->epoch=shared.bridge.epoch;
+    if(pinnedBridge){
+        if(reverse || hints)return {};
+        p->relayOnly=true;p->started=true;p->checking=GetTickCount();
+        return p;
+    }
     p->paths.eligible=!reverse && shared.mode==AddressMode::Internet;
     char answer[JUICE_MAX_SDP_STRING_LEN]{};Wipe wipe{answer,sizeof answer};
     // Hints come exclusively from the room link already pasted by this user,
@@ -250,6 +319,18 @@ bool listenForLink(AddressMode mode,bool reverse){
     if(active() || pending || shared.listener)return false;
     auto p=std::make_unique<LinkIce>();
     p->hosting=!reverse;
+    p->relayOnly=preferBridge.load();
+    if(p->relayOnly){
+        if(reverse || mode!=AddressMode::Internet)return reject(LinkIssue::Privacy);
+        // No libjuice agent, mux listener, router mapping or STUN in this mode.
+        if(!randomBytes(shared.bridge.id,sizeof shared.bridge.id))return reject(LinkIssue::BridgeUnavailable);
+        shared.bridge.owner.open(shared.bridge.id);
+        if(!shared.bridge.owner.pipe){shared.bridge.close();return reject(LinkIssue::BridgeUnavailable);}
+        pinnedBridge=true;shared.mode=mode;shared.listener=std::move(p);
+        roomHost=true;lastIssue=LinkIssue::None;
+        return true;
+    }
+    pinnedBridge=false;
     if(!gather(*p,true) || juice_mux_listen(nullptr,0,incoming,nullptr)!=JUICE_ERR_SUCCESS)return false;
     shared.listener=std::move(p);
     shared.mode=mode;
@@ -262,9 +343,14 @@ bool listenForLink(AddressMode mode,bool reverse){
     return true;
 }
 }
+void setBridgeOnly(bool enabled){preferBridge=enabled;}
+bool bridgeOnly(){
+    return (sharedHost() || sharedGuest() || waitingForHost())?pinnedBridge.load():preferBridge.load();
+}
 bool createRoom(AddressMode mode){return listenForLink(mode,false);}
 bool createGuestLink(AddressMode mode){return listenForLink(mode,true);}
 bool reversePending(AddressMode mode){
+    if(bridgeOnly())return reject(LinkIssue::Privacy);
     if(!pending || !sharedGuest() || active() || pending->connected())return false;
     const auto *addresses=std::strstr(pending->remote,"a=candidate:");
     if(!addresses)return false;
@@ -335,7 +421,7 @@ bool roomUnavailable(){
 // routes on the same listener without disturbing admitted guests. Do not
 // silently rotate a valid URL on a timer or repeat a rejected port request.
 bool refreshRoomRoute(){
-    if(!sharedHost() || !shared.issued || shared.mode==AddressMode::Local)return false;
+    if(!sharedHost() || pinnedBridge || !shared.issued || shared.mode==AddressMode::Local)return false;
     const auto state=roomPort();
     const bool lost=state==PortState::Changed;
     if(!lost && !(shared.mode==AddressMode::Internet && shared.triedDiscovery && !shared.mapping.observed))
@@ -359,17 +445,16 @@ void includePlayer(Endpoint peer){
 bool inParty(uint32_t ip){
     return sharedHost() && live(ip) && (partyMask.load()&(1u<<slot(ip)))!=0;
 }
-bool renewRoom(){
-    if((!sharedHost() && !waitingForHost()) || !shared.listener->gathered)return false;
+// Isolate all ICE, STUN and gateway operations from the private URL path.
+static bool prepareAddressLink(bool assisted,RoomPort::Endpoint4 &advertised,char (&publicSdp)[JUICE_MAX_SDP_STRING_LEN]){
+    if(!shared.listener->gathered || !shared.listener->agent)return false;
     char sdp[JUICE_MAX_SDP_STRING_LEN]{};Wipe wipe{sdp,sizeof sdp};
     if(juice_get_local_description(shared.listener->agent,sdp,sizeof sdp)!=JUICE_ERR_SUCCESS)return false;
     const char *addresses=std::strstr(sdp,"a=candidate:");
     if(!addresses)return false;
     // Reuse only the address encoding. The mux listener's actual password
     // is never published and no client connects as the gathering agent.
-    char publicSdp[JUICE_MAX_SDP_STRING_LEN]{};Wipe clear{publicSdp,sizeof publicSdp};
     char extra[128]{};
-    RoomPort::Endpoint4 advertised{};
     if(shared.mode!=AddressMode::Local && !shared.mapping.extra(addresses,extra,advertised))return false;
     if(shared.mode==AddressMode::Internet && shared.mapping.needsDiscovery()){
         // A second agent uses the same mux socket. Keep the original local
@@ -388,15 +473,28 @@ bool renewRoom(){
                 shared.mapping.reflexive(found,extra);
         }
     }
-    bool assisted=sharedHost() && shared.mode==AddressMode::Internet && shared.bridge.owner.pipe;
     int written=std::snprintf(publicSdp,sizeof publicSdp,"a=ice-ufrag:%s\r\na=ice-pwd:0000000000000000000000\r\n%s%s",
                               assisted?"brg1":"room",extra,addresses);
+    return written>0 && written<int(sizeof publicSdp);
+}
+bool renewRoom(){
+    if((!sharedHost() && !waitingForHost()) || !shared.listener)return false;
+    const bool assisted=sharedHost() && shared.mode==AddressMode::Internet && shared.bridge.owner.pipe;
+    const bool relayOnly=shared.listener->relayOnly;
+    RoomPort::Endpoint4 advertised{};
+    char publicSdp[JUICE_MAX_SDP_STRING_LEN]{};Wipe clear{publicSdp,sizeof publicSdp};
+    if(relayOnly){
+        if(!assisted || !shared.bridge.owner.pipe->online)return false;
+    }else if(!prepareAddressLink(assisted,advertised,publicSdp))return false;
     Secret key{};Wipe scrub{key.data(),key.size()};
     Byte id[12]{};Code data;unsigned n=0;
     char next[maxCode]{};Wipe purge{next,sizeof next};
     if(assisted)std::memcpy(id,shared.bridge.id,12);
-    if(written<=0 || written>=int(sizeof publicSdp) || !randomBytes(key.data(),32) || (!assisted && !randomBytes(id,12)) ||
-       !encode(publicSdp,true,id,key,data.bytes,n) || !linkText(waitingForHost()?"guest":"room",data.bytes,n,next))return false;
+    if(!randomBytes(key.data(),32) || (!assisted && !randomBytes(id,12)))return false;
+    if(relayOnly){
+        if(!privateCode(data,id,key,next))return false;
+    }else if(!encode(publicSdp,true,id,key,data.bytes,n) ||
+             !linkText(waitingForHost()?"guest":"room",data.bytes,n,next))return false;
     if(waitingForHost() && shared.hints[0]){
         Attributes attr;
         if(!reverseCaller(key,shared.simultaneous.guest) ||
@@ -430,6 +528,7 @@ unsigned remaining(){
 }
 const char *roomCode(){
     if(!sharedHost() && !waitingForHost())return nullptr;
+    if(pinnedBridge && (!shared.bridge.owner.pipe || !shared.bridge.owner.pipe->online))return nullptr;
     if(roomPort()==PortState::Changed)return nullptr;
     if(!shared.issued && !renewRoom())return nullptr;
     return shared.valid()?shared.link:nullptr;
@@ -454,7 +553,7 @@ bool pollGuestLink(){
             {
                 std::lock_guard<std::mutex> guard(gate.lock);
                 if(!gate.size)break;
-                next=gate.requests[--gate.size];
+                next=gate.pop();
             }
             p=answerKnock(next,true);
         }
@@ -481,10 +580,11 @@ Contact inboundContact(){
     return checking?Contact::Checking:shared.received?Contact::Previous:Contact::Idle;
 }
 bool contactGuest(const char *link,int capacity){
+    if(bridgeOnly())return reject(LinkIssue::Privacy);
     if(capacity<1)return reject(LinkIssue::Capacity);
     if(!sharedHost() || pending || shared.progress==Contact::Checking)return reject(LinkIssue::Busy);
     char code[maxCode]{};Wipe wipe{code,sizeof code};
-    if(!normalize(link,code))return reject(LinkIssue::Invalid);
+    if(!normalize(link,code))return false;
     int free=-1,used=0;
     std::lock_guard<std::mutex> guard(routes);
     for(int i=1;i<seats;++i){
@@ -509,7 +609,7 @@ void service(int capacity){
     {
         std::lock_guard<std::mutex> guard(gate.lock);
         count=(std::min)(gate.size,8u);
-        for(unsigned i=0;i<count;++i)batch[i]=gate.requests[--gate.size];
+        for(unsigned i=0;i<count;++i)batch[i]=gate.pop();
     }
     const bool valid=shared.valid() && roomPort()!=PortState::Changed;
     if(!valid && shared.link[0])shared.erase();
@@ -531,7 +631,7 @@ void service(int capacity){
             shared.progress=Contact::Idle;shared.contact=-1;
         }
     }
-    for(unsigned i=0;i<count && capacity>0 && shared.valid();i++)offerRoute(batch[i],capacity);
+    if(!pinnedBridge)for(unsigned i=0;i<count && capacity>0 && shared.valid();i++)offerRoute(batch[i],capacity);
     if(shared.bridge.owner.pipe){
         pollHostRequests(valid?capacity:0);
         pollHostRecords();

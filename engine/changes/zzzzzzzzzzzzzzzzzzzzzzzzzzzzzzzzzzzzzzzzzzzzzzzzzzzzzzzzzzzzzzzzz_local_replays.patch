@@ -1,0 +1,297 @@
+diff --git a/src/client_mp/cl_scrn_mp.cpp b/src/client_mp/cl_scrn_mp.cpp
+--- a/src/client_mp/cl_scrn_mp.cpp
++++ b/src/client_mp/cl_scrn_mp.cpp
+@@ -931,8 +931,18 @@
+     clc = CL_GetLocalClientConnection(0);
+     if ( clc->demorecording )
+     {
+-        pos = FS_FTell(clc->demofile);
+-        sprintf(string, "RECORDING %s: %ik", clc->demoName, pos / 1024);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        // Keep recording visible without printing filenames across the HUD
++        // or querying a file position on the render path each frame.
++        extern bool BO1_AutomaticReplay(int);
++        if(BO1_AutomaticReplay(clc->demofile))
++            I_strncpyz(string,"REC",sizeof string);
++        else
++#endif
++        {
++            pos = FS_FTell(clc->demofile);
++            sprintf(string, "RECORDING %s: %ik", clc->demoName, pos / 1024);
++        }
+         CL_LookupColor(0x37u, color);
+         x = 5.0f;
+         y = 5.0f;
+diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
+--- a/src/client_mp/cl_main_mp.cpp
++++ b/src/client_mp/cl_main_mp.cpp
+@@ -339,6 +339,12 @@
+     }
+ }
+ 
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++#include <win32/bo1_local.h>
++#include "bo1_local_replay.inl"
++void BO1_StartLocalReplay(int slot){NexoReplay::start(slot);}
++bool BO1_AutomaticReplay(int file){return file && file==NexoReplay::owned;}
++#endif
+ void __cdecl CL_WriteDemoEpilog(int localClientNum)
+ {
+     int len; // [esp+10h] [ebp-5Ch] BYREF
+@@ -356,9 +362,17 @@
+     FS_WriteToDemo((char *)&len, 4u, clc->demofile);
+     FS_FCloseFile(clc->demofile);
+     clc->demofile = 0;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if(NexoReplay::owned && !localClientNum){
++        NexoReplay::owned=0;
++        Com_Printf(14,"NEXO replay finished %s packets=%u\n",clc->demoName,NexoReplay::packets);
++        return;
++    }
++#endif
+     Com_Printf(0, "Finished writing demo file.\n");
+     Com_sprintf(name, 0x40u, "demos/demos.dm_%d", 7);
+     fileHandle = FS_FOpenFileAppend(name);
++    if(!fileHandle)return;
+     buff = va("%s\n", clc->demoName);
+     FS_Write(buff, strlen(buff), fileHandle);
+     FS_FCloseFile(fileHandle);
+@@ -473,6 +487,9 @@
+                     if ( Cmd_Argc() == 2 )
+                     {
+                         s = Cmd_Argv(1);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++                        if(!NexoReplay::safeName(s))return;
++#endif
+                         I_strncpyz(demoName, s, 64);
+                         Com_sprintf(name, 0x100u, "%s.dm_%d", demoName, 7);
+                         Com_sprintf(nameLiveStream, 0x100u, "%s.txt", demoName);
+@@ -914,6 +931,8 @@
+             {
+                 if ( s == 1 )
+                     CL_ReadDemoClientArchive(localClientNum);
++                else
++                    CL_DemoCompleted(localClientNum);
+             }
+             else
+             {
+@@ -963,7 +982,6 @@
+ void __cdecl CL_ReadDemoClientArchive(int localClientNum)
+ {
+     clientActive_t *LocalClientGlobals; // [esp+0h] [ebp-14h]
+-    unsigned __int8 *archive; // [esp+8h] [ebp-Ch]
+     clientConnection_t *clc; // [esp+Ch] [ebp-8h]
+     int index; // [esp+10h] [ebp-4h] BYREF
+ 
+@@ -973,13 +991,18 @@
+     {
+         if ( (unsigned int)index < 0x100 )
+         {
+-            archive = (unsigned __int8 *)&LocalClientGlobals->clientArchive[index];
+-            FS_Read((unsigned __int8 *)LocalClientGlobals->clientArchive[index].origin, 0xCu, clc->demofile);
+-            FS_Read(archive + 16, 0xCu, clc->demofile);
+-            FS_Read(archive + 32, 4u, clc->demofile);
+-            FS_Read(archive + 28, 4u, clc->demofile);
+-            FS_Read(archive, 4u, clc->demofile);
+-            FS_Read(archive + 36, 0xCu, clc->demofile);
++            // Commit an archive entry only after all fields have been read.
++            ClientArchiveData entry{};
++            auto take = [&](void *dst, int size){
++                return FS_Read(static_cast<unsigned char *>(dst),size,clc->demofile)==size;
++            };
++            if(!take(entry.origin,12) || !take(entry.velocity,12) ||
++               !take(&entry.movementDir,4) || !take(&entry.bobCycle,4) ||
++               !take(&entry.serverTime,4) || !take(entry.viewangles,12)){
++                CL_DemoCompleted(localClientNum);
++                return;
++            }
++            LocalClientGlobals->clientArchive[index]=entry;
+             LocalClientGlobals->clientArchiveIndex = index + 1;
+         }
+         else
+@@ -1013,17 +1036,7 @@
+         MSG_Init(&buf, bufData, 0x10000);
+         if ( FS_Read((unsigned __int8 *)&buf.cursize, 4u, clc->demofile) != 4 )
+             goto LABEL_4;
+-        if ( buf.cursize < -1
+-            && !Assert_MyHandler(
+-                        "C:\\projects_pc\\cod\\codsrc\\src\\client_mp\\cl_main_mp.cpp",
+-                        1994,
+-                        0,
+-                        "%s",
+-                        "buf.cursize >= -1") )
+-        {
+-            __debugbreak();
+-        }
+-        if ( buf.cursize == -1 )
++        if ( buf.cursize < 4 || buf.cursize > buf.maxsize )
+         {
+ LABEL_4:
+             CL_DemoCompleted(localClientNum);
+@@ -1031,8 +1044,6 @@
+         }
+         else
+         {
+-            if ( buf.cursize > buf.maxsize )
+-                Com_Error(ERR_DROP, "CL_ReadDemoMessage: demoMsglen > MAX_MSGLEN");
+             v1 = FS_Read(buf.data, buf.cursize, clc->demofile);
+             if ( v1 == buf.cursize )
+             {
+@@ -1155,6 +1166,10 @@
+     if ( !clientConnections )
+         return;
+     clc = CL_GetLocalClientConnection(0);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if(clc->demofile && clc->demofile==NexoReplay::owned && clc->demorecording)
++        CL_StopRecord_f();
++#endif
+     if ( clc->demofile )
+     {
+         FS_FCloseFile(clc->demofile);
+@@ -1711,6 +1726,9 @@
+             legacyHacks.cl_downloadName[0] = 0;
+         }
+         legacyHacks.cl_downloadName[0] = 0;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        const bool localPlayback=clc && clc->demoplaying!=0;
++#endif
+         if ( connstate >= CA_CONNECTED && clc->demofile )
+         {
+             FS_FCloseFile(clc->demofile);
+@@ -1724,7 +1742,11 @@
+             clc->demorecording = 0;
+         }
+         SCR_StopCinematic();
+-        if ( connstate >= CA_CONNECTED && clc->reliableSequence - clc->reliableAcknowledge <= 128 )
++        if (
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++             !localPlayback &&
++#endif
++             connstate >= CA_CONNECTED && clc->reliableSequence - clc->reliableAcknowledge <= 128 )
+         {
+             CL_AddReliableCommand(localClientNum, "disconnect");
+             CL_WritePacket(localClientNum);
+@@ -2053,6 +2075,10 @@
+     Com_Printf(0, "state: %i\n", LocalClientConnectionState);
+     Com_Printf(0, "Server: %s\n", cls.servername);
+     Com_Printf(0, "User info settings:\n");
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if(!clientConnections || !CL_GetLocalClientConnection(0)->qport ||
++       CL_GetLocalClientConnection(0)->demoplaying)return;
++#endif
+     v1 = Dvar_InfoString(0, 2);
+     Info_Print(v1);
+     Com_Printf(0, "--------------------------------------\n");
+@@ -3398,6 +3424,9 @@
+         {
+             CL_WriteNewDemoClientArchive(localClientNum);
+             CL_WriteDemoMessage(localClientNum, msg, headerBytes);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++            NexoReplay::commit(localClientNum,clc);
++#endif
+             if ( Sys_Milliseconds() - clc->demoRecordStartTime >= 1000 * cl_clientDemoMaxRecordTime->current.integer && cl_clientDemoType->current.integer == 1 )
+             {
+                 ControllerIndex = Com_LocalClient_GetControllerIndex(localClientNum);
+@@ -3802,6 +3831,10 @@
+ 
+ void __cdecl CL_CheckUserinfo(int localClientNum)
+ {
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    // A local file has no peer, qport or reliable command channel.
++    if(clientConnections && CL_GetLocalClientConnection(localClientNum)->demoplaying)return;
++#endif
+     char *v1; // eax
+     const char *v2; // eax
+ 
+@@ -4529,6 +4562,9 @@
+                                                 (char *)"",
+                                                 0,
+                                                 "Current recording/playing demo name");
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    _Dvar_RegisterInt("nexo_record_matches",1,0,1,1u,"Save the primary player local MP replay");
++#endif
+     cl_clientDemoUseMemoryBuffer = _Dvar_RegisterBool(
+                                                                      "cl_clientDemoUseMemoryBuffer",
+                                                                      0,
+@@ -4718,10 +4754,18 @@
+     Cmd_AddServerCommandInternal("disconnect", CL_Disconnect_f, &CL_Disconnect_f_VAR_SERVER);
+     Cmd_AddCommandInternal("record", CL_Record_f, &CL_Record_f_VAR);
+     Cmd_AddCommandInternal("stoprecord", CL_StopRecord_f, &CL_StopRecord_f_VAR);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    Cmd_AddCommandInternal("demo", CL_PlayDemo_f, &CL_PlayDemo_f_VAR_0);
++#else
+     Cmd_AddCommandInternal("demo", Cbuf_AddServerText_f, &CL_PlayDemo_f_VAR_0);
+     Cmd_AddServerCommandInternal("demo", CL_PlayDemo_f, &CL_PlayDemo_f_VAR_SERVER_0);
++#endif
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    Cmd_AddCommandInternal("timedemo", CL_PlayDemo_f, &CL_PlayDemo_f_VAR);
++#else
+     Cmd_AddCommandInternal("timedemo", Cbuf_AddServerText_f, &CL_PlayDemo_f_VAR);
+     Cmd_AddServerCommandInternal("timedemo", CL_PlayDemo_f, &CL_PlayDemo_f_VAR_SERVER);
++#endif
+     Cmd_SetAutoComplete("demo", "demos", "dm_7");
+     Cmd_SetAutoComplete("timedemo", "demos", "dm_7");
+     Cmd_AddCommandInternal("toggledemorecording", CL_ToggleDemoRecording_f, &CL_ToggleDemoRecording_f_VAR);
+@@ -4858,23 +4902,29 @@
+         else
+         {
+             localClientNum = 0;
+-            CL_Disconnect(0, 1);
+-            arg = Cmd_Argv(1);
++            char token[68]{};
++            const auto *requested=Cmd_Argv(1);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++            if(!NexoReplay::safeName(requested))return;
++#endif
++            I_strncpyz(token,requested,sizeof token);
++            arg=token;
+             Com_sprintf(extension, 0x20u, ".dm_%d", 7);
+-            if ( I_stricmp(&arg[strlen(arg) - (&extension[strlen(extension) + 1] - &extension[1])], extension) )
++            if ( strlen(arg)<strlen(extension) || I_stricmp(arg+strlen(arg)-strlen(extension),extension) )
+                 Com_sprintf(name, 0x100u, "%s.dm_%d", arg, 7);
+             else
+                 Com_sprintf(name, 0x100u, "%s", arg);
+             FS_SV_FOpenFileRead(name, (char*)"demos", &demofile);
+             if ( !demofile )
+             {
+-                v1 = va("EXE_ERR_NOT_FOUND", name);
+-                Com_Error(ERR_DROP, v1);
++                Com_PrintError(14, "Demo not found: %s\n", name);
++                return;
+             }
++            CL_Disconnect(0, 1);
+             CL_AllocatePerLocalClientMemory();
+             CL_GetLocalClientConnectionState(localClientNum);
+             clc = CL_GetLocalClientConnection(localClientNum);
+-            v2 = Cmd_Argv(1);
++            v2 = arg;
+             I_strncpyz(clc->demoName, v2, 64);
+             Con_Close(localClientNum);
+             //BLOPS_NULLSUB();
+@@ -4885,7 +4935,7 @@
+             v4 = I_stricmp(v3, "timedemo");
+             clc->isTimeDemo = v4 == 0;
+             clc->lastClientArchiveIndex = 0;
+-            v5 = Cmd_Argv(1);
++            v5 = arg;
+             I_strncpyz(cls.servername, v5, 256);
+             Cbuf_ExecuteBuffer(0, 0, (char*)"selectStringTableEntryInDvar mp/didyouknow.csv 0 didyouknow");
+             if ( useFastFile->current.enabled )
+diff --git a/src/client_mp/cl_parse_mp.cpp b/src/client_mp/cl_parse_mp.cpp
+--- a/src/client_mp/cl_parse_mp.cpp
++++ b/src/client_mp/cl_parse_mp.cpp
+@@ -753,6 +753,14 @@
+                 continue;
+             case svc_gamestate:
+                 CL_ParseGamestate(localClientNum, &msgCompressed); // contains newer ops like ropestate, glassstate, etc
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++                // Only the real gamestate opens a file. Connectionless traffic,
++                // link exchange, sign-on and lobby requests never enter it.
++                if(!msgCompressed.overflowed && !msg->overflowed){
++                    extern void BO1_StartLocalReplay(int);
++                    BO1_StartLocalReplay(localClientNum);
++                }
++#endif
+                 continue;
+             case svc_serverCommand:
+                 CL_ParseCommandString(localClientNum, &msgCompressed);

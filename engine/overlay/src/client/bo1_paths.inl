@@ -9,6 +9,7 @@ bool isCheck(const Byte *plain,unsigned n){
     return n==Paths::plainSize && !std::memcmp(plain,checkMagic,sizeof checkMagic);
 }
 bool LinkIce::sendOn(Path path,const Byte *data,unsigned length,uint32_t sequence,bool control){
+    if(relayOnly && path!=Paths::Web)return false;
     if(path==Paths::Web){
         if(!bridge || !bridge->send(control?Bridge::Signal:Bridge::Record,data,length))return false;
     }else{
@@ -36,6 +37,7 @@ bool LinkIce::sendOn(Path path,const Byte *data,unsigned length,uint32_t sequenc
 }
 bool LinkIce::transmit(const Byte *data,unsigned length){
     const auto seq=++serial;
+    if(relayOnly)return sendOn(Paths::Web,data,length,seq,false);
     auto &policy=paths.policy;
     if(!policy.enabled){
         if(bridge && bridge->wantsRelay(direct()) && sendOn(Paths::Web,data,length,seq,false))return true;
@@ -131,7 +133,7 @@ void LinkIce::signal(Path path,bool reply,Paths::ID id,Time now,Dtls &tls){
         return true;
     },&dst);
 }
-bool LinkIce::readSignal(Path path,const Byte *plain,Time now,Dtls &tls){
+bool LinkIce::readSignal(Path path,const Byte *plain,Time arrived,Time now,Dtls &tls){
     if((plain[8]!=1 && plain[8]!=2) || plain[9]!=Byte(!hosting) || plain[10]!=path ||
        plain[11]>1 || plain[20]>2 || plain[27] || getRoomInt(plain+40) || getRoomInt(plain+44))return false;
     const auto id=getRoomInt(plain+12);
@@ -139,14 +141,20 @@ bool LinkIce::readSignal(Path path,const Byte *plain,Time now,Dtls &tls){
     auto &s=policy.q[path];
     if(!id)return false;
     if(plain[8]==2){
-        if(!s.pong(id,now))return false;
+        // The worker timestamps receipt before the game polls its queue.
+        // Don't bill a slow frame to this path or extend a delayed reply.
+        if(!s.pong(id,arrived))return false;
+        policy.answered(path);
+        // Let the next service pass evaluate a newly proven candidate.
+        // Preserve the pause detector and all individual send deadlines.
+        if(path!=policy.active && paths.next>now)paths.next=now;
     }else{
         if(now<s.replyDue)return false;
         s.replyDue=now+25;
     }
     paths.capable=true;
     paths.remoteTurn=plain[11]!=0;
-    for(unsigned k=0;k<Paths::count;++k)policy.q[k].ack(getRoomInt(plain+28+k*4),now);
+    for(unsigned k=0;k<Paths::count;++k)policy.q[k].ack(getRoomInt(plain+28+k*4),arrived);
     const auto generation=getRoomInt(plain+16);
     if(!hosting && generation>paths.generation && (!paths.account || paths.account->loaded))
         startLeg(now,generation);
@@ -161,9 +169,10 @@ bool LinkIce::readSignal(Path path,const Byte *plain,Time now,Dtls &tls){
     return plain[8]==2;
 }
 void LinkIce::updatePaths(Time now,Dtls &tls){
-    if(!paths.created || now<paths.next)return;
-    paths.next=now+10;
+    if(relayOnly || !paths.created || now<paths.next)return;
     auto &policy=paths.policy;
+    if(paths.next && now-paths.next>=230)policy.resume(now);
+    paths.next=now+10;
     auto &leg=paths.leg;
     const bool web=bridge && bridge->ready && bridge->pipe->online;
     const bool udp=direct();
@@ -209,10 +218,8 @@ void LinkIce::updatePaths(Time now,Dtls &tls){
         }
     }
     if(!policy.enabled){
-        Path first=policy.best(now,Paths::None);
+        const Path first=policy.initial(now);
         if(first==Paths::None)return;
-        // Allow the fast direct candidate to finish its first two replies.
-        if(first==Paths::Web && udp && now-paths.created<460)return;
         policy.select(first,now);policy.enabled=true;
     }
     if(policy.q[Paths::Alternate].warm(now,Paths::Alternate))paths.failures=0;
@@ -236,13 +243,26 @@ Delivery verifiedRecord(Endpoint remote,const Byte *wire,unsigned size,const Byt
     if(!(rx.peer==remote) || rx.wire!=wire || rx.length!=size || rx.path==Paths::None)return fallback;
     if(rx.control!=signal)return Delivery::Discard;
     const auto now=Bridge::clockMs();
-    if(now-rx.received>1000)return fallback;
+    if(now<rx.received)return fallback;
+    const auto age=now-rx.received;
     std::lock_guard<std::mutex> guard(routes);
     if(auto p=route(remote);p && p->established && p->paths.created){
-        if(signal)return p->readSignal(rx.path,plain,now,tls)?Delivery::Heartbeat:Delivery::Discard;
+        // Only local queue time counts here, regardless of Internet RTT.
+        // The caller has already authenticated this datagram. Do not mark
+        // an old command as fresh activity after a load or a long frame.
+        if(!signal){
+            p->queuedMax=(std::max)(p->queuedMax,age);
+            if(age>=Bridge::receiveAge && Paths::staleInput(plain,n,age,Bridge::receiveAge,
+                    sharedHost(),gameTransportOwned(),roomHeader(plain,n,zombies))){
+                ++p->expiredInputs;
+                return Delivery::Discard;
+            }
+        }
+        if(age>1000)return fallback;
+        if(signal)return p->readSignal(rx.path,plain,rx.received,now,tls)?Delivery::Heartbeat:Delivery::Discard;
         else if(size>=13 && wire[0]==23){
             auto &s=p->paths.policy.q[rx.path];
-            s.lastReceived=getRoomInt(wire+7);s.lastData=now;
+            s.received(getRoomInt(wire+7),rx.received);
         }
     }
     return fallback;

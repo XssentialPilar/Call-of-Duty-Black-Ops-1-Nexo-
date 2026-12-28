@@ -1,0 +1,122 @@
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -4899,6 +4899,7 @@
+ static int BO1_AaPreview();
+ static int BO1_FilmValue(const itemDef_s *item);
+ static void BO1_SmaaMenu(menuDef_t *menu);
++static void BO1_PlayerRow(menuDef_t *menu);
+ #endif
+ #ifdef KISAK_NX
+ static void UI_NX_RemoveDisplayOptions(menuDef_t *menu);
+@@ -4952,6 +4953,7 @@
+     UI_NX_AddAimAssistOption(menu);
+ #ifdef BO1_LOCAL_MODULES
+     BO1_SmaaMenu(menu);
++    if(!localClientNum && !CL_SplitGuestOwnsMenu())BO1_PlayerRow(menu);
+ #endif
+ #ifdef KISAK_NX
+     UI_NX_AddFrameRateOption(menu);
+@@ -10073,6 +10075,12 @@
+         PROF_SCOPED_RUNTIME_NAME(v7);
+         int nativeItemCount = menu->itemCount;
+         int paintItemCount = nativeItemCount;
++#ifdef BO1_LOCAL_MODULES
++        extern bool BO1_PlayerSettings(menuDef_t *);
++        const bool playerPane=!localClientNum && BO1_PlayerSettings(menu);
++        bool afterPlayer=false;
++        if(playerPane && NexoLan::panel())paintItemCount=0;
++#endif
+ #ifdef KISAK_NX
+         menuDef_t *preview = UI_NX_SettingsPreview(dc, menu, nativeItemCount);
+         paintItemCount = preview ? preview->itemCount : nativeItemCount;
+@@ -10104,6 +10112,20 @@
+             else
+ #endif
+                 item = menu->items[ib];
++#ifdef BO1_LOCAL_MODULES
++            if(item && item->window.name && (!strcmp(item->window.name,"bo1_player") ||
++               !strcmp(item->window.name,"bo1_pad_layout"))){
++                extern void BO1_DrawPlayerButton(itemDef_s *,int);
++                if(!strcmp(item->window.name,"bo1_player"))afterPlayer=true;
++                BO1_DrawPlayerButton(item,dc->contextIndex);
++                continue;
++            }
++            if(playerPane && afterPlayer && item){
++                const auto &r=item->window.rectClient;
++                if((r.x>=-90.f && r.y>=-141.f && r.y<186.f) ||
++                    (r.x< -90.f && r.y>=30.f && r.y<186.f))continue;
++            }
++#endif
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+             if(!localClientNum && NexoLan::panel() && menu->window.name &&
+                (!I_stricmp(menu->window.name,"main_online") || !I_stricmp(menu->window.name,"menu_xboxlive")))
+@@ -14399,6 +14421,7 @@
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+ #include "bo1_smaa.inl"
++#include "bo1_player_row.inl"
+ #endif
+ 
+ void __cdecl UI_AddMenu(int localClientNum, UiContext *dc, menuDef_t *menu, int close)
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1,3 +1,4 @@
++#include <gfx_d3d/filmic/camera_qa.h>
+ #if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
+ #include <client/bo1_zm_end.h>
+ #endif
+@@ -49,6 +50,7 @@
+ #endif
+ 
+ #ifdef BO1_LOCAL_MODULES
++void CL_TestGuestPan(int slot,float degrees);
+ namespace bo1pad {void freeze(); int lanSeats();}
+ extern unsigned splitSoundMarkers;
+ static bool routesChecked;
+@@ -407,6 +409,20 @@
+ namespace bo1pad {
+ #include "bo1_menu_cues.inl"
+ }
++bool BO1_PlayerSettings(menuDef_t *m){
++    return bo1pad::PlayerPage::parent==m && !CL_SplitGuestDrawingMenu() && bo1pad::PlayerPage::active();
++}
++void BO1_DrawPlayerButton(itemDef_s *it,int context){
++    using namespace bo1pad;
++    const auto &r=it->window.rectClient;
++    const bool hot=Window_HasFocus(context,&it->window) && !PlayerPage::active();
++    const auto before=scrPlaceFull;
++    if(paused(0))scrPlaceFull=scrPlaceView[0];
++    box(r.x,r.y,r.w,r.h,hot?1.f:.30f,hot?1.f:0.f);
++    const char *pad=guideRowTitle(it);
++    write(r.x+17,r.y+16,pad?pad:PlayerPage::tr("PLAYER","JUGADOR"),.32f,hot,!pad && PlayerPage::parent==it->parent);
++    scrPlaceFull=before;
++}
+ bool BO1_KeyboardActive(){return bo1pad::Party::editing();}
+ bool BO1_KeyboardChar(int c){
+     // Clipboard shortcuts belong to the private exchange before console,
+@@ -426,6 +442,12 @@
+     if(slot || !BO1_Local() || !Named(event,"action") || !item || !item->parent)return false;
+     const char *parent=item->parent->window.name;
+     const char *id=item->window.name;
++    if(Named(id,"bo1_player")){
++        bo1pad::PlayerPage::open(item->parent);
++        return true;
++    }
++    if(HasAction(item,"open options_gamepad ;")){bo1pad::ensureBindings();return false;}
++    if(Named(id,"bo1_pad_layout")){bo1pad::openGuidePage();return true;}
+     // Play and Online themselves belong to the game. Enter an overlay only
+     // after choosing an actual action from the native flyout or TV menu.
+     if(Named(parent,"menu_xboxlive") || Named(parent,"live_flyout")){
+@@ -2923,7 +2945,11 @@
+             if(!action(nullptr,"open options_new_pc"))return;
+ #endif
+         } else if (step==1) {
+-            if(!Named(name,"options_new_pc"))return;
++            if(!Named(name,"options_new_pc") && !(N4_BackgroundTest() && std::getenv("NEXO_QA_PLAYER") &&
++               (Named(name,"options_controls_new_pc") || Named(name,"options_gamepad"))))return;
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_player_qa.inl"
++#endif
+             BO1_CaptureMenu("settings");
+             if(std::getenv("BO1_QA_GAMEPAD")){
+                 mouse(K_F2);step=40;return;

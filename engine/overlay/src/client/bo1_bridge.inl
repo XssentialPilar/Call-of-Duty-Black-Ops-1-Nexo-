@@ -1,9 +1,6 @@
 // The service is an untrusted byte transport, not a lobby or an identity
 // provider. The normal J-PAKE/DTLS exchange is mandatory over either path.
 namespace Bridge {
-using Token=std::array<Byte,16>;
-constexpr Token zero{};
-constexpr size_t head=22;
 enum Kind : Byte { Challenge=1, Confirm=2, Pulse=3, Record=4, Probe=5, Hint=6, Signal=7 };
 constexpr unsigned probeSize=head+28;
 
@@ -29,7 +26,7 @@ struct Owner {
     std::shared_ptr<Pipe> pipe;
     ~Owner(){close();}
     void close(){if(pipe)pipe->cancel();pipe.reset();}
-    void open(const Byte *id){close();pipe=Pipe::open(id);}
+    void open(const Byte *id,const Token &to=zero){close();pipe=Pipe::open(id,to);}
 };
 struct Keys {
     Secret tx{},rx{};
@@ -112,7 +109,7 @@ struct Peer {
     bool guest(const Byte *id,const Secret &root,const Secret &binding,const Token &random){
         nonce=random;
         if(!keys.setup(binding,false) || !derive(root,"knock",hello))return false;
-        owner.open(id);pipe=owner.pipe;
+        owner.open(id,keys.tag);pipe=owner.pipe;
         return bool(pipe);
     }
     bool accept(Lobby &lobby,const Secret &binding,const std::string &target,const Token &answer){

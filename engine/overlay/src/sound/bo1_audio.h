@@ -2,6 +2,10 @@
 struct snd_play_context;
 namespace PlayerAudio {
 extern thread_local int shotTarget;
+void assignShot(unsigned idx);
+void traceListeners();
+void prepareListeners(unsigned idx,bool enabled);
+void resetListeners();
 bool playShot(const snd_play_context &event);
 struct Item { char name[200]; bool primary; };
 void frame(bool requested,int count);

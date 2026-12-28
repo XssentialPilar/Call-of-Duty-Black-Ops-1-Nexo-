@@ -23,14 +23,13 @@ static void linkPanel(const char *a,const char *b){
     }
     if(link)linkReady=true;
     const auto left=ice::remaining();
-    const float tint[]={NexoLan::zombies?.24f:.12f,NexoLan::zombies?.09f:.19f,NexoLan::zombies?.06f:.25f,.98f};
-    if(auto *window=stock(NexoLan::zombies?"menu_mp_popup_window":"menu_mp_popup_window_small"))
-        UI_DrawHandlePic(&scrPlaceFull,-267,-180,534,356,2,2,tint,window);
-    else box(-267,-180,534,356,.94f);
-    text(-245,-144,es?"ENLACE DE SALA":"ROOM LINK",337,.56f,false,6);
-    text(245,-145,NexoLan::zombies?"NEXO   /   ZM":"NEXO   /   MP",127,.31f,false,0,true);
-    box(-245,-131,490,1,.25f,1);
-    const char *route=changed?(es?"El puerto cambio. Renueva el enlace.":"Port changed. Generate a new link."):
+    modalFrame(-267,-180,534,356);
+    text(-245,-153,es?"ENLACE DE SALA":"ROOM LINK",337,.56f,false,6);
+    text(245,-156,NexoLan::zombies?"NEXO   /   ZM":"NEXO   /   MP",127,.31f,false,0,true);
+    const char *route=ice::bridgeOnly()?
+        (bridge==ice::BridgeState::Listening?(es?"Solo puente cifrado":"Encrypted bridge only"):
+        bridge==ice::BridgeState::Connecting?(es?"Conectando al puente...":"Connecting to bridge..."):
+        (es?"Puente no disponible":"Bridge unavailable")):changed?(es?"El puerto cambio. Renueva el enlace.":"Port changed. Generate a new link."):
         usage.checking?va(es?"Comprobando ruta   %u":"Checking route   %u",usage.checking):
         (usage.direct || usage.turn || usage.web)?
             va("P2P  %u     /     TURN  %u     /     itty.ws  %u",usage.direct,usage.turn,usage.web):
@@ -71,7 +70,7 @@ static void linkPanel(const char *a,const char *b){
     for(int i=0;i<linkRows();i++){
         float y=-2.f+i*20;
         const bool hot=i==focus;
-        box(-245,y,490,18,hot?1.f:.32f,hot?1.f:0.f);
+        box(-245,y,490,18,hot?1.f:.30f,hot?1.f:0.f);
         text(-235,y+14,labels[i],298,.29f,hot);
         if(i==0){
             const char *activity=incoming==ice::Contact::Checking?(es?"Solicitud recibida":"Request received"):
@@ -89,12 +88,12 @@ static void linkPanel(const char *a,const char *b){
                 state==ice::Contact::Failed?(es?"Sin respuesta":"No response"):
                 (es?"Conexion inversa":"Reverse connection"),167,.28f,hot,0,true);
         }
-        if(i==1)text(234,y+14,ice::unlimited()?(es?"<   Sin limite   >":"<   No expiry   >"):
-            (es?"<   1 minuto   >":"<   1 minute   >"),167,.30f,hot,0,true);
+        if(i==1)optionValue(234,y+15,ice::unlimited()?(es?"Sin limite":"No expiry"):
+            (es?"1 minuto":"1 minute"),167,hot);
     }
     if(!advancedLinks){
         box(-245,86,490,1,.18f,1);
-        text(-244,101,usage.configured?"P2P   /   TURN   /   itty.ws":
+        text(-244,101,ice::bridgeOnly()?(es?"SOLO PUENTE   /   itty.ws":"BRIDGE ONLY   /   itty.ws"):usage.configured?"P2P   /   TURN   /   itty.ws":
              (es?"AUTOMATICA   /   P2P + itty.ws":"AUTOMATIC   /   P2P + itty.ws"),488,.26f);
     }
     text(-244,115,!link && (expired || changed) && focus!=4?

@@ -1,0 +1,848 @@
+--- a/src/ui/ui_viewer.h
++++ b/src/ui/ui_viewer.h
+@@ -4,7 +4,7 @@
+ #include <cgame_mp/cg_predict_mp.h>
+ #include <live/live_combatrecord.h>
+ 
+-struct __declspec(align(8)) UIViewer // sizeof=0xA16C0
++struct __declspec(align(8)) UIViewer
+ {                                       // XREF: .data:uiViewer/r
+     enum Mode : __int32
+     {                                       // XREF: UIViewer/r
+@@ -42,8 +42,8 @@
+     };
+     enum //UIViewer::<unnamed_tag> : __int32
+     {
+-        MAX_DOBJ_DRAW        = 0x1,
+-        DOBJ_POOL_SIZE       = 0x1,
++        MAX_DOBJ_DRAW        = 2, // Weapon and isolated attachment highlight.
++        DOBJ_POOL_SIZE       = MAX_DOBJ_DRAW,
+         NUM_CAMERA_OVERRIDES = 0x100,
+     };
+ 
+@@ -211,10 +211,10 @@
+     const dvar_s *drawAttachPoints;     // XREF: UIViewer::DrawDobj::Draw(float,float)+2BB/r
+     UIViewer::State prevState;          // XREF: _dynamic_initializer_for__uiViewer__+D/o
+     float prevSceneOrigin[3];
+-    alignas(DObj) char dobjsBuffer[sizeof(DObj)];   // 124 on x86; a DObj is larger on LP64
+-    DObj *dobjsPool[1];
++    alignas(DObj) char dobjsBuffer[sizeof(DObj) * DOBJ_POOL_SIZE];
++    DObj *dobjsPool[DOBJ_POOL_SIZE];
+     int nextDobj;
+-    UIViewer::DrawDobj drawDobjs[1];    // XREF: UIViewer::GetDObj(int,int)+C/r
++    UIViewer::DrawDobj drawDobjs[MAX_DOBJ_DRAW];    // XREF: UIViewer::GetDObj(int,int)+C/r
+     int nDrawDobjs;
+     int controllerIndex;                // XREF: UIViewer::SetControllerIndexCmd(void)+3/w
+     XAnimTree_s *animTree;
+@@ -288,14 +288,14 @@
+     static void __cdecl SetCameraPosCmd();
+     static void __cdecl ResetCameraCmd();
+     static void __cdecl SetControllerIndexCmd();
+-    static DObj *__cdecl GetDObj(int handle);
++    static DObj *__cdecl GetDObj(unsigned int handle, int localClientNum);
+     void __thiscall Draw(int localClientNum, bool _ingame, unsigned int eyeToRender);
+     void __thiscall SetupStreamer();
+ };
+ 
+ void __cdecl UI_ViewerRotateLeftRepeatEnabled_f();
+ void __cdecl UI_ViewerRotateRightRepeatEnabled_f();
+-void __cdecl ForceLoadWeapon(XAssetHeader header);
++void __cdecl ForceLoadWeapon(XAssetHeader header, void *);
+ void __cdecl UI_ViewerDraw(unsigned int eyeToRender);
+ void __cdecl UI_ViewerShutdown();
+ void __cdecl UI_ViewerCheckStreamer();
+--- a/src/ui/ui_viewer.cpp
++++ b/src/ui/ui_viewer.cpp
+@@ -208,7 +208,7 @@
+             "viewerRotateRightRepeatEnabled",
+             UI_ViewerRotateRightRepeatEnabled_f,
+             &UI_ViewerRotateRightRepeatEnabled_f_VAR);
+-        for ( i = 0; i < 1; ++i )
++        for ( i = 0; i < DOBJ_POOL_SIZE; ++i )
+             this->dobjsPool[i] = (DObj *)&this->dobjsBuffer[sizeof(DObj) * i];
+         StringTable_GetAsset("mp/ui_viewer_camera.csv", (XAssetHeader *)&this->cameraPosTable);
+         StringTable_GetAsset("mp/bodyheadtable.csv", (XAssetHeader *)&this->bodyHeadTable);
+@@ -262,13 +262,13 @@
+         R_InitSceneData(0);
+         this->animTree = 0;
+     }
+-    if ( this->deferredShow )
+-        UIViewer::Show();
+     for ( i = 0; i < 4; ++i )
+         this->playerWeaponHistory[i] = 0;
+     this->nextPlayerWeaponHistory = 0;
+     this->mapLoaded = 1;
+     Dvar_SetBool((dvar_s *)this->loaded, 1);
++    if ( this->deferredShow )
++        UIViewer::Show();
+ }
+ 
+ void __thiscall UIViewer::Show()
+@@ -284,6 +284,7 @@
+         {
+             //UIViewer::SetCameraPos("player", "none", 0);
+             this->SetCameraPos((char*)"player", (char *)"none", false);
++            this->playerCameraName[0] = 0;
+             UIViewer::InitFov();
+             this->mode = MODE_PLAYER_FIRST;
+             //UIViewer::State::Invalidate(&this->prevState);
+@@ -307,10 +308,10 @@
+                     BG_LoadPlayerAnimTypes();
+                     BG_InitWeaponStrings();
+                     this->bgs.AllocXAnim = (void *(__cdecl *)(unsigned int))Hunk_AllocXAnimPrecache;
+-                    this->bgs.GetDObj = (DObj *(__cdecl *)(unsigned int, int))UIViewer::GetDObj;
++                    this->bgs.GetDObj = UIViewer::GetDObj;
+                     this->bgs.Rand = CG_rand;
+                     this->bgs.animData = &this->bgsAnim;
+-                    memset(this->bgs.animData, 0, 0x8D388u);
++                    memset(this->bgs.animData, 0, sizeof(*this->bgs.animData));
+                     //*(unsigned int *)(*((unsigned int *)NtCurrentTeb()->ThreadLocalStoragePointer + _tls_index) + 8) = UIViewer::GetBGS();
+                     ::bgs = UIViewer::GetBGS();
+                     Scr_BeginLoadAnimTrees(SCRIPTINSTANCE_SERVER, 0);
+@@ -332,7 +333,7 @@
+             memset(&this->pmove, 0, sizeof(this->pmove));
+             memset(&this->ps, 0, sizeof(this->ps));
+             this->pmove.ps = &this->ps;
+-            for (i = 0; i < 1; ++i)
++            for (i = 0; i < MAX_DOBJ_DRAW; ++i)
+             {
+                 //UIViewer::DrawDobj::Init(&this->drawDobjs[i]);
+                 this->drawDobjs[i].Init();
+@@ -388,6 +389,7 @@
+             Dvar_SetColor((dvar_s *)r_clearColor2, 1.0, 0.5, 0.0, 1.0);
+             Dvar_SetBool((dvar_s *)r_setFrameBufferAlpha, 0);
+         }
++        FreeDobjs();
+         this->show = 0;
+     }
+ }
+@@ -532,26 +534,29 @@
+ 
+ DObj *__thiscall UIViewer::AllocDobj(unsigned int *entnum)
+ {
+-    signed int v2; // ecx
+-    unsigned __int8 *Entity; // eax
+-    DObj *obj; // [esp+10h] [ebp-4h]
+-
+-    v2 = (this->nextDobj + 1) & 0x80000000;
+-    if ( v2 < 0 )
+-        v2 = 0;
+-    this->nextDobj = v2;
+-    obj = this->dobjsPool[this->nextDobj];
+-    if ( this->ingame )
+-        *entnum = CG_Spawn(0)->nextState.number;
++    // A base weapon and its highlighted part must not alias a DObj or entity.
++    if (!entnum || (unsigned)this->nDrawDobjs >= DOBJ_POOL_SIZE)
++        return nullptr;
++    this->nextDobj = this->nDrawDobjs;
++    DObj *obj = this->dobjsPool[this->nextDobj];
++    if (!obj)
++        return nullptr;
++    if (this->ingame)
++    {
++        centity_s *entity = CG_Spawn(0);
++        if (!entity)
++            return nullptr;
++        *entnum = entity->nextState.number + 1;
++    }
+     else
+-        *entnum = this->nextDobj;
+-    Entity = (unsigned __int8 *)CG_GetEntity(0, *entnum);
+-#ifdef KISAK_SP
+-    memset(Entity, 0, sizeof(centity_s));
+-#else
+-    memset(Entity, 0, 0x328u);
+-#endif
+-    ++*entnum;
++    {
++        centity_s *entity = CG_GetEntity(0, this->nextDobj);
++        if (!entity)
++            return nullptr;
++        memset(entity, 0, sizeof(*entity));
++        entity->nextState.number = this->nextDobj;
++        *entnum = this->nextDobj + 1;
++    }
+     return obj;
+ }
+ 
+@@ -581,16 +586,17 @@
+ 
+ void __thiscall UIViewer::FreeDobjs()
+ {
+-    unsigned __int16 EntNum; // ax
+-    int i; // [esp+4h] [ebp-4h]
+-
+-    if ( this->ingame )
+-    {
+-        for ( i = 0; i < this->nDrawDobjs; ++i )
+-        {
+-            EntNum = DObjGetEntNum(this->drawDobjs[i].dobj);
+-            CG_Free(0, EntNum - 1);
+-        }
++    for (int i = 0; i < this->nDrawDobjs; ++i)
++    {
++        DObj *obj = this->drawDobjs[i].dobj;
++        if (!obj)
++            continue;
++        if (this->ingame)
++            CG_Free(0, DObjGetEntNum(obj) - 1);
++        // The inline pool owns the DObj itself. DObjCreate also allocated
++        // a separate model list and may have registered duplicate bone names.
++        DObjFree(obj);
++        this->drawDobjs[i].dobj = nullptr;
+     }
+     this->nDrawDobjs = 0;
+ }
+@@ -733,7 +739,12 @@
+         //UIViewer::State::Invalidate(&this->prevState);
+         this->prevState.Invalidate();
+     }
+-    if ( weaponParam.weaponIndex != -1 )
++    if (weaponParam.weaponIndex == -1 && this->mode != MODE_COMBAT_RECORD)
++    {
++        FreeDobjs();
++        this->prevState.Invalidate();
++        return;
++    }
+     {
+         isLocked = 0;
+         switch ( this->mode )
+@@ -747,7 +758,13 @@
+                 UIViewer::AddPlayerToScene(&playerParams, &weaponParam, 0);
+                 break;
+             case MODE_EDIT_PLAYER_BODY:
+-                playerParams.bodyIndex = BG_UnlockablesGetAssociatedBody(sharedUiInfo.itemIndex);
++                if (static_cast<unsigned>(sharedUiInfo.itemIndex) < 256u &&
++                    BG_UnlockablesIsItemValidNotNull(sharedUiInfo.itemIndex))
++                {
++                    const int body = BG_UnlockablesGetAssociatedBody(sharedUiInfo.itemIndex);
++                    if (body >= 0)
++                        playerParams.bodyIndex = body;
++                }
+                 UIViewer::AddPlayerToScene(&playerParams, &weaponParam, 0);
+                 break;
+             case MODE_EDIT_PLAYER_FACE_PATTERN:
+@@ -832,11 +849,7 @@
+             memset(&pml, 0, sizeof(pml));
+             pml.msec = (int)(float)(deltaTime * 1000.0);
+             PM_Weapon(&this->pmove, &pml);
+-#ifdef KISAK_SP
+             v6 = &UIViewer::GetPlayerEntity()->clientFlags;
+-#else
+-            v6 = (unsigned int *)((char *)UIViewer::GetPlayerEntity() + 804);
+-#endif
+             *v6 |= 2u;
+             UIViewer::GetPlayerEntity()->nextState.eType = ET_PLAYER;
+             UIViewer::GetPlayerEntity()->nextState.animState.state = this->ps.legsAnim;
+@@ -912,7 +925,7 @@
+         nDraws += v4 != 0;
+     }
+     Dvar_SetBool((dvar_s*)this->streaming, nDraws == 0);
+-    if (this->dumpAnims->current.enabled)
++    if (this->nDrawDobjs > 0 && this->dumpAnims->current.enabled)
+         DObjDisplayAnim(this->drawDobjs[0].dobj, "After DObjInitServerTime\n");
+     if (!this->ingame)
+     {
+@@ -942,9 +955,7 @@
+                 const WeaponVariantDef *wvd,
+                 bool hero)
+ {
+-    UIViewer::PlayerParams playerParams; // [esp+4h] [ebp-10h] BYREF
+-
+-    memset(&playerParams, 255, sizeof(playerParams));
++    UIViewer::PlayerParams playerParams(-1);
+     UIViewer::DrawDobj::Set(&playerParams, weapParam, wvd, hero, 0);
+ }
+ 
+@@ -955,9 +966,8 @@
+                 bool hero,
+                 bool lock)
+ {
+-    this->weaponOptions.i = weapParam->weaponOptions.i;
+-    this->weaponOptions.i = (playerParams->facePatternIndex << 26)
+-                                                | 0x3FFFFFF /* nx-port: decompiled as &objBuf[1758][1] + 3 */ & this->weaponOptions.i;
++    this->weaponOptions.i = (static_cast<unsigned>(playerParams->facePatternIndex) << 26)
++        | (weapParam->weaponOptions.i & 0x03FFFFFFu);
+     this->heroLighting = hero;
+     this->startTime = cls.realtime;
+     this->weaponVariantDef = wvd;
+@@ -1060,85 +1070,50 @@
+ 
+ const WeaponVariantDef *__thiscall UIViewer::GetWeaponVariantDef(const UIViewer::WeaponParams *weapParams)
+ {
+-    char *v4; // [esp+Ch] [ebp-A8h]
+-    char *v6; // [esp+14h] [ebp-A0h]
+-    const char *v7; // [esp+24h] [ebp-90h]
+-    unsigned int v8; // [esp+28h] [ebp-8Ch]
+-    char *v10; // [esp+30h] [ebp-84h]
+-    char v11; // [esp+37h] [ebp-7Dh]
+-    char *v12; // [esp+3Ch] [ebp-78h]
+-    const char *v13; // [esp+40h] [ebp-74h]
+-    const char *ItemAttachmentRef; // [esp+44h] [ebp-70h]
+-    unsigned int i; // [esp+4Ch] [ebp-68h]
+-    const char *weaponRef; // [esp+50h] [ebp-64h]
+-    const char *attachRefs[4]; // [esp+54h] [ebp-60h] BYREF
+-    char weaponDefName[68]; // [esp+64h] [ebp-50h] BYREF
+-    bool isDualWield; // [esp+AFh] [ebp-5h]
+-    int weaponDefIndex; // [esp+B0h] [ebp-4h]
+-
+-    isDualWield = BG_UnlockablesGetItemAttachment(weapParams->weaponIndex, weapParams->attachBottomIndex) == ATTACHMENT_DW;
+-    weaponRef = BG_UnlockablesGetItemRef(weapParams->weaponIndex);
+-    attachRefs[0] = BG_UnlockablesGetItemAttachmentRef(weapParams->weaponIndex, weapParams->attachTopIndex);
+-    if ( isDualWield )
+-        ItemAttachmentRef = 0;
+-    else
+-        ItemAttachmentRef = BG_UnlockablesGetItemAttachmentRef(weapParams->weaponIndex, weapParams->attachBottomIndex);
+-    attachRefs[1] = ItemAttachmentRef;
+-    attachRefs[2] = BG_UnlockablesGetItemAttachmentRef(weapParams->weaponIndex, weapParams->attachTriggerIndex);
+-    attachRefs[3] = BG_UnlockablesGetItemAttachmentRef(weapParams->weaponIndex, weapParams->attachMuzzleIndex);
+-#ifdef KISAK_64BIT
+-    // nx-port: the x86 code found the end of weaponDefName by walking on from
+-    // the last byte of attachRefs[] ((char *)&attachRefs[3] + 3), which only
+-    // works where the 4-byte pointer array sits right before the buffer on the
+-    // stack; here it walked into other memory (crash opening Create-a-Class).
+-    (void)v4; (void)v6; (void)v7; (void)v8; (void)v10; (void)v11; (void)v12; (void)v13;
+-    I_strncpyz(weaponDefName, weaponRef ? weaponRef : "", sizeof(weaponDefName));
+-    if ( isDualWield )
+-        I_strncat(weaponDefName, sizeof(weaponDefName), "dw");
+-    for ( i = 0; i < 4; ++i )
+-    {
+-        if ( attachRefs[i] && I_strcmp(attachRefs[i], "none") )
+-        {
+-            I_strncat(weaponDefName, sizeof(weaponDefName), "_");
+-            I_strncat(weaponDefName, sizeof(weaponDefName), attachRefs[i]);
+-        }
+-    }
+-    I_strncat(weaponDefName, sizeof(weaponDefName), "_mp");
+-#else
+-    v13 = weaponRef;
+-    v12 = weaponDefName;
+-    do
+-    {
+-        v11 = *v13;
+-        *v12++ = *v13++;
+-    }
+-    while ( v11 );
+-    if ( isDualWield )
+-    {
+-        v10 = (char *)&attachRefs[3] + 3;
+-        while ( *++v10 )
+-            ;
+-        strcpy(v10, "dw");
+-    }
+-    for ( i = 0; i < 4; ++i )
+-    {
+-        if ( attachRefs[i] && I_strcmp(attachRefs[i], "none") )
+-        {
+-            v7 = va("_%s", attachRefs[i]);
+-            v8 = (unsigned int)&v7[strlen(v7) + 1];
+-            v6 = (char *)&attachRefs[3] + 3;
+-            while ( *++v6 )
+-                ;
+-            memcpy(v6, v7, v8 - (unsigned int)v7);
+-        }
+-    }
+-    v4 = (char *)&attachRefs[3] + 3;
+-    while ( *++v4 )
+-        ;
+-    strcpy(v4, "_mp");
+-#endif
+-    weaponDefIndex = BG_GetWeaponIndexForName(weaponDefName, 0);
+-    return BG_GetWeaponVariantDef(weaponDefIndex);
++    if (!weapParams || static_cast<unsigned>(weapParams->weaponIndex) >= 256u ||
++        !BG_UnlockablesIsItemValidNotNull(weapParams->weaponIndex))
++        return nullptr;
++    const int weapon = weapParams->weaponIndex;
++    const itemInfo_t *info = BG_UnlockablesGetItemInfo(weapon);
++    if (!info || !info->reference || !*info->reference)
++        return nullptr;
++    const int slots[] = {weapParams->attachTopIndex, weapParams->attachBottomIndex,
++                         weapParams->attachTriggerIndex, weapParams->attachMuzzleIndex};
++    for (int slot : slots)
++    {
++        if (slot < 0 || (slot && slot >= info->numAttachments[0]))
++            return nullptr;
++    }
++
++    // Never walk past the attachment pointer array to find a different
++    // local variable. Stack layout changes with compiler, target and flags.
++    char name[68] = {};
++    size_t used = 0;
++    auto append = [&](const char *part) {
++        const size_t count = strlen(part);
++        if (count >= sizeof(name) - used)
++            return false;
++        memcpy(name + used, part, count + 1);
++        used += count;
++        return true;
++    };
++    const bool dual = BG_UnlockablesGetItemAttachment(weapon, slots[1]) == ATTACHMENT_DW;
++    if (!append(info->reference) || (dual && !append("dw")))
++        return nullptr;
++    for (int i = 0; i < 4; ++i)
++    {
++        if (!slots[i] || (dual && i == 1))
++            continue;
++        const char *part = BG_UnlockablesGetItemAttachmentRef(weapon, slots[i]);
++        if (!part || !*part)
++            return nullptr;
++        if (I_strcmp(part, "none") && (!append("_") || !append(part)))
++            return nullptr;
++    }
++    if (!append("_mp"))
++        return nullptr;
++    const int index = BG_GetWeaponIndexForName(name, 0);
++    return index > 0 ? BG_GetWeaponVariantDef(index) : nullptr;
+ }
+ 
+ const WeaponVariantDef *__thiscall UIViewer::AddWeaponXmodel(
+@@ -1167,7 +1142,7 @@
+     weaponDef = weaponVariantDef->weapDef;
+     if ( world )
+     {
+-        if ( weaponDef && *weaponDef->worldModel )
++        if ( weaponDef && weaponDef->worldModel && *weaponDef->worldModel )
+             v6 = *weaponDef->worldModel;
+         else
+             v6 = 0;
+@@ -1175,7 +1150,7 @@
+     }
+     else
+     {
+-        if ( weaponDef && *weaponDef->gunXModel )
++        if ( weaponDef && weaponDef->gunXModel && *weaponDef->gunXModel )
+             v5 = *weaponDef->gunXModel;
+         else
+             v5 = 0;
+@@ -1198,6 +1173,9 @@
+     unsigned __int8 boneIndex; // [esp+7h] [ebp-5h] BYREF
+     int tagIndex; // [esp+8h] [ebp-4h]
+ 
++    if (!weapon || !weapon->hideTags ||
++        (dualWield && (!weapon->weapDef || !weapon->weapDef->worldModel || !weapon->weapDef->worldModel[0])))
++        return;
+     for ( tagIndex = 0; tagIndex < 32 && weapon->hideTags[tagIndex]; ++tagIndex )
+     {
+         boneIndex = -2;
+@@ -1205,7 +1183,7 @@
+         {
+             if ( !DObjGetModelBoneIndex(
+                             dobj,
+-                            **(const char ***)weapon->weapDef->worldModel,
++                            weapon->weapDef->worldModel[0]->name,
+                             weapon->hideTags[tagIndex],
+                             &boneIndex) )
+                 continue;
+@@ -1248,6 +1226,18 @@
+         if ( DObjGetBoneIndex(dobj, hideTags[tagIndex], &boneIndex, -1) )
+             partBits[(int)boneIndex >> 5] &= ~(0x80000000 >> (boneIndex & 0x1F));
+     }
++}
++
++// bodyheadtable.csv: part type in column 1, unlockable reference in
++// column 2, then one XModel column per faction.
++static constexpr int FIRST_FACTION_MODEL = 3;
++
++static XModel *ViewerFindModel(const char *name)
++{
++    if (!name || !*name)
++        return nullptr;
++    XModel *model = DB_FindXAssetHeader(ASSET_TYPE_XMODEL, (char *)name, false, 0).model;
++    return model && !DB_IsXAssetDefault(ASSET_TYPE_XMODEL, name) ? model : nullptr;
+ }
+ 
+ char __thiscall UIViewer::AddBodyPart(
+@@ -1256,56 +1246,21 @@
+                 DObjModel_s *dobjModel,
+                 const char *bone)
+ {
+-    const char *Faction; // eax
+-    const char *v6; // eax
+-    const char *v7; // eax
+-    unsigned __int16 String; // [esp+0h] [ebp-1Ch]
+-    XModel *xmodel; // [esp+Ch] [ebp-10h]
+-    const char *partModelName; // [esp+10h] [ebp-Ch]
+-    int column; // [esp+14h] [ebp-8h]
+-    int factionsRow; // [esp+18h] [ebp-4h]
+-
+-    factionsRow = StringTable_LookupRowNumForValue(this->bodyHeadTable, 1, "factions");
+-    if ( factionsRow == -1
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\ui\\ui_viewer.cpp",
+-                    1502,
+-                    0,
+-                    "%s\n\t%s",
+-                    "factionsRow != STRINGTABLE_ROW_NOT_FOUND",
+-                    "factions not found in table") )
+-    {
+-        __debugbreak();
+-    }
+-    Faction = UIViewer::GetFaction();
+-    column = StringTable_LookupColumnNumForValue(this->bodyHeadTable, factionsRow, Faction);
+-    if ( column == -1 )
+-    {
+-        v6 = UIViewer::GetFaction();
+-        v7 = va("faction '%s' not found in table", v6);
+-        if ( !Assert_MyHandler(
+-                        "C:\\projects_pc\\cod\\codsrc\\src\\ui\\ui_viewer.cpp",
+-                        1505,
+-                        0,
+-                        "%s\n\t%s",
+-                        "column != STRINGTABLE_ROW_NOT_FOUND",
+-                        v7) )
+-            __debugbreak();
+-    }
+-    partModelName = StringTable_Lookup(this->bodyHeadTable, 1, partType, 2, partName, column);
+-    if ( !partModelName )
++    if (!this->bodyHeadTable || !partName || !*partName)
+         return 0;
+-    if ( !*partModelName )
++    const int factionsRow = StringTable_LookupRowNumForValue(this->bodyHeadTable, 1, "factions");
++    const char *faction = GetFaction();
++    if (factionsRow < 0 || !faction || !*faction)
+         return 0;
+-    xmodel = DB_FindXAssetHeader(ASSET_TYPE_XMODEL, (char*)partModelName, 1, -1).model;
+-    if ( !xmodel )
++    const int column = StringTable_LookupColumnNumForValue(this->bodyHeadTable, factionsRow, faction);
++    if (column < FIRST_FACTION_MODEL)
++        return 0;
++    const char *name = StringTable_Lookup(this->bodyHeadTable, 1, partType, 2, partName, column);
++    XModel *xmodel = ViewerFindModel(name);
++    if (!xmodel)
+         return 0;
+     dobjModel->model = xmodel;
+-    if ( bone )
+-        String = SL_FindString(bone, SCRIPTINSTANCE_SERVER);
+-    else
+-        String = 0;
+-    dobjModel->boneName = String;
++    dobjModel->boneName = bone ? SL_FindString(bone, SCRIPTINSTANCE_SERVER) : 0;
+     dobjModel->ignoreCollision = 1;
+     return 1;
+ }
+@@ -1333,17 +1288,16 @@
+     unsigned int partBits[5]; // [esp+20h] [ebp-114h] BYREF
+     DObjModel_s dobjModels[32]; // [esp+34h] [ebp-100h] BYREF
+ 
+-    if ( !weaponVariantDef
+-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\ui\\ui_viewer.cpp", 1527, 0, "%s", "weaponVariantDef") )
+-    {
+-        __debugbreak();
+-    }
+-    UIViewer::FreeDobjs();
++    FreeDobjs();
++    if (!weaponVariantDef || !weaponVariantDef->weapDef ||
++        static_cast<unsigned>(playerParams->bodyIndex) >= 256u)
++        return;
+     ItemRef = BG_UnlockablesGetItemRef(playerParams->bodyIndex);
+     numModels = 1;
+     if ( UIViewer::AddBodyPart(ItemRef, "body", dobjModels, 0) )
+     {
+-        v6 = BG_UnlockablesGetItemRef(playerParams->headIndex);
++        v6 = static_cast<unsigned>(playerParams->headIndex) < 256u
++            ? BG_UnlockablesGetItemRef(playerParams->headIndex) : nullptr;
+         if ( UIViewer::AddBodyPart(v6, "headgear", &dobjModels[1], "J_HEAD") )
+         {
+             v7 = BG_UnlockablesGetItemRef(playerParams->bodyIndex);
+@@ -1353,7 +1307,7 @@
+         }
+         else
+         {
+-            v8 = BG_UnlockablesGetItemRef(playerParams->headIndex);
++            v8 = v6;
+             if ( UIViewer::AddBodyPart(v8, "head", &dobjModels[1], "J_HEAD") )
+             {
+                 numModels = 2;
+@@ -1383,6 +1337,8 @@
+             }
+         }
+         dobj = UIViewer::AllocDobj(&entnum);
++        if (!dobj)
++            return;
+         v13 = entnum;
+         AnimTree = UIViewer::GetAnimTree();
+         DObjCreateExt(dobjModels, numModels, AnimTree, (unsigned __int8 *)dobj, v13, 0, 1, 0);
+@@ -1429,11 +1385,7 @@
+         WeaponIndexForName = BG_GetWeaponIndexForName((char *)weaponVariantDef->szInternalName, 0);
+         AssignToSmallerType<unsigned short>(&this->ps.weapon, WeaponIndexForName);
+         UIViewer::GetPlayerEntity()->nextState.weapon = this->ps.weapon;
+-#ifdef KISAK_SP
+         v3 = &UIViewer::GetPlayerEntity()->clientFlags;
+-#else
+-        v3 = (unsigned int *)((char *)UIViewer::GetPlayerEntity() + 804);
+-#endif
+         *v3 |= 2u;
+         UIViewer::GetPlayerEntity()->nextState.eType = ET_PLAYER;
+         BG_SetConditionBit(0, 1, weaponVariantDef->weapDef->weapClass);
+@@ -1469,12 +1421,6 @@
+     const WeaponVariantDef *weapVarDef2; // eax
+     const WeaponVariantDef *v6; // eax
+     char v7; // al
+-    char v8; // al
+-    char *playerCameraName; // [esp+10h] [ebp-ACh]
+-    char *integer; // [esp+14h] [ebp-A8h]
+-    char v11; // [esp+33h] [ebp-89h]
+-    char *v12; // [esp+38h] [ebp-84h]
+-    const char *v13; // [esp+3Ch] [ebp-80h]
+     const char *Faction; // [esp+50h] [ebp-6Ch]
+     unsigned __int16 newWeapon; // [esp+54h] [ebp-68h]
+     const WeaponVariantDef *wepVariantDef; // [esp+58h] [ebp-64h]
+@@ -1483,17 +1429,11 @@
+     bool updated; // [esp+BBh] [ebp-1h]
+ 
+     Faction = UIViewer::GetFaction();
+-    memset(&state, 0, 36);
++    state.mode = MODE_PLAYER;
+     state.playerParams = *playerParams;
+     memcpy(&state.weaponParams, weapParams, sizeof(state.weaponParams));
+     state.locked = locked;
+-    v13 = Faction;
+-    v12 = state.faction;
+-    do
+-    {
+-        v11 = *v13;
+-        *v12++ = *v13++;
+-    } while (v11);
++    I_strncpyz(state.faction, Faction ? Faction : "", sizeof(state.faction));
+     animate = this->prevState.mode == 0;
+     updated = 0;
+ 
+@@ -1501,10 +1441,15 @@
+     if (state != &this->prevState)
+     {
+         wepVariantDef = UIViewer::GetWeaponVariantDef(weapParams);
+-        if (wepVariantDef)
++        if (!wepVariantDef || !wepVariantDef->weapDef)
++        {
++            FreeDobjs();
++            this->prevState.Invalidate();
++            return;
++        }
+         {
+             newWeapon = BG_GetWeaponIndexForName(wepVariantDef->szInternalName, 0);
+-            this->pmove.cmd.weapon = BG_GetWeaponIndexForName(wepVariantDef->szInternalName, 0);
++            this->pmove.cmd.weapon = newWeapon;
+             this->ps.weapon = this->pmove.cmd.weapon;
+             if (!this->prevState.mode && newWeapon == this->currentPlayerWeapon)
+             {
+@@ -1515,6 +1460,11 @@
+             {
+                 UIViewer::UpdatePlayerDObj(playerParams, wepVariantDef, weapParams, locked);
+                 UIViewer::UpdatePlayerAnim(wepVariantDef);
++            }
++            if (!this->nDrawDobjs)
++            {
++                this->prevState.Invalidate();
++                return;
+             }
+             if (!BG_PlayerHasWeapon(&this->ps, this->pmove.cmd.weapon))
+             {
+@@ -1536,7 +1486,7 @@
+         v6 = BG_GetWeaponVariantDef(this->ps.weapon);
+         UIViewer::UpdatePlayerAnim(v6);
+     }
+-    if (strcmp(this->playerCameraName, this->playerCameraDvar->current.string))
++    if (!*this->playerCameraName || strcmp(this->playerCameraName, this->playerCameraDvar->current.string))
+     {
+         if (this->ingame)
+             v7 = UIViewer::SetCameraPos((char*)this->playerCameraDvar->current.string, (char*)"ingame", animate);
+@@ -1547,13 +1497,7 @@
+             Dvar_SetString((dvar_s*)this->playerCameraDvar, "player");
+             UIViewer::SetCameraPos((char *)this->playerCameraDvar->current.string, (char *)"none", animate);
+         }
+-        integer = (char*)this->playerCameraDvar->current.string;
+-        playerCameraName = this->playerCameraName;
+-        do
+-        {
+-            v8 = *integer;
+-            *playerCameraName++ = *integer++;
+-        } while (v8);
++        I_strncpyz(this->playerCameraName, this->playerCameraDvar->current.string, sizeof(this->playerCameraName));
+     }
+ }
+ 
+@@ -1655,7 +1599,6 @@
+     UIViewer::Mode v9; // [esp+3Ch] [ebp-22Ch]
+     float *v10; // [esp+40h] [ebp-228h]
+     const DvarValue *v11; // [esp+44h] [ebp-224h]
+-    UIViewer::Mode v12; // [esp+48h] [ebp-220h]
+     float *origin; // [esp+4Ch] [ebp-21Ch]
+     const DvarValue *p_current; // [esp+50h] [ebp-218h]
+     UIViewer::Mode mode; // [esp+54h] [ebp-214h]
+@@ -1668,7 +1611,7 @@
+     bool found; // [esp+8Fh] [ebp-1D9h]
+     int baseTagIndex; // [esp+90h] [ebp-1D8h]
+     const WeaponVariantDef *baseWeaponVariantDef; // [esp+94h] [ebp-1D4h]
+-    int numAttachmentTags; // [esp+98h] [ebp-1D0h]
++    int numAttachmentTags = 0; // [esp+98h] [ebp-1D0h]
+     DObj *dobj; // [esp+9Ch] [ebp-1CCh]
+     unsigned __int16 attachmentTags[34]; // [esp+A0h] [ebp-1C8h] BYREF
+     int numModels; // [esp+E4h] [ebp-184h]
+@@ -1688,11 +1631,21 @@
+     if ( state != &this->prevState )
+     {
+         UIViewer::FreeDobjs();
++        // Returning to a player preview must reselect its camera even if the
++        // playerCamera dvar didn't change while the weapon filled the view.
++        this->playerCameraName[0] = 0;
+         weaponVariantDef = UIViewer::AddWeaponXmodel(weapParams, dobjModels, 1);
++        if (!weaponVariantDef)
++            this->prevState.Invalidate();
+         numModels = 1;
+         if ( weaponVariantDef )
+         {
+             dobj = UIViewer::AllocDobj(&entnum);
++            if (!dobj)
++            {
++                this->prevState.Invalidate();
++                return;
++            }
+             DObjCreate(dobjModels, numModels, 0, (unsigned __int8 *)dobj, entnum);
+             memset(partBits, 0, sizeof(partBits));
+             UIViewer::HideWeaponTags(dobj, weaponVariantDef, partBits, 0);
+@@ -1703,12 +1656,12 @@
+                 || mode == MODE_EDIT_ATTACHMENT_MUZZLE )
+             {
+                 baseWeaponVariantDef = UIViewer::GetWeaponVariantDef(baseWeapParams);
+-                numAttachmentTags = 0;
+-                memset(attachmentTags, 0, 0x40u);
+-                for ( baseTagIndex = 0; baseTagIndex < 32 && baseWeaponVariantDef->hideTags[baseTagIndex]; ++baseTagIndex )
++                memset(attachmentTags, 0, sizeof(attachmentTags));
++                for (baseTagIndex = 0; baseWeaponVariantDef && baseWeaponVariantDef->hideTags &&
++                     baseTagIndex < 32 && baseWeaponVariantDef->hideTags[baseTagIndex]; ++baseTagIndex)
+                 {
+                     found = 0;
+-                    for ( tagIndex = 0; tagIndex < 32 && weaponVariantDef->hideTags[tagIndex]; ++tagIndex )
++                    for (tagIndex = 0; weaponVariantDef->hideTags && tagIndex < 32 && weaponVariantDef->hideTags[tagIndex]; ++tagIndex)
+                     {
+                         if ( weaponVariantDef->hideTags[tagIndex] == baseWeaponVariantDef->hideTags[baseTagIndex] )
+                         {
+@@ -1737,13 +1690,15 @@
+             //UIViewer::DrawDobj::Set(&this->drawDobjs[this->nDrawDobjs], weapParams, weaponVariantDef, 0);
+             this->drawDobjs[this->nDrawDobjs].Set(weapParams, weaponVariantDef, 0);
+             ++this->nDrawDobjs;
+-            v12 = this->mode;
+-            if ( v12 == MODE_EDIT_ATTACHMENT_TOP
+-                || v12 == MODE_EDIT_ATTACHMENT_BOTTOM
+-                || v12 == MODE_EDIT_ATTACHMENT_TRIGGER
+-                || v12 == MODE_EDIT_ATTACHMENT_MUZZLE )
++            if (numAttachmentTags > 0)
+             {
+                 buf = (unsigned __int8 *)UIViewer::AllocDobj(&v19);
++                if (!buf)
++                {
++                    FreeDobjs();
++                    this->prevState.Invalidate();
++                    return;
++                }
+                 DObjCreate(dobjModels, numModels, 0, buf, v19);
+                 memset(v20, 255, sizeof(v20));
+                 UIViewer::UnhideWeaponTags((DObj *)buf, attachmentTags, v20);
+@@ -1808,15 +1763,14 @@
+ {
+     long double v3; // st7
+     char str[256]; // [esp+1Ch] [ebp-130h] BYREF
+-    int MAX_STRING; // [esp+120h] [ebp-2Ch]
+     float at[3]; // [esp+124h] [ebp-28h] BYREF
+     float vals[5]; // [esp+130h] [ebp-1Ch]
+     const char *s; // [esp+144h] [ebp-8h]
+     int i; // [esp+148h] [ebp-4h]
+ 
+-    MAX_STRING = 256;
+-    strncpy(str, string, 0x100u);
+-    str[255] = 0;
++    if (!string || !*string)
++        return 0;
++    I_strncpyz(str, string, sizeof(str));
+     s = strtok(str, " ,");
+     for ( i = 0; i < 5 && s; ++i )
+     {
+@@ -1840,8 +1794,12 @@
+     int i; // [esp+30h] [ebp-8h]
+     int attachmentsRow; // [esp+34h] [ebp-4h]
+ 
+-    strncpy(this->lastCameraWeapon, weapon, 0x20u);
+-    strncpy(this->lastCameraAttachment, attachment, 0x20u);
++    if (!weapon || !attachment || !this->cameraPosTable)
++        return 0;
++    if (weapon != this->lastCameraWeapon)
++        I_strncpyz(this->lastCameraWeapon, weapon, sizeof(this->lastCameraWeapon));
++    if (attachment != this->lastCameraAttachment)
++        I_strncpyz(this->lastCameraAttachment, attachment, sizeof(this->lastCameraAttachment));
+     for ( i = 0; i < this->nCameraOverrides; ++i )
+     {
+         if ( !strcmp(this->cameraOverrides[i].weapon, weapon) && !strcmp(this->cameraOverrides[i].attachment, attachment) )
+@@ -1953,9 +1911,9 @@
+     uiViewer.controllerIndex = 0;
+ }
+ 
+-DObj *__cdecl UIViewer::GetDObj(int handle)
+-{
+-    return uiViewer.drawDobjs[handle].dobj;
++DObj *__cdecl UIViewer::GetDObj(unsigned int handle, int)
++{
++    return handle < (unsigned)uiViewer.nDrawDobjs ? uiViewer.drawDobjs[handle].dobj : nullptr;
+ }
+ 
+ void __thiscall UIViewer::Draw(int localClientNum, bool _ingame, unsigned int eyeToRender)
+@@ -1990,24 +1948,25 @@
+     int row; // [esp+1Ch] [ebp-8h]
+     int col; // [esp+20h] [ebp-4h]
+ 
+-    if ( this->inited && !this->streamerInited && Sys_IsDatabaseReady2() && DB_IsZoneLoaded("ui_viewer_mp") )
++    if ( this->inited && this->bodyHeadTable && !this->streamerInited && Sys_IsDatabaseReady2() && DB_IsZoneLoaded("ui_viewer_mp") )
+     {
+         GC_InitWeaponOptions();
+         R_StreamSetUIConfig(1);
+         rowCount = StringTable_RowCount(this->bodyHeadTable);
+         colCount = StringTable_ColumnCount(this->bodyHeadTable);
+-        DB_EnumXAssets(ASSET_TYPE_WEAPON, (void (__cdecl *)(XAssetHeader, void *))ForceLoadWeapon, 0, 0);
++        DB_EnumXAssets(ASSET_TYPE_WEAPON, ForceLoadWeapon, 0, 0);
+         for ( row = 0; row < rowCount; ++row )
+         {
+             partType = StringTable_GetColumnValueForRow(this->bodyHeadTable, row, 1);
+-            if ( !I_stricmp(partType, "body") || !I_stricmp(partType, "head_naked") )
++            if (partType && (!I_stricmp(partType, "body") || !I_stricmp(partType, "head_naked") ||
++                             !I_stricmp(partType, "head") || !I_stricmp(partType, "headgear")))
+             {
+-                for ( col = 2; col < colCount; ++col )
++                for ( col = FIRST_FACTION_MODEL; col < colCount; ++col )
+                 {
+                     modelName = StringTable_GetColumnValueForRow(this->bodyHeadTable, row, col);
+                     if ( modelName && *modelName )
+                     {
+-                        model = DB_FindXAssetHeader(ASSET_TYPE_XMODEL, (char*)modelName, 1, -1).model;
++                        model = ViewerFindModel(modelName);
+                         if ( model )
+                             R_Stream_ForceLoadModel(model, 0);
+                     }
+@@ -2018,20 +1977,15 @@
+     }
+ }
+ 
+-void __cdecl ForceLoadWeapon(XAssetHeader header)
+-{
+-    WeaponDef *weaponDef; // [esp+4h] [ebp-4h]
+-
+-    if ( !header.xmodelPieces
+-        && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\ui\\ui_viewer.cpp", 2143, 0, "%s", "variantDef") )
+-    {
+-        __debugbreak();
+-    }
+-    weaponDef = (WeaponDef *)header.xmodelPieces->pieces;
+-    if ( *weaponDef->gunXModel )
+-        R_Stream_ForceLoadModel(*weaponDef->gunXModel, 0);
+-    if ( *weaponDef->worldModel )
+-        R_Stream_ForceLoadModel(*weaponDef->worldModel, 0);
++void __cdecl ForceLoadWeapon(XAssetHeader header, void *)
++{
++    const WeaponDef *def = header.weapon ? header.weapon->weapDef : nullptr;
++    if (!def)
++        return;
++    if (def->gunXModel && def->gunXModel[0])
++        R_Stream_ForceLoadModel(def->gunXModel[0], 0);
++    if (def->worldModel && def->worldModel[0])
++        R_Stream_ForceLoadModel(def->worldModel[0], 0);
+ }
+ 
+ void __cdecl UI_ViewerDraw(unsigned int eyeToRender)

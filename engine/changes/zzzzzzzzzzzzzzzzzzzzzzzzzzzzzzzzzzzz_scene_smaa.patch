@@ -1,0 +1,133 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1344,6 +1344,9 @@
+                 BO1_Trace(NexoLan::accepting()?"LAN playing accepting joins":"LAN playing refusing joins");
+                 reported=true;
+             }
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_scene_smaa_qa.inl"
++#endif
+             static unsigned frames=0,snapshots=0,sampled=0;
+             static bool checkedActive=false;
+ #if defined(KISAK_MP)
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -1104,6 +1104,9 @@
+         return MINIMUM_Z_NEAR;
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++namespace NexoSmaa { void tag(const GfxBackEndData *, int, int); }
++#endif
+ void __cdecl R_SetupViewProjectionMatrices(GfxViewParms *viewParms, bool offsetmatrix)
+ {
+     if ( rg.renderHiResShot && rg.hiResShotTiles > 0 && offsetmatrix )
+@@ -3888,6 +3891,9 @@
+     frontEndDataOut->viewInfoIndex = viewInfoIndex;
+     viewInfo = &frontEndDataOut->viewInfo[viewInfoIndex];
+     viewInfo->hasCmdBuf = viewInfoIndex == 0;
++#ifdef BO1_LOCAL_MODULES
++    NexoSmaa::tag(frontEndDataOut,viewInfoIndex,sharedGuestView?N4_Slot():0);
++#endif
+ 
+     if (!viewInfoIndex)
+         SplitShadows::frame(frontEndDataOut).ready = 0;
+--- a/src/gfx_d3d/r_dvars.cpp
++++ b/src/gfx_d3d/r_dvars.cpp
+@@ -587,8 +587,14 @@
+ 
+ 
+ 
++#ifdef BO1_LOCAL_MODULES
++namespace NexoSmaa { void registerOptions(); }
++#endif
+ void __cdecl R_RegisterDvars()
+ {
++#ifdef BO1_LOCAL_MODULES
++    NexoSmaa::registerOptions();
++#endif
+     int value; // eax
+     signed int i; // [esp+20h] [ebp-4h]
+ 
+--- a/src/gfx_d3d/r_init.cpp
++++ b/src/gfx_d3d/r_init.cpp
+@@ -257,9 +257,13 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_screens.h>
+ #endif
++#ifdef BO1_LOCAL_MODULES
++namespace NexoSmaa { void shutdown(); }
++#endif
+ void __cdecl R_ReleaseForShutdownOrReset()
+ {
+ #ifdef BO1_LOCAL_MODULES
++    NexoSmaa::shutdown();
+     PlayerDisplay::detach();
+     desktopSync=false;
+     releaseOutput();
+--- a/src/gfx_d3d/rb_backend.cpp
++++ b/src/gfx_d3d/rb_backend.cpp
+@@ -4972,7 +4972,11 @@
+         {
+ #if defined(KISAK_EXPERIMENTAL_SPLITSCREEN) && !defined(KISAK_NX)
+             extern void N4_Capture(IDirect3DSwapChain9 *, int);
+-            N4_Capture(dx.windows[dx.targetWindowIndex].swapChain, n4FinishedViews);
++#ifdef BO1_LOCAL_MODULES
++            if (dx.targetWindowIndex!=0 || !BO1_Local() || !PlayerDisplay::capturePrimary() ||
++                BO1_Closing() || BO1_ParkedMenu() || BO1_Standby())
++#endif
++                N4_Capture(dx.windows[dx.targetWindowIndex].swapChain, n4FinishedViews);
+             n4FinishedViews = 0;
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+--- a/src/gfx_d3d/rb_draw3d.cpp
++++ b/src/gfx_d3d/rb_draw3d.cpp
+@@ -25,6 +25,9 @@
+ #include "r_wind.h"
+ #include "rb_postfx.h"
+ #include "r_extracam.h"
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_scene_smaa.inl"
++#endif
+ 
+ float r_cloudArea[4] = { 0.0, 0.0, 1.0e7, 0.0 };
+ 
+@@ -648,6 +651,16 @@
+     SplitShadows::trace(data,viewInfo,sun,dx.sunShadowmapSize);
+ #endif
+   }
++#ifdef BO1_LOCAL_MODULES
++  NexoSmaa::Pass smaa(viewInfo,data);
++  for (int sample=0;sample<smaa.count;++sample)
++  {
++    smaa.offset(sample);
++#ifdef NX_DXVK
++    if (sample && g_nxIntZDepthBuffer)
++      R_UnbindImage(&gfxCmdBufState,gfxRenderTargets[R_RENDERTARGET_FLOAT_Z].image);
++#endif
++#endif
+   needsDepthPrepass = !isMissileCam;
+   whichToClearForScene = 7;
+   R_InitContext(data, &cmdBuf);
+@@ -771,6 +784,11 @@
+     R_InitContext(data, &cmdBuf);
+     R_DrawDecal(viewInfo, &cmdBuf, 0);
+   }
++#ifdef BO1_LOCAL_MODULES
++    if (smaa.v && tess.indexCount) RB_EndTessSurface();
++    smaa.complete(sample);
++  }
++#endif
+   if ( viewInfo->isRenderingFullScreen != isRenderingFullScreen
+     && !Assert_MyHandler(
+           "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\rb_draw3d.cpp",
+@@ -857,6 +875,9 @@
+     RB_EndSceneRendering(gfxCmdBufContext, &viewInfo->input, viewInfo);
+   if ( applyPostFX )
+     RB_StandardPostEffects(viewInfo);
++#ifdef BO1_LOCAL_MODULES
++  if (smaa.restore) viewInfo->cullViewInfo.viewParms=smaa.original;
++#endif
+   if ( !isRenderingFullScreen && !isMissileCam )
+     viewInfo->cullViewInfo.sceneViewport = oldSceneViewport;
+ }

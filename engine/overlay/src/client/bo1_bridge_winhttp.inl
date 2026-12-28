@@ -41,7 +41,8 @@
         if(status!=101 || stop)return;
 
         // Keep send and receive storage alive through HANDLE_CLOSING.
-        std::string message,send;
+        Frame message;
+        std::string send;
         std::array<char,16384> block{};
         Operation socket(wake);
         if(!socket.closed || !socket.attach(WinHttpWebSocketCompleteUpgrade(h,reinterpret_cast<DWORD_PTR>(&socket))))return;
@@ -66,14 +67,8 @@
                        (code==1008 || code==1009 || code==1013 || code>=4000))denied=true;
                     break;
                 }
-                if(record.dwBytesTransferred>block.size() ||
-                   (record.eBufferType!=WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE &&
-                    record.eBufferType!=WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE) ||
-                   message.size()+record.dwBytesTransferred>maxText)break;
-                message.append(block.data(),record.dwBytesTransferred);
-                if(record.eBufferType==WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE){
-                    consume(message);message.clear();
-                }
+                if(!message.append(record,block.data(),block.size(),
+                                   [this](const std::string &text){consume(text);}))break;
             }
             if(!reading && !drain){
                 reading=true;
@@ -127,10 +122,7 @@
             self.online=false;
             if(self.stop)break;
             self.failed=true;
-            {
-                std::lock_guard<std::mutex> guard(self.lock);
-                self.out.clear();self.outgoing=0;
-            }
+            self.resetQueues();
             if(self.denied)break;
             if(GetTickCount64()-start>12000)delay=1200;
             const auto resume=GetTickCount64()+delay+(GetTickCount()%311);
@@ -142,8 +134,11 @@
             }
         }
     }
-    static std::shared_ptr<Pipe> open(const Byte *id){
-#ifdef NEXO_TEST_KEY
+    static std::shared_ptr<Pipe> open(const Byte *id,const Token &to=zero){
+#if defined(NEXO_TEST_KEY) && defined(NEXO_TEST_MEMORY_PIPE)
+        // In-memory regression fixture. No worker, DNS, sockets or credentials.
+        return std::make_shared<Pipe>(to);
+#elif defined(NEXO_TEST_KEY)
         const char *test=std::getenv("NEXO_TEST_BRIDGE");
         if(!test)return {};
         if(std::strcmp(test,"live")!=0){
@@ -156,7 +151,7 @@
 #endif
         Secret channel{};
         if(!digest(id,12,channel))return {};
-        auto pipe=std::make_shared<Pipe>();
+        auto pipe=std::make_shared<Pipe>(to);
         pipe->path=zombies?L"/c/nx1z":L"/c/nx1m";
         constexpr wchar_t alphabet[]=L"0123456789abcdef";
         for(unsigned i=0;i<16;++i){

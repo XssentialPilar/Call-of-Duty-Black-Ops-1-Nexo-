@@ -1,0 +1,345 @@
+--- a/src/sound/snd_driver_xaudio2.cpp
++++ b/src/sound/snd_driver_xaudio2.cpp
+@@ -3,6 +3,7 @@
+ #include <windows.h>
+ #include <mmdeviceapi.h>
+ #include <audioclient.h>
++#include <endpointvolume.h>
+ #include <propsys.h>
+ #endif
+ #include <win32/native4_qa.h>
+@@ -45,6 +46,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include "snd_local.h"
+ #include "bo1_audio.inl"
++#include "bo1_endpoint.inl"
+ #endif
+ char sd_xa2_device_names[16][256];
+ const char *sd_xa2_devices_value_list[17];
+@@ -105,12 +107,17 @@
+ {
+     if ( g_sd.xa2 )
+     {
++#ifdef BO1_LOCAL_MODULES
++        NexoEndpoint::monitor.detach(g_sd.xa2);
++#endif
+         g_sd.xa2->Release();
+         g_sd.xa2 = 0;
+         g_sd.deviceGUIDValid = 0;
+         g_sd.deviceIndex = -1;
+         memset(&g_sd.deviceGUID, 0, sizeof(g_sd.deviceGUID));
++#ifndef BO1_LOCAL_MODULES
+         CoUninitialize();
++#endif
+     }
+ }
+ 
+@@ -278,6 +285,16 @@
+     }
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++static unsigned framesPerBlock(const snd_asset *a){
++    return a->format==SND_ASSET_FORMAT_MSADPCM ? 512u : 1u;
++}
++static unsigned windowFrames(const snd_asset *a,unsigned bytes){
++    if(!a->channel_count)return 0;
++    if(a->format==SND_ASSET_FORMAT_MSADPCM)return bytes/(262u*a->channel_count)*512u;
++    return a->format==0 ? bytes/(2u*a->channel_count) : 0;
++}
++#endif
+ void __cdecl SD_UpdateStreamVoice(int voiceIndex)
+ {
+     XAUDIO2_BUFFER *buffer; // eax
+@@ -328,9 +345,10 @@
+     header = Snd_StreamGetHeader(streamVoice);
+     if (!iSND_CreateVoice(voiceIndex, header, isLooping, (g_snd.voice[voiceIndex].alias->flags & 0x3000) >> 12))
+     {
+-        iSND_ChannelError(voiceIndex);
++        // An invalidated audio engine can reject a valid source. Do not
++        // permanently mark the bank asset as missing on a device change.
++        SND_StopVoice(voiceIndex);
+         return;
+-
+     }
+     lengthMS = 1000LL * header->frame_count / header->frame_rate;
+     SND_SetSoundFileVoiceInfo(voiceIndex, header->channel_count, header->frame_rate, lengthMS, 0, SFLS_LOADED);
+@@ -349,7 +367,7 @@
+         status = Snd_StreamAcquireWindow(streamVoice, &size, &position, &data);
+         switch (status)
+         {
+-        case SND_STREAM_OK:
++        case SND_STREAM_OK:{
+             if (!header)
+             {
+                 header = Snd_StreamGetHeader(streamVoice);
+@@ -370,8 +388,19 @@
+             buffer->pContext = (void *)(bufferIndex | (streamVoice << 8));
+ 
+             err = g_sd.voices[voiceIndex]->SubmitSourceBuffer(buffer, header->format != SND_ASSET_FORMAT_WMA ? 0 : &bufferWMA);
++#ifdef BO1_LOCAL_MODULES
++            if(FAILED(err)){
++                iSND_ReleaseStreamBuffer(streamVoice,bufferIndex);
++                SND_StopVoice(voiceIndex);return;
++            }
++            auto &clock=NexoEndpoint::positions[voiceIndex];
++            clock.window[bufferIndex]=clock.submitted;
++            clock.submitted+=windowFrames(header,size);
++#else
+             iassert(err == S_OK); // LWSS ADD
++#endif
+             break;
++        }
+         case SND_STREAM_STARVING:
+             return;
+         case SND_STREAM_EOF:
+@@ -387,7 +416,12 @@
+     }
+ }
+ 
++static int iSND_CreateVoiceAt(int voiceIndex,const snd_asset *snd,int isLooping,int bus,unsigned long long played);
+ int __cdecl iSND_CreateVoice(int voiceIndex, const snd_asset *snd, int isLooping, int bus)
++{
++    return iSND_CreateVoiceAt(voiceIndex,snd,isLooping,bus,0);
++}
++static int iSND_CreateVoiceAt(int voiceIndex,const snd_asset *snd,int isLooping,int bus,unsigned long long played)
+ {
+     IXAudio2SubmixVoice *masterBus; // [esp+1Ch] [ebp-ECh]
+     snd_asset_format format; // [esp+20h] [ebp-E8h]
+@@ -498,6 +532,16 @@
+ 
+     buffer.pAudioData = (const unsigned __int8 *)snd->data;
+     buffer.LoopCount = isLooping != 0 ? 255 : 0;
++#ifdef BO1_LOCAL_MODULES
++    auto &position=NexoEndpoint::positions[voiceIndex];
++    position={};
++    if(!isStreaming && played && snd->format!=SND_ASSET_FORMAT_WMA){
++        const unsigned samples=(std::min)(unsigned(snd->frame_count),windowFrames(snd,buffer.AudioBytes));
++        buffer.PlayBegin=NexoEndpoint::offset(played,samples,isLooping!=0,framesPerBlock(snd));
++        if(buffer.PlayBegin>=samples)return 0;
++        position.last=position.base=buffer.PlayBegin;
++    }
++#endif
+ 
+     outputVoices[0].Flags = 0;
+ 
+@@ -536,7 +580,7 @@
+         isStreaming ? &g_sd.streamVoices[streamVoice] : NULL,
+         &sendList,
+         &fxChain);
+-    iassert(hr == S_OK);
++    if(FAILED(hr))return 0;
+ 
+     if (g_sd.voices[voiceIndex])
+     {
+@@ -557,7 +601,11 @@
+         else
+         {
+             hr = g_sd.voices[voiceIndex]->SubmitSourceBuffer(&buffer, snd->seek_table != 0 ? &bufferWMA : 0);
+-            iassert(hr == S_OK);
++            if(FAILED(hr)){
++                g_sd.voices[voiceIndex]->DestroyVoice();
++                g_sd.voices[voiceIndex]=nullptr;
++                return 0;
++            }
+         }
+ 
+         return 1;
+@@ -602,6 +650,9 @@
+         memset(&g_sd.perfData, 0, sizeof(g_sd.perfData));
+ 
+         SDXA2_VoiceDspAssertUnused();
++#ifdef BO1_LOCAL_MODULES
++        NexoEndpoint::monitor.start();
++#endif
+         if ( SD_XAudio2Init() )
+         {
+             SND_InitMasterVoice();
+@@ -652,6 +703,9 @@
+         hr = XAudio2Create(&g_sd.xa2, debug, XAUDIO2_ANY_PROCESSOR);
+         if(FAILED(hr) || !g_sd.xa2)return 0;
+         SD_SwitchDevice();
++#ifdef BO1_LOCAL_MODULES
++        NexoEndpoint::monitor.watch(g_sd.xa2);
++#endif
+     }
+     sd_xa2_can_switch_device = _Dvar_RegisterBool("sd_can_switch_device", sd_xa2_num_devices->current.integer != 0, 0x40u, "Allow Switching sound device");
+     return g_sd.xa2 != 0;
+@@ -676,6 +730,7 @@
+         sd_xa2_device_guids_value_list[0] = sd_xa2_device_guids[0];
+         sd_xa2_device_indices[0] = 0;
+     }
++    if(!sd_xa2_num_devices->current.integer){xa2->Release();return 0;}
+     sd_xa2_devices_value_list[sd_xa2_num_devices->current.integer] = 0;
+     sd_xa2_device_guids_value_list[sd_xa2_num_devices->current.integer] = 0;
+     sd_xa2_device_guid = _Dvar_RegisterEnum(
+@@ -708,7 +763,9 @@
+     xa2 = 0;
+     if ( sd_xa2_num_devices->current.integer )
+         return 1;
++#ifndef BO1_LOCAL_MODULES
+     CoInitializeEx(0, 0);
++#endif
+     hr = XAudio2Create(&xa2, 0, XAUDIO2_ANY_PROCESSOR);
+     if ( hr < 0 )
+         return 0;
+@@ -737,6 +794,7 @@
+                     defaultDevice = n;
+             }
+         }
++        if(!sd_xa2_num_devices->current.integer){xa2->Release();return 0;}
+         sd_xa2_devices_value_list[sd_xa2_num_devices->current.integer] = 0;
+         sd_xa2_device_guids_value_list[sd_xa2_num_devices->current.integer] = 0;
+         sd_xa2_device_guid = _Dvar_RegisterEnum(
+@@ -861,11 +919,12 @@
+ 
+ static bool SD_TryOutput(unsigned request,unsigned rate)
+ {
++    HRESULT hr=S_OK;
+ #ifdef XAUDIO2_DLL
+-    HRESULT hr=g_sd.xa2->CreateMasteringVoice(&g_sd.masterVoice,request,rate,0,nullptr,nullptr,AudioCategory_GameEffects);
++    if(!g_sd.masterVoice)hr=g_sd.xa2->CreateMasteringVoice(&g_sd.masterVoice,request,rate,0,nullptr,nullptr,AudioCategory_GameEffects);
+ #else
+     const unsigned index=g_sd.deviceIndex<0?0u:unsigned(g_sd.deviceIndex);
+-    HRESULT hr=g_sd.xa2->CreateMasteringVoice(&g_sd.masterVoice,request,rate,0,index,nullptr);
++    if(!g_sd.masterVoice)hr=g_sd.xa2->CreateMasteringVoice(&g_sd.masterVoice,request,rate,0,index,nullptr);
+ #endif
+     if(FAILED(hr) || !g_sd.masterVoice)return false;
+     if(N4_BackgroundTest() || BO1_Standby())g_sd.masterVoice->SetVolume(0.f);
+@@ -956,8 +1015,15 @@
+ 
+ void SD_Shutdown()
+ {
++#ifdef BO1_LOCAL_MODULES
++    NexoEndpoint::monitor.stop();
++    NexoEndpoint::monitor.detach(g_sd.xa2);
++#endif
+     SND_ShutdownMasterVoice();
+     SD_XAudio2Done();
++#ifdef BO1_LOCAL_MODULES
++    NexoEndpoint::monitor.releaseCOM();
++#endif
+ }
+ 
+ void SND_ShutdownMasterVoice()
+@@ -984,6 +1050,7 @@
+ }
+ 
+ #ifdef BO1_LOCAL_MODULES
++#include "bo1_rebind.inl"
+ void BO1_ModeVolume(bool muted) {
+     spatial24::engine.muted=muted;
+     PlayerAudio::muted=muted;
+@@ -1133,6 +1200,10 @@
+             voice = &g_snd.voice[voiceIndex];
+             SDXA2_UpdateVoiceSends(voiceIndex);
+             g_sd.voices[voiceIndex]->GetState(&state);
++#ifdef BO1_LOCAL_MODULES
++            auto &position=NexoEndpoint::positions[voiceIndex];
++            position.last=position.base+state.SamplesPlayed;
++#endif
+             if (!voice->startDelay && !state.SamplesPlayed)
+             {
+                 if (state.BuffersQueued)
+--- a/src/sound/snd_driver_xaudio2.h
++++ b/src/sound/snd_driver_xaudio2.h
+@@ -183,6 +183,11 @@
+ void SD_SwitchDevice();
+ void SND_InitMasterVoice();
+ void SD_Shutdown();
++#ifdef BO1_LOCAL_MODULES
++bool SD_OutputPending();
++bool SD_StopOutputMonitor();
++void SD_ServiceOutput();
++#endif
+ void SND_ShutdownMasterVoice();
+ #ifdef KISAK_BINK_FFMPEG
+ void SND_ShutdownCinematicVoice();
+--- a/src/sound/snd_public_async.cpp
++++ b/src/sound/snd_public_async.cpp
+@@ -13,6 +13,9 @@
+ #include <Windows.h>
+ #include "snd_local.h"
+ #include "snd_driver_xaudio2.h"
++#ifdef BO1_LOCAL_MODULES
++#include <qcommon/threads.h>
++#endif
+ 
+ volatile unsigned int updatesound_workerLimit = 1;
+ jqModule updatesound_workerModule =
+@@ -954,7 +957,12 @@
+ {
+     unsigned int unused; // [esp+0h] [ebp-4h] BYREF
+ 
+-    //unused = (unsigned int)this;
++#ifdef BO1_LOCAL_MODULES
++    if(Sys_IsMainThread() && SD_OutputPending()){
++        Sys_AssistAndWaitWorkerCmdInternal(&updatesound_workerWorkerCmd);
++        SD_ServiceOutput();
++    }
++#endif
+     if ( SND_Active() )
+     {
+         Sys_AssistAndWaitWorkerCmdInternal(&updatesound_workerWorkerCmd);
+--- a/src/sound/snd.cpp
++++ b/src/sound/snd.cpp
+@@ -2116,12 +2116,18 @@
+ 
+ void __cdecl SND_Shutdown()
+ {
++#ifdef BO1_LOCAL_MODULES
++    // The stream system may be alive while no render endpoint is available.
++    const bool armed=SD_StopOutputMonitor();
++    if ( g_snd.init || armed )
++#else
+     if ( g_snd.init )
+-    {
++#endif
++    {
++        iassert(Sys_IsMainThread());
++        SND_UpdateWait();
+         SND_DebugFini();
+-        iassert(Sys_IsMainThread());
+         SND_ShutdownVoices();
+-        SND_UpdateWait();
+         SD_Shutdown();
+         SND_LosOcclusionFini();
+         memset(&g_snd, 0, sizeof(g_snd));
+--- a/src/sound/snd_driver_xaudio2_cinematic.cpp
++++ b/src/sound/snd_driver_xaudio2_cinematic.cpp
+@@ -46,6 +46,11 @@
+         return true;
+     }
+ 
++    void resume(){
++        // Device changes and queue attachment share the device guard.
++        // Never hold the callback's queue lock while destroying the voice.
++        if(m_audio && !m_voice)create();
++    }
+     void destroy()
+     {
+         if (!m_voice)
+@@ -105,10 +110,15 @@
+ };
+ 
+ CinematicVoice s_cinematic;
++std::mutex deviceGuard;
+ }
++
++std::mutex& SND_CinematicDeviceMutex(){return deviceGuard;}
++void SND_ResumeCinematicVoice(){s_cinematic.resume();}
+ 
+ bool Snd_AttachCinematicAudio(BinkAudioQueue *audio)
+ {
++    std::lock_guard<std::mutex> hold(deviceGuard);
+     if (!g_sd.xa2 || !g_sd.masterVoice)
+         return false;
+     return s_cinematic.attach(audio);
+@@ -116,6 +126,7 @@
+ 
+ void Snd_DetachCinematicAudio(BinkAudioQueue *audio)
+ {
++    std::lock_guard<std::mutex> hold(deviceGuard);
+     s_cinematic.detach(audio);
+ }
+ 

@@ -1,6 +1,8 @@
 [Nexo BO1](../README.md) / Developer guide
 
-# Build NEXO BO1 1.3.2
+# Build NEXO BO1 1.3.12
+
+To play without compiling, use the [Windows installer or manual ZIP](install.md). Build from the 1.3.12 source tree to match the protocol on other PCs. Keep local test packages, symbols and user data separate from release assets.
 
 The release uses a **pinned upstream tree plus Nexo's changes**. The preparation step retrieves [OpenBLOPS-NX at f4231e4](https://github.com/HDErick/OpenBLOPS-NX/tree/f4231e41fcef1cb565462d90a49d83ef75195a62), applies the subsystem patches in filename order and copies the added source files. This keeps both the precise base and the local changes identifiable.
 
@@ -15,11 +17,11 @@ The release uses a **pinned upstream tree plus Nexo's changes**. The preparation
 
 ## Tools
 
-The release was built on Windows with Visual Studio 2026, MSVC 19.51, Windows SDK 10.0.26100, the June 2010 DirectX SDK, CMake 4.4, Git and Python 3.12. Install the Desktop development with C++ workload, x86 build tools and the .NET Framework 4 C# compiler. Packaging uses `pefile==2024.8.26`. Choose a short writable build path outside your checkout and Windows profile. Diagnostic strings can contain compiler paths.
+The release was built on Windows with Visual Studio 2026, MSVC 19.51, Windows SDK 10.0.26100, the June 2010 DirectX SDK, CMake 4.4, Git and Python 3.12. Install the Desktop development with C++ workload, x86 and x64 build tools, the .NET Framework 4 C# compiler and the v4.0 Client Profile reference assemblies. Packaging uses `pefile==2024.8.26`. Choose a short writable build path outside your checkout and Windows profile. Diagnostic strings can contain compiler paths.
 
 ## Compile the modules
 
-From the root of the 1.3.2 source tree, run these commands in PowerShell.
+From the root of the 1.3.12 source tree, run these commands in PowerShell.
 
 ```powershell
 $Out = 'C:\NexoBuild'
@@ -29,6 +31,8 @@ python .\tools\build.py $Out
 Use an empty destination. The initial Git fetch requires Internet access. For a source-only review, append `--prepare-only`. After reviewing the expanded `engine` directory, rerun with `--resume`. To select another installed CMake generator, pass `--generator`. Other toolchains are untested.
 
 The Windows build prepares Mbed TLS 4.1.2 LTS with TF-PSA-Crypto 1.1.2 in the sibling directory `$Out\dtls\install` before compilation. See [the SDK preparation script](../tools/prepare_dtls.py) for the release archive digest and Win32 build options. Keep the SDK together with the binaries when packaging so that the build can include verified license notices. [LAN protocol and test procedure, in Spanish](seguridad-lan.md).
+
+The [network release header](../engine/overlay/src/client/bo1_network_version.h) sets `0x01030C00` and `nexo-bo1-1.3.12://`. Both modes require an exact release match for LAN discovery, joining by IP and game access. Create new Online invitations after updating. The per-peer transport negotiates DTLS 1.2 with `TLS_PSK_WITH_AES_256_GCM_SHA384`. Version matching separates incompatible protocols. It cannot attest to the remote binary or identify a player.
 
 The build also runs [prepare_ice.py](../tools/prepare_ice.py) for the pinned Win32 [libjuice 1.7.6](https://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e) dependency. The installer includes the [MPL 2.0 license](libjuice-MPL-2.0.txt) in its notices. Keep the SDK folders together when running the transport fixture.
 
@@ -77,7 +81,7 @@ The suite runs in Multiplayer and Story (Zombies). A local UDP server issues rea
 
 Use `--reuse --case full --repeat 32` with the same work folder to stress simultaneous disconnects. Every participant must finish the authenticated exchange and exit successfully. On Windows, dedicated UDP sockets use the libjuice THREAD reader. It interrupts the wait and joins the reader before closing its socket. The host retains the shared MUX listener. The standalone fixture drains its background cleanup jobs before shutting down Winsock.
 
-The two stream tests generate 540 independent 1,264-byte payloads at 30, 60 and 120 updates per second. They interrupt one direction twice for 700 ms. The sender never retries application frames. The test rejects duplicates and measures arrival gaps separately from its final 48 request/reply checks. The refresh test lasts about eleven minutes per mode. It leaves the guest idle for 125 seconds and requires the original association to remain usable past the invitation and first TURN allocation lifetimes. These are loopback checks. See [the two-PC test guide](guia-1.3.2.md#online-p2p-de-nexo) for separate networks.
+The two stream tests generate 540 independent 1,264-byte payloads at 30, 60 and 120 updates per second. They interrupt one direction twice for 700 ms. The sender never retries application frames. The test rejects duplicates and measures arrival gaps separately from its final 48 request/reply checks. The refresh test lasts about eleven minutes per mode. It leaves the guest idle for 125 seconds and requires the original association to remain usable past the invitation and first TURN allocation lifetimes. These are loopback checks. See [the two-PC test guide](guia-1.3.12.md#online-p2p-de-nexo) for separate networks.
 
 Use `--case restart` to discard the host's allocations, restart the local relay on the same endpoint and verify a return from the backup on the original session. Run `python -I -B tools/qa/validate_turnix_free.py` to exercise the optional host credential issuer with synthetic API replies and a simulated Windows vault. It requires no external connection or account.
 
@@ -138,14 +142,22 @@ python .\tools\package.py $Out 'C:\NexoDependencies'
 Get-ChildItem -LiteralPath "$Out\package\Entrega"
 ```
 
-The packager stages 34 game payload files, verifies dependency hashes, validates controller image headers, checks PE imports and builds the installer and test harness. It writes the executable and `SHA256SUMS.txt` to the delivery directory. Package into a clean output tree. Build timestamps, compiler versions and paths can change the resulting digest. Compare the published checksum only with the published file.
+The [installer builder](../installer/Compilar.py) requires **47 game payload files** for 1.3.12. It counts DirectX and UCRT dependencies separately. Packaging checks dependency hashes, controller image headers and PE imports, then builds the installer and test harness. It writes `Nexo-BO1-1.3.12.exe` and `SHA256SUMS.txt` to the delivery directory. Package into a clean output tree. Build timestamps, compiler versions and paths can change the resulting digest. Compare the published checksum only with the published file.
+
+## Audio and compatibility
+
+[Audio setup](../engine/overlay/src/spatial24/AUDIO.md) describes the x86 signal path and the optional x64 bridge. See [speaker presets](../engine/overlay/src/spatial24/PRESETS.md) and [the SOFA preparation script](../tools/prepare_sofa.py). The compiler uses the existing nlohmann JSON header from the pinned source and a separately built private libmysofa. Keep the notices and the three private audio images with the exact engine build used for packaging. Use python tools/qa/validate_images.py on the generated Payload to check fallback.
+
+The installer targets .NET Framework 4 Client Profile on x86. Microsoft lists [XP SP3 and Vista SP1 for .NET 4](https://www.microsoft.com/en-us/download/details.aspx?id=24872). On these legacy systems the installer offers selection and diagnosis. The engine requires Windows 7 SP1 or later and [updated DLL loader functions](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-adddlldirectory). The x64 renderer requires a compatible 64-bit operating system and device drivers. The test harness simulates platform checks and missing functions, with live tests on Windows 11. Validate each additional target in a separate environment before claiming support.
 
 ## Runtime and storage
 
-Steam libraries use a separate `NexoBO1.exe`. Elsewhere the launcher preserves the selected filename. It resolves private modules from `NexoBO1` and uses the original game directory for maps and video. Story handles Campaign and Zombies. A Multiplayer request starts the peer on demand. Both processes may exist during a handoff. The inactive mode waits while the active mode renders.
+The [manual ZIP](install.md#manual-zip) uses `NEXO-BO1.exe`. The installer uses a separate `NexoBO1.exe` for Steam libraries and preserves the selected filename elsewhere. It resolves private modules from `NexoBO1` and uses the original game directory for maps and video. Story handles Campaign and Zombies. A Multiplayer request starts the peer on demand. Both processes may exist during a handoff. The inactive mode waits while the active mode renders.
 
 - [Mode coordination](../engine/overlay/src/win32/bo1_local.inl) handles handoff, readiness and shutdown. [Shared preferences](../engine/overlay/src/win32/bo1_prefs.inl) whitelist settings and actions. [Configuration storage](../engine/overlay/src/win32/bo1_store.inl) validates completed writes.
 - [Lobby logic](../engine/overlay/src/ui/bo1_room.inl) assigns input ports, tracks each local pause menu and checks player availability. [Device handling](../engine/overlay/src/win32/bo1_devices.inl) uses SDL with an XInput fallback. [Profile storage](../engine/overlay/src/ui/bo1_profile_store.h) alternates between two generations per mode.
+- [Campaign storage](../engine/overlay/src/game_mp/bo1_checkpoint_disk.h) stages a DPAPI-protected image per Windows user, then promotes the committed checkpoint to `players\campaign.nxs` and retains `campaign.nxs.bak`. Resume checks mission progress and the map and script identities. A pending write alone cannot replace a committed save.
+- [Match tracking](../engine/overlay/src/ui/bo1_match_progress.h) reads each local seat's own row from the snapshot ring, including assists. Full map changes reset the baseline. Fast round restarts keep it. [Player settings](../engine/overlay/src/ui/bo1_player_page.inl) display these records separately from Campaign. The archived MP setting `nexo_record_matches` controls [local Player 1 recordings](../engine/overlay/src/client_mp/bo1_local_replay.inl) independently of statistics.
 - [Archive indexing](../engine/overlay/src/universal/bo1_index.inl) caches directory metadata. [Renderer changes](../engine/changes/gfx_d3d.patch) cover presentation, texture streaming and draw-time checks. GPU residency and timing vary by hardware.
 - [Checkpoint recovery](../engine/changes/game_mp.patch) clears old marks before model reconstruction. [Transform validation](../engine/overlay/src/gfx_d3d/mark_bones.h) checks the bone and finite transform before the renderer consumes a mark.
 - [Guest controls](../engine/overlay/src/client/bo1_guest_keys.h), [pause state](../engine/overlay/src/ui/bo1_pause.inl), [feedback](../engine/overlay/src/ui/bo1_feedback.h) and [Zombies end state](../engine/overlay/src/client/bo1_zm_end.h) separate per-player events from shared transitions.
@@ -154,10 +166,10 @@ Steam libraries use a separate `NexoBO1.exe`. Elsewhere the launcher preserves t
 
 ## Installer localization
 
-Update the installer, launcher and both engine modules together. The launcher checks BO1_RuntimeVersion before handing off to either engine. For 1.3.2 the Story module returns `0x01030201` and Multiplayer returns `0x01030202`. The packager derives the installer filename from the manifest and checks the file and product versions of the launcher, installer and test harness. See [earlier LAN validation](validation-1.3.1.md) and [earlier local checks](validation-1.1.0.md).
+Update the installer, launcher and both engine modules together. The launcher checks BO1_RuntimeVersion before handing off to either engine. The module ABI identifiers are independent of the package revision. The launcher embeds SHA-256 digests for six core files and three optional audio images. Link it last. The packager derives the installer filename from the manifest and checks the file and product versions of the launcher, installer and test harness. See [earlier LAN validation](validation-1.3.1.md) and [earlier local checks](validation-1.1.0.md).
 
 - [Languages and messages](../installer/Localization.cs) map the current Windows user's UI language to a bundled catalog. The language selector keeps the override in memory. Workers report message keys and arguments so changing language can redraw the active status without running the operation again.
-- [Main window](../installer/Ventana.cs) and [dialogs](../installer/Dialogs.cs) share the same language. The file picker, prompts and actions all use bundled strings. Windows and DirectX own any external permission and setup dialogs.
+- [Main window](../installer/Ventana.cs) and [dialogs](../installer/Dialogs.cs) share the same language. The title and executable filter in the native file picker follow the installer language. Windows supplies the navigation and buttons. Click the executable selection button or press Ctrl+O. The shell selects the modern dialog or its classic counterpart. Full disk discovery runs only when requested.
 - [Catalogs](../installer/locales) are UTF-8 text with one `key=value` per line. Preserve the numeric placeholders, file names and product names. You can reorder placeholders to fit the target language. Avoid leading spaces, empty values and literal braces.
 
 Run this check from the repository root with Python 3 before packaging.
@@ -170,23 +182,46 @@ The [validator](../installer/check_locales.py) checks all 14 catalogs against En
 
 ## Testing
 
-In a Visual Studio Developer PowerShell session, run the standalone programs from the repository root. Leave assertions enabled. Repeat with the other target architecture to check x86 and x64.
+In a Visual Studio Developer PowerShell session, run the standalone programs from the repository root. Leave assertions enabled. Repeat with the other target architecture to check x86 and x64. The separate Win32 campaign test needs the expanded engine tree. Set `$Out` as above before running these commands.
 
 ```powershell
 $Tests = Join-Path $env:TEMP ("nexo-tests-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $Tests | Out-Null
 foreach ($Source in Get-ChildItem -Path 'tools/tests/*.cpp') {
-    if ($Source.BaseName -eq 'dtls') { continue }
+    if ($Source.BaseName -in 'dtls','campaign_disk','campaign_info','menu_cues') { continue }
     $Test = Join-Path $Tests $Source.BaseName
-    cl.exe /nologo /EHsc /std:c++17 /UNDEBUG $Source.FullName "/Fo$Test.obj" "/Fe$Test.exe"
+    cl.exe /nologo /EHsc /std:c++20 /UNDEBUG /Iengine/overlay/src /Iengine/overlay/src/sound $Source.FullName "/Fo$Test.obj" "/Fe$Test.exe" /link ole32.lib uuid.lib
     if ($LASTEXITCODE) { throw "Build failed for $Test" }
     $TestArgs = @()
     if ($Source.BaseName -eq 'prompt_aa') { $TestArgs += @('assets/BO1-Prompts.bgra','assets/BO1-Controls.bgra') }
     if ($Source.BaseName -eq 'protected_profiles') { $TestArgs += (Join-Path $Tests 'profiles') }
-    & "$Test.exe" @TestArgs
-    if ($LASTEXITCODE) { throw "Test failed for $Test" }
+    $Work = Join-Path $Tests ($Source.BaseName + '-data')
+    New-Item -ItemType Directory -Path $Work | Out-Null
+    if ($Source.BaseName -eq 'prompt_aa') {
+        $TestArgs = $TestArgs | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }
+    }
+    Push-Location -LiteralPath $Work
+    try {
+        & "$Test.exe" @TestArgs
+        if ($LASTEXITCODE) { throw "Test failed for $Test" }
+    } finally { Pop-Location }
 }
+foreach ($Mode in 'KISAK_MP','KISAK_SP') {
+    foreach ($Name in 'campaign_info','menu_cues') {
+        $Test = Join-Path $Tests "$Name-$Mode"
+        cl.exe /nologo /EHsc /std:c++20 /UNDEBUG "/D$Mode" "/I$Out\engine\src" "tools/tests/$Name.cpp" "/Fo$Test.obj" "/Fe$Test.exe"
+        if ($LASTEXITCODE) { throw "Build failed for $Test" }
+        & "$Test.exe"
+        if ($LASTEXITCODE) { throw "Test failed for $Test" }
+    }
+}
+python -B tools/qa/validate_campaign_disk.py "$Out\engine\src"
+if ($LASTEXITCODE) { throw "Campaign storage test failed" }
 ```
+
+The [campaign disk test](../tools/qa/validate_campaign_disk.py) writes synthetic data and reopens it in a second process. It checks the previous generation, incomplete writes, stale progress and a new campaign. The [record test](../tools/tests/match_progress.cpp) exercises seat ownership, map changes, killcams, final scores and replay exclusion. The [LAN test](../tools/tests/lan_version.cpp) checks discovery, lobby traffic and Playercards across releases. These isolated tests do not establish campaign restore or demo playback in every map.
+
+For a disposable MP settings run, set `BO1_N4_QA=1`, `BO1_MENU_TRACE=settings`, `BO1_QA_SETTINGS=mp` and `NEXO_QA_PLAYER=1` in the test process only. Look for `Player replays PASS` and the `player_replays` capture. This checks the selector and restores its initial value. Test recording and playback separately. For an isolated MP launch, use BO1_N4_QA=1, BO1_MENU_TRACE=lan, NEXO_QA_LAN=mp, NEXO_QA_POV set to a locally recorded name without its extension and NEXO_QA_POV_END=1. Use a recording with at least 20 seconds of gameplay. Require both PASS local POV replay and PASS local POV end for the same PID, then check the exit code. See [1.3.12 test results in Spanish](validation-1.3.12.md).
 
 The transport unit test requires the x86 SDK. In an x86 Developer PowerShell, reuse the output folder from the build.
 
@@ -202,7 +237,7 @@ To check individual camera projection, pass a split-screen trace from the releva
 
 The [prompt test](../tools/tests/prompt_aa.cpp) covers 448 tiles and 2,580 texture levels. The [XP test](../tools/tests/xp_footer.cpp) covers 128 placements in the pause menu and After Action Report. The [split-screen test](../tools/tests/split_policies.cpp) checks save scheduling, timer wraparound, distance weighting and texture budgets.
 
-The [bot test](../tools/tests/split_bots.cpp) checks team and solo capacities over 39,600 inputs. To verify a recorded split-screen QA match, keep the matching `bots-<pid>.csv` and `roster-<pid>.csv` together and run `python tools/tests/check_split_bots.py path/to/bots-1234.csv coop 2`. The checker compares the final two seconds of server membership with the local client roster. Available cases are `coop`, `manual`, `dom`, `ffa`, `full` and `off`.
+The [bot test](../tools/tests/split_bots.cpp) checks 39,600 split-screen combinations and 437,600 network combinations. It covers team limits, Free-for-All and human reservations when a guest appears both in the lobby and on a network route. To verify a recorded split-screen QA match, keep the matching `bots-<pid>.csv` and `roster-<pid>.csv` together and run `python tools/tests/check_split_bots.py path/to/bots-1234.csv coop 2`. The checker compares the final two seconds of server membership with the local client roster. Available cases are `coop`, `manual`, `dom`, `ffa`, `full` and `off`.
 
 Both the Story and Multiplayer DLLs embed eight 256 × 256 player badges. The Zombies and Multiplayer lobbies use numbers 1–4 for local seats. The assets ship with the source. To regenerate them and export the vector masters, run `node tools/art/player_badges.cjs path/to/output` with `sharp` installed. Rebuild both DLLs after changing the artwork.
 
@@ -234,8 +269,8 @@ The renderer integrates the embedded image in premultiplied alpha at the target 
 
 Build `tools/tests/player_badges.cpp` as C++17 with assertions enabled. Run it to check row alignment, separation, diagonal edges, transparency and padded texture rows. In both Zombies and Multiplayer QA runs, compare the reported `target` and `texture` sizes for each seat. A single mip level indicates the exact-size path. The PNG previews illustrate the source artwork. Use the in-game captures to inspect runtime filtering.
 
-Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See the [release test matrix](validation-1.3.2.md) for expected behavior.
+Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See [installer validation results](validation-1.3.12.md).
 
-The harness also checks locale matching, interface changes during a simulated busy state, nested errors and manual file selection. It captures the main window, file picker and both confirmations in all 14 languages. Treat the resulting screenshots as private until you check the paths and drive names.
+The harness also checks locale matching, interface changes during a simulated busy state, nested errors and manual file selection. It checks the settings of both system file dialogs without interacting with the shell. It captures the main window, TURN dialog and confirmations in all 14 languages. Treat the resulting screenshots as private until you check the paths and drive names.
 
 When reporting a failure include the exact release tag, mode, map, controller connection and steps. Keep crash dumps, absolute paths and private profiles out of public issues.

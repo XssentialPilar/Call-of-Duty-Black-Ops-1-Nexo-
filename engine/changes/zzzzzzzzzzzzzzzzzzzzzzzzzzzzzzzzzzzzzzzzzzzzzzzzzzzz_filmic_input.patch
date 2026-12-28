@@ -1,0 +1,42 @@
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -13564,6 +13564,7 @@
+ // that row's ui_highlight number in their expressions instead.
+ #ifdef BO1_LOCAL_MODULES
+ static bool BO1_SmaaHidden(const itemDef_s *item);
++static bool BO1_FilmHidden(const itemDef_s *item);
+ #endif
+ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item)
+ {
+@@ -13572,6 +13573,8 @@
+ #ifdef BO1_LOCAL_MODULES
+     if (item->window.name[0]=='b' && !strncmp(item->window.name,"bo1_smaa_",9))
+         return BO1_SmaaHidden(item);
++    if (item->window.name[0]=='b' && !strncmp(item->window.name,"bo1_film_",9))
++        return BO1_FilmHidden(item);
+ #endif
+     const char *choice = nullptr;
+     if ( !I_stricmp(item->window.name, "options_gamepad_nx_aimassist_hl") )
+--- a/src/client/cl_keys.cpp
++++ b/src/client/cl_keys.cpp
+@@ -2064,6 +2064,20 @@
+                 *locSelInputState = LOC_SEL_INPUT_NONE;
+             }
+             clcState = CL_GetLocalClientConnectionState(localClientNum);
++#ifdef BO1_LOCAL_MODULES
++            // F11 is an optional shortcut, never a replacement for a binding.
++            // Key state and release accounting stay in the normal engine path.
++            if (!localClientNum && key == K_F11 && down == 1 && keys[key].repeats == 1 &&
++                !keys[K_ALT].down && !keys[K_CTRL].down && !keys[K_SHIFT].down &&
++                !BO1_KeyboardActive())
++            {
++                extern bool BO1_FilmicShortcut(bool graphicsMenu);
++                const auto catchers = LocalClientUIGlobals->keyCatchers;
++                const bool inMenu = cls.uiStarted && (catchers & 0x50) && !(catchers & 0x121);
++                if ((inMenu || (!catchers && clcState == CA_ACTIVE)) && BO1_FilmicShortcut(inMenu))
++                    return;
++            }
++#endif
+             if ( down )
+             {
+                 v7 = key == 200 || key < 128;

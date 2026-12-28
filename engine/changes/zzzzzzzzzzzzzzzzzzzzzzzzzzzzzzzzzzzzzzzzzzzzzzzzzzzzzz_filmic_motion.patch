@@ -1,0 +1,173 @@
+--- a/src/gfx_d3d/r_init.cpp
++++ b/src/gfx_d3d/r_init.cpp
+@@ -259,11 +259,13 @@
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+ namespace NexoSmaa { void shutdown(); }
++namespace NexoMotion { void shutdown(); }
+ #endif
+ void __cdecl R_ReleaseForShutdownOrReset()
+ {
+ #ifdef BO1_LOCAL_MODULES
+     NexoSmaa::shutdown();
++    NexoMotion::shutdown();
+     PlayerDisplay::detach();
+     desktopSync=false;
+     releaseOutput();
+--- a/src/gfx_d3d/r_dvars.cpp
++++ b/src/gfx_d3d/r_dvars.cpp
+@@ -589,11 +589,13 @@
+ 
+ #ifdef BO1_LOCAL_MODULES
+ namespace NexoSmaa { void registerOptions(); }
++namespace NexoMotion { void init(); }
+ #endif
+ void __cdecl R_RegisterDvars()
+ {
+ #ifdef BO1_LOCAL_MODULES
+     NexoSmaa::registerOptions();
++    NexoMotion::init();
+ #endif
+     int value; // eax
+     signed int i; // [esp+20h] [ebp-4h]
+--- a/src/gfx_d3d/r_scene.h
++++ b/src/gfx_d3d/r_scene.h
+@@ -472,7 +472,7 @@
+                 GfxDrawSurf **lastDrawSurfs,
+                 unsigned int reflectionProbeIndex,
+                 unsigned int constantSetIndex,
+-                char visLightsMask);
++                char visLightsMask, unsigned motionEntity);
+ const XSurface *__cdecl R_GetXSurface(unsigned int *modelSurf, surfaceType_t surfType);
+ GfxDrawSurf *__cdecl R_AddXModelSurfaces(
+                 XModelDrawInfo *modelInfo,
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -1106,6 +1106,11 @@
+ 
+ #ifdef BO1_LOCAL_MODULES
+ namespace NexoSmaa { void tag(const GfxBackEndData *, int, int); }
++namespace NexoMotion {
++    bool enabled();
++    void tag(const GfxBackEndData *,int,unsigned);
++    void identify(const GfxBackEndData *,unsigned,unsigned);
++}
+ #endif
+ void __cdecl R_SetupViewProjectionMatrices(GfxViewParms *viewParms, bool offsetmatrix)
+ {
+@@ -1389,7 +1394,7 @@
+     GfxDrawSurf **lastDrawSurfs,
+     unsigned int reflectionProbeIndex,
+     unsigned int constantSetIndex,
+-    char visLightsMask)
++    char visLightsMask, unsigned motionEntity)
+ {
+     unsigned __int64 v14; // rax
+     unsigned __int64 v15; // rax
+@@ -1469,6 +1474,9 @@
+                 modelSurf->surf.info.gfxEntIndex = gfxEntIndex;
+                 modelSurf->surf.info.lightingHandle = lightingHandle;
+                 modelSurf->surf.info.dobjModelIndex = 0;
++#ifdef BO1_LOCAL_MODULES
++                NexoMotion::identify(frontEndDataOut,surfId,motionEntity);
++#endif
+ 
+                 bcassert(surfId, 0x10000/*1 << MTL_SORT_OBJECT_ID_BITS*/);
+ 
+@@ -1866,6 +1874,9 @@
+                         skinnedSurf->info.lightingHandle = lightingHandle;
+                         skinnedSurf->info.dobjModelIndex = modelIndex;
+                         surfId = (_BYTE *)modelSurf - (_BYTE *)frontEndDataOut;
++#ifdef BO1_LOCAL_MODULES
++                        NexoMotion::identify(frontEndDataOut,surfId/4,sceneEnt->entnum);
++#endif
+                         if ( (((_BYTE)modelSurf - (_BYTE)frontEndDataOut) & 3) != 0
+                             && !Assert_MyHandler(
+                                         "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_scene.cpp",
+@@ -3893,6 +3904,18 @@
+     viewInfo->hasCmdBuf = viewInfoIndex == 0;
+ #ifdef BO1_LOCAL_MODULES
+     NexoSmaa::tag(frontEndDataOut,viewInfoIndex,sharedGuestView?N4_Slot():0);
++    unsigned motionCamera=unsigned(refdef->localClientNum);
++    if (NexoMotion::enabled()) {
++        if (R_Cinematic_IsStarted()) motionCamera|=0x80000000u;
++#ifdef KISAK_MP
++        if (refdef->localClientNum>=0 && refdef->localClientNum<MAX_LOCAL_CLIENTS && rgp.world) {
++            const auto *cgMotion=CG_GetLocalClientGlobals(refdef->localClientNum);
++            if (cgMotion)
++                motionCamera|=(unsigned(cgMotion->predictedPlayerState.clientNum)<<4)|(cgMotion->inKillCam?8u:0u);
++        }
++#endif
++    }
++    NexoMotion::tag(frontEndDataOut,viewInfoIndex,motionCamera);
+ #endif
+ 
+     if (!viewInfoIndex)
+--- a/src/gfx_d3d/r_dpvs.cpp
++++ b/src/gfx_d3d/r_dpvs.cpp
+@@ -1004,7 +1004,7 @@
+                 lastDrawSurfs,
+                 lightingInfo[sceneEntIndex].reflectionProbeIndex,
+                 scsIndex,
+-                visLightsMask);
++                visLightsMask, sceneModel->entnum);
+             dist = R_GetBaseLodDist(sceneModel->placement.base.origin);
+             LodRampType = XModelGetLodRampType(sceneModel->model);
+             dista = R_GetAdjustedLodDist(dist, LodRampType);
+@@ -1155,7 +1155,7 @@
+                 lastDrawSurfs,
+                 lightingInfo[sceneEntIndex].reflectionProbeIndex,
+                 0,
+-                visLightsMask);
++                visLightsMask, 0x10000u+unsigned(dynEntId));
+             dist = R_GetBaseLodDist(dynEntPose->pose.origin);
+             LodRampType = XModelGetLodRampType(model);
+             dista = R_GetAdjustedLodDist(dist, LodRampType);
+--- a/src/gfx_d3d/rb_draw3d.cpp
++++ b/src/gfx_d3d/rb_draw3d.cpp
+@@ -27,6 +27,7 @@
+ #include "r_extracam.h"
+ #ifdef BO1_LOCAL_MODULES
+ #include "bo1_scene_smaa.inl"
++#include "filmic/pass.inl"
+ #endif
+ 
+ float r_cloudArea[4] = { 0.0, 0.0, 1.0e7, 0.0 };
+@@ -835,7 +836,7 @@
+       R_DrawEmissive(viewInfo, &cmdBuf);
+   }
+   
+-  if ( drawWaypoints )
++  auto drawMarkers=[&]()
+   {
+     R_InitCmdBufSourceState(&gfxCmdBufSourceState, &viewInfo->input, 0);
+     R_InitLocalCmdBufState(&gfxCmdBufState);
+@@ -845,7 +846,13 @@
+     R_SetViewportStruct(&gfxCmdBufSourceState, &viewInfo->cullViewInfo.sceneViewport);
+     RB_DrawWaypoints(viewInfo->localClientNum);
+     memcpy(gfxCmdBufState.refSamplerState, gfxCmdBufState.refSamplerState, sizeof(gfxCmdBufState));
+-  }
++  };
++#ifdef BO1_LOCAL_MODULES
++  const bool filmic=!isMissileCam && NexoMotion::active(viewInfo,data);
++#else
++  constexpr bool filmic=false;
++#endif
++  if (drawWaypoints && !filmic) drawMarkers();
+   if ( viewInfo->postEmissiveBrightening > 0.0 )
+   {
+       PROF_SCOPED("postEmissiveBrightening");
+@@ -871,6 +878,13 @@
+     PROF_SCOPED("CloakPostEmissive");
+     R_DrawCloakHDR(viewInfo, &cmdBuf, CLOAK_PHASE_CLOAKED);
+   }
++#ifdef BO1_LOCAL_MODULES
++  if (filmic) {
++    if (tess.indexCount) RB_EndTessSurface();
++    NexoMotion::run(viewInfo,data,smaa);
++    if (drawWaypoints) drawMarkers();
++  }
++#endif
+   if ( !isMissileCam )
+     RB_EndSceneRendering(gfxCmdBufContext, &viewInfo->input, viewInfo);
+   if ( applyPostFX )

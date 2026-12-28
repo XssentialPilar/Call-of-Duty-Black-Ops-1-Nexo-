@@ -1,5 +1,6 @@
 #include "bo1_feedback.h"
 #include "bo1_profile_store.h"
+#include "bo1_match_progress.h"
 #include <bgame/bg_misc.h>
 #include <bgame/bg_weapons_def.h>
 #include <cgame_mp/cg_main_mp.h>
@@ -14,10 +15,11 @@ static int chosen[4]={0,1,2,3};
 static char names[8][17];
 static store::Book book;
 static store::Snapshot initial;
-static bool dirty,active,started[4],networkSingle;
+static bool dirty,active;
+static Match match;
 static DWORD retryAt;
 static void flush();
-static DWORD nextWrite,nextSample,pauseSince;
+static DWORD nextWrite,pauseSince;
 static bool inPause,checkpointed;
 static int freeId(int id,int count) {
     for(int i=0;i<8;++i) {
@@ -32,67 +34,31 @@ static void rotate(int k,int count) {
     if(k>=0 && k<count && !active) chosen[k]=freeId((chosen[k]+1)%8,count);
 }
 static void select(int k) {chosen[k]=freeId(k,k);}
-static void setup() {
-    char ini[MAX_PATH];
-    if(snprintf(ini,sizeof ini,"%s\\mandos.ini",BO1_Home())>=MAX_PATH) return;
-    for(int i=0;i<8;++i) {
-        char key[]="P1";key[1]+=i;
-        char buf[64]{};
-        GetPrivateProfileStringA("Profiles",key,"",buf,sizeof buf,ini);
-        if(!i && !*buf) snprintf(buf,sizeof buf,"%.16s",Dvar_GetString("name"));
-        size_t n=0;
-        for(const unsigned char c:buf) {
-            if(!c || n==16) break;
-            if((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-') names[i][n++]=char(c);
-        }
-        names[i][n]=0;
-        bool duplicate=false;
-        for(int j=0;j<i;++j) if(!_stricmp(names[j],names[i])) duplicate=true;
-        if(n<3 || duplicate) {
-            for(int a=i+1;;++a) {
-                snprintf(names[i],sizeof names[i],"Player%d",a);
-                bool ok=true;
-                for(int j=0;j<i;++j) if(!_stricmp(names[j],names[i])) ok=false;
-                if(ok) break;
-            }
-        }
-    }
-    for(int i=0;i<4;i++) chosen[i]=i;
-}
+#include "bo1_player_prefs.inl"
 static void begin() {
     if(active)return;
     if(dirty){flush();if(dirty)return;}
-    if(!book.load(BO1_Home(),mode)) {BO1_Trace("profiles unavailable, preservation mode");return;}
+    if(!book.load(BO1_Home(),mode)) {
+        retryAt=GetTickCount()+3000;
+        BO1_Trace("profiles unavailable, preservation mode");return;
+    }
     initial=book.data;
-    active=true;nextSample=0;nextWrite=GetTickCount()+3500;
+    active=true;retryAt=0;nextWrite=GetTickCount()+3500;
+    match={};
     inPause=checkpointed=false;
-    for(bool &b:started) b=false;
 }
 static void flush() {
     if(!dirty) return;
     if(book.commit(book.data)) {dirty=false;retryAt=0;BO1_Trace("profiles verified");}
     else {retryAt=GetTickCount()+3000;BO1_Trace("profiles save pending");}
 }
-static unsigned add(unsigned a,int b) {
-    return b<=0 ? a : 0xffffffffu-a<unsigned(b) ? 0xffffffffu : a+unsigned(b);
-}
 static void score(int k,int subject) {
-    const auto *world=CG_GetLocalClientGlobals(0);
-    if(!world || unsigned(subject)>=sizeof world->bgs.clientinfo/sizeof world->bgs.clientinfo[0])return;
-    const auto &ci=world->bgs.clientinfo[subject];
-    if(!ci.infoValid) return;
-    int id=networkSingle?0:chosen[k];
+    // Solo Zombies shows the chosen host in the survivor list. Ordinary MP
+    // and single-seat LAN/Online always belong to this PC's primary profile.
+    const bool useSlot=match.source==Source::Split || (mode==0 && match.source==Source::Local);
+    const int id=useSlot?chosen[k]:0;
     if(unsigned(id)>=8)return;
-    auto &dst=book.data.user[id];
-    const auto &base=initial.user[id];
-    auto old=dst;
-    if(!started[k]) {dst.sessions=add(base.sessions,1);started[k]=true;}
-    auto update=[](unsigned &d,unsigned n){if(n>d) d=n;};
-    update(dst.bestScore,add(0,ci.score.score));
-    update(dst.kills,add(base.kills,ci.score.kills));
-    update(dst.assists,add(base.assists,ci.score.assists));
-    update(dst.deaths,add(base.deaths,ci.score.deaths));
-    dirty|=memcmp(&old,&dst,sizeof dst)!=0;
+    dirty|=match.sample(k,subject,clients[k],initial.user[id],book.data.user[id]);
 }
 }
 const char *profileName(int slot) {
@@ -101,7 +67,7 @@ const char *profileName(int slot) {
     return *name ? name : nullptr;
 }
 void finishProfiles() {
-    records::flush();records::active=records::networkSingle=false;
+    records::flush();records::active=false;records::match={};
 }
 float consumeShake(int slot);
 struct Feedback {
@@ -179,33 +145,47 @@ static void effect(int k,int p,const playerState_s &ps,int time,bool enabled,DWO
 }
 void progressFrame() {
     const bool split=CL_SplitScreenSessionRequested();
-    if(BO1_Standby())return;
+    if(BO1_Standby()){
+        if(records::active)finishProfiles();
+        return;
+    }
     const bool visible=IN_IsForegroundWindow() && !N4_BackgroundTest();
     const bool stoppedWorld=Dvar_GetInt("cl_paused")!=0;
     const bool rumble=gpad_rumble && gpad_rumble->current.enabled && !stoppedWorld;
-    const bool loaded=clients && clientConnections && clients[0].snap.valid && !Com_IsMenuLevel(nullptr);
+    const bool connected=clients && clientConnections && cl_maxLocalClients>0;
+    const bool snapshot=connected && clients[0].snap.valid;
+    const bool menu=snapshot && Com_IsMenuLevel(nullptr);
+    const bool loaded=snapshot && !menu;
     const DWORD now=GetTickCount();
     // Light feedback must work even with vibration switched off.
     struct LightSample { bool valid; int port,client,time,event,health; };
     static LightSample samples[4]{};
     bool used[4]{};
-    // A remote player owns the primary profile on that PC. Only use an
-    // authenticated NEXO game channel, never the lobby, alias or server slot
-    // as a durable identity. Split sessions keep their chosen local profiles.
+    // Keep the book open through transient gaps in the snapshot stream. A
+    // split lobby may already have opened it before the map has loaded.
+    using records::Source;
+    const auto state=connected?CL_GetLocalClientConnectionState(0):CA_DISCONNECTED;
+    const bool playing=loaded && state==CA_ACTIVE;
+    const bool replay=playing && (clientConnections[0].demoplaying || Demo_IsPlaying());
     const bool network=NexoLan::gameTransportOwned();
-    const bool single=!split && network && loaded && NexoLan::alias(0) &&
-                      CL_GetLocalClientConnectionState(0)==CA_ACTIVE;
-    if(records::networkSingle && (!network || split))finishProfiles();
+    const bool local=playing && !split && !network;
+    const unsigned serverId=playing?unsigned(clients[0].serverId):0;
+    auto source=records::sourceFor(playing,replay,split,network,
+        network && NexoLan::alias(0),local && Dvar_GetBool("sv_running"),
+        local && clientConnections[0].serverAddress.type==NA_LOOPBACK,
+        local && CL_SplitScreenCanStartMap(Dvar_GetString("mapname")));
+    // A listen host may release its transport before the engine retires the
+    // last loopback snapshot. It must not count twice as a new local match.
+    if(source==Source::Local && records::match.source==Source::Network &&
+       !records::match.changed(Source::Network,serverId))source=Source::None;
+    if(records::match.source!=Source::None && (menu || state==CA_DISCONNECTED || replay ||
+       records::match.changed(source,serverId)))finishProfiles();
     if(!records::active && (!records::retryAt || LONG(now-records::retryAt)>=0)){
         if(records::dirty)records::flush();
-        if(single && !records::dirty){
-            records::begin();
-            records::networkSingle=records::active;
-            if(!records::active)records::retryAt=now+3000;
-        }
+        if(source!=Source::None && !records::dirty)records::begin();
     }
-    const bool sample=(split || single) && loaded && records::active && (!records::nextSample || LONG(now-records::nextSample)>=0);
-    if(sample) records::nextSample=now+200;
+    const bool sample=source!=Source::None && records::active;
+    if(sample)records::match.bind(source,serverId);
     for(int k=0;k<4;++k) {
         int p=split ? N4_Port(k) : k ? -1 : host();
         const bool assigned=unsigned(p)<4 && (!k || (split && k<N4_Count())) && GPad_IsActive(p);
@@ -216,7 +196,7 @@ void progressFrame() {
             used[p]=true;
             auto &previous=samples[k];
             int hp=-1;
-            if(loaded && (!k || CL_IsSplitGuest(k)) &&
+            if(loaded && k<cl_maxLocalClients && (!k || CL_IsSplitGuest(k)) &&
                CL_GetLocalClientConnectionState(k)==CA_ACTIVE && clients[k].snap.valid){
                 auto &s=clients[k].snap.ps;
                 if(s.clientNum==clientConnections[k].clientNum){
@@ -232,8 +212,9 @@ void progressFrame() {
             if(hp<0)previous={};
             light(p,k,hp,hit,paused(k)||stoppedWorld,foreground,now);
         }else samples[k]={};
-        if(!feedback && !sample && !last[k].valid) continue;
-        if((k && (!split || k>=N4_Count() || !CL_IsSplitGuest(k))) || !clients || !clientConnections ||
+        const bool track=sample && (!k || (split && k<N4_Count()));
+        if(!feedback && !track && !last[k].valid) continue;
+        if(!connected || k>=cl_maxLocalClients || (k && (!split || k>=N4_Count() || !CL_IsSplitGuest(k))) ||
            CL_GetLocalClientConnectionState(k)!=CA_ACTIVE || !clients[k].snap.valid) {
             if(last[k].valid) pulse(last[k].port,0,0,0);
             last[k]={};mixers[k]={};consumeShake(k);continue;
@@ -241,8 +222,8 @@ void progressFrame() {
         const auto &snap=clients[k].snap;
         const int id=clientConnections[k].clientNum;
         const bool own=unsigned(id)<32 && id==snap.ps.clientNum;
-        if(sample && own && (snap.ps.pm_type==0 || records::started[k])) records::score(k,id);
-        effect(k,p,snap.ps,snap.serverTime,feedback && own,now,hit);
+        if(track)records::score(k,id);
+        if(feedback || last[k].valid)effect(k,p,snap.ps,snap.serverTime,feedback && own,now,hit);
     }
     for(int i=0;i<4;i++)if(!used[i])light(i,i,-1,false,false,visible,now);
     if(sample){
@@ -256,7 +237,12 @@ void progressFrame() {
         }
         records::inPause=stopped;
         const bool checkpoint=stopped && !records::checkpointed && now-records::pauseSince>=650u;
-        if(records::dirty && (checkpoint || (!stopped && LONG(now-records::nextWrite)>=0))){
+        bool ending=clients[0].snap.ps.pm_type==5;
+#ifdef KISAK_SP
+        ending|=bo1zm::match.active();
+#endif
+        if(records::dirty && (!records::retryAt || LONG(now-records::retryAt)>=0) &&
+           (ending || checkpoint || (!stopped && LONG(now-records::nextWrite)>=0))){
             records::flush();
             records::checkpointed=true;
             records::nextWrite=now+(records::dirty?3000:15000);

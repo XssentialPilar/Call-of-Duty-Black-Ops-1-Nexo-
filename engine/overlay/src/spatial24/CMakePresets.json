@@ -1,0 +1,29 @@
+{
+  "version": 5,
+  "configurePresets": [
+    {
+      "name": "x86-hook",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "Win32",
+      "binaryDir": "${sourceDir}/out/${presetName}"
+    },
+    {
+      "name": "x64-daemon",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/out/${presetName}"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "x86-hook",
+      "configurePreset": "x86-hook",
+      "configuration": "Release"
+    },
+    {
+      "name": "x64-daemon",
+      "configurePreset": "x64-daemon",
+      "configuration": "Release"
+    }
+  ]
+}

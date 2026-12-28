@@ -4,16 +4,22 @@
 #include <bcrypt.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <new>
 #include "bo1_secure.h"
+#include "bo1_ingress.h"
+#include "bo1_network_version.h"
 #include "bo1_return.h"
 #include "bo1_lan.h"
 #include "bo1_dtls.h"
 #include "bo1_p2p.h"
+#ifndef KISAK_SP
+#include "bo1_lan_cards_protocol.h"
+#endif
 
 #pragma comment(lib,"bcrypt.lib")
 extern SOCKET ip_socket;
@@ -30,7 +36,7 @@ constexpr unsigned cookiePeriod=30000;
 // A legacy client consumes T5P1 controls without interpreting them as game
 // traffic. All discovery messages have the same size, even on open hosts.
 // 0 magic, 8 MP/ZM, 9 type, 10 requires password, 11 reserved, 12 IP,
-// 16 port, 20 client nonce, 36 session salt, 52 reserved (zero),
+// 16 port, 20 client nonce, 36 session salt, 52 exact release, 56 Online proof (zero for LAN),
 // 84 issue time, 88 endpoint cookie. Application data uses DTLS directly.
 using Hello=std::array<Bytes,120>;
 enum : Bytes { Query=1, Offer=2, Confirm=3 };
@@ -203,12 +209,20 @@ struct Peer {
     Key key{};
     std::unique_ptr<Dtls> tls;
     std::unique_ptr<Audit> audit;
+#ifndef KISAK_SP
+    Cards::Protocol::Channel cards{};
+#endif
     // The worker owns TLS and output until busy transitions back to false.
     // Socket access stays on engine threads even when a session is cancelled.
     std::atomic<bool> busy{false};
+    Ingress::PeerTraffic traffic;
     Flight in[8],out[8],work;
-    int nIn=0,nOut=0;
-    ~Peer(){SecureZeroMemory(key.data(),key.size());}
+    int firstIn=0,nIn=0,nOut=0;
+    ~Peer(){
+        SecureZeroMemory(key.data(),key.size());
+        SecureZeroMemory(binding,sizeof binding);
+        SecureZeroMemory(nonce.data(),nonce.size());
+    }
 };
 bool emit(void *opaque,const Bytes *p,size_t n){
     auto &peer=*static_cast<Peer*>(opaque);
@@ -250,6 +264,37 @@ Salt salt{};
 Key key{},cookieSecret{};
 std::shared_ptr<Derivation> job;
 std::array<std::shared_ptr<Peer>,maxPeers> peers;
+#ifndef KISAK_SP
+// All access, including UI copies, is serialized by the existing DTLS lock.
+// Local profile publications survive a change of server. Remote data never does.
+Cards::Protocol::Picture localCards[4]{};
+Cards::Protocol::Catalog catalog{};
+Cards::Protocol::Receiver receiver{};
+uint32_t cardSerial=0,lastCardSend=0;
+unsigned cardCursor=0;
+
+void sendCards(uint32_t now){
+    // One small record per interval across the whole host, round-robin.
+    // Do not accumulate credit during stalls or map loading.
+    if(!catalog.version || now-lastCardSend<16)return;
+    for(unsigned i=0;i<maxPeers;++i){
+        cardCursor=(cardCursor+1)%maxPeers;
+        const auto &slot=peers[cardCursor];
+        if(!slot || !slot->direct || slot->failed)continue;
+        auto &p=*slot;
+        RoomPacket packet;
+        if(server){
+            if(!p.cards.next(catalog,now,packet))continue;
+        }else if((!Lobby::guest() && !gameTransportOwned()) ||
+                 !receiver.next(catalog,localCards[0],now,packet))continue;
+        if(p.tls->writeOptional(packet.data(),packet.size()) && p.audit)
+            p.audit->tx.payload(packet.data(),packet.size());
+        p.failed=p.tls->failed();
+        lastCardSend=now;
+        break;
+    }
+}
+#endif
 Hello query{},confirmation{};
 char selectedLabel[25]{};
 // The multicast browser needs a label, never the player's name. The label
@@ -267,22 +312,34 @@ void openSeed(){
     std::memcpy(key.data(),domain,sizeof domain);
     std::memcpy(key.data()+16,salt.data(),salt.size());
 }
-DWORD since=0,lastHello=0,lastOffer=0,lastTick=0,budgetAt=0;
-unsigned budget=0;
+DWORD since=0,lastHello=0,lastOffer=0,lastTick=0;
+Ingress::Handshakes admission;
 void releasePeer(std::shared_ptr<Peer> &slot){
+#ifndef KISAK_SP
+    if(slot && slot->cards.own>=0){
+        catalog.rows[slot->cards.own]={};
+        catalog.version=0; // Wait for a new authoritative roster.
+    }
+#endif
     if(slot && slot->audit)slot->audit->log(slot->failed?"failed":"close");
     slot.reset();
 }
 void clearSession(){
     job.reset();
     for(auto &p:peers)releasePeer(p);
+#ifndef KISAK_SP
+    catalog={};
+    receiver={};
+    for(auto &card:localCards)if(card.id)card.id=Cards::Protocol::advance(cardSerial);
+#endif
     SecureZeroMemory(key.data(),key.size());
     SecureZeroMemory(cookieSecret.data(),cookieSecret.size());
     SecureZeroMemory(confirmation.data(),confirmation.size());
     selectedLabel[0]=0;
     salt={};query={};server=protectedHost=false;target={};
-    budgetAt=lastTick=lastHello=lastOffer=since=0;
-    budget=0;
+    lastTick=lastHello=lastOffer=since=0;
+    SecureZeroMemory(query.data(),query.size());
+    admission={};
 }
 bool fail(const char *why){
     clearSession();
@@ -331,24 +388,56 @@ std::shared_ptr<Peer> *lookup(Endpoint remote){
     for(auto &p:peers)if(p && p->remote==remote)return &p;
     return nullptr;
 }
-bool createPeer(Endpoint remote,DWORD now,const Hello &offer){
-    unsigned count=0,pending=0;
+bool createPeer(Endpoint remote,DWORD now,const Hello &offer,std::shared_ptr<Peer> *replace=nullptr){
+    unsigned count=0,pending=0,fromIp=0;
     std::shared_ptr<Peer> *empty=nullptr;
     for(auto &p:peers){
+        if(&p==replace){empty=&p;continue;}
         if(!p){if(!empty)empty=&p;continue;}
         if(p->remote==remote)return true;
         count++;
-        if(!p->direct)pending++;
+        if(!p->direct){
+            ++pending;
+            if(p->remote.ip==remote.ip)++fromIp;
+        }
     }
-    if(!empty || count>=unsigned(seats)+maxPending || pending>=maxPending)return false;
+    // Leave pending slots for other addresses. Established players never
+    // consume this allowance. Each online route has its own virtual ID.
+    if(!empty || count>=unsigned(seats)+maxPending || pending>=maxPending || fromIp>=3)return false;
     auto p=std::make_shared<Peer>();
     p->remote=remote;p->server=server;p->key=key;
     if(virtualPeer(remote.ip) && !Ice::bindKey(remote,p->key.data(),p->key.size()))return false;
     std::memcpy(p->binding,offer.data(),sizeof p->binding);
     std::memcpy(p->nonce.data(),offer.data()+20,p->nonce.size());
     p->created=p->seen=now;p->lastStep=now-50;
+    // Keep a previous LAN session intact if there is no negotiation slot.
+    if(replace)releasePeer(*replace);
     *empty=std::move(p);
     return true;
+}
+// Called under guard. Start a bounded worker as soon as a flight arrives.
+// Only progress() flushes the result and authorizes a route. A pending worker
+// owns its work buffer and TLS context until the release/acquire handoff.
+void scheduleStep(std::shared_ptr<Peer> &slot,DWORD now){
+    auto &p=*slot;
+    if(p.direct || p.busy.load(std::memory_order_acquire) || p.failed ||
+       p.nOut || (p.tls && p.tls->ready()))return;
+    if(!p.nIn && ((!p.started && p.server) || now-p.lastStep<50))return;
+    if(workers.load()>=2)return;
+    auto *task=new(std::nothrow) std::shared_ptr<Peer>(slot);
+    if(!task){p.failed=true;return;}
+    p.work.length=0;
+    if(p.nIn){
+        const auto &packet=p.in[p.firstIn];
+        p.work.length=packet.length;
+        std::memcpy(p.work.data,packet.data,packet.length);
+        p.firstIn=(p.firstIn+1)%8;
+        --p.nIn;
+    }
+    p.lastStep=now;p.busy.store(true,std::memory_order_release);++workers;
+    if(!TrySubmitThreadpoolCallback(handshake,task,nullptr)){
+        delete task;--workers;p.busy.store(false);p.failed=true;
+    }
 }
 void beginHandshake(DWORD now){
     if(!createPeer(target,now,confirmation)){fail("Unable to start secure connection.");return;}
@@ -356,15 +445,37 @@ void beginHandshake(DWORD now){
     state.store(SecureState::Handshake);
     since=now;
     rawSend(target,confirmation.data(),confirmation.size());
+    if(auto *slot=lookup(target))scheduleStep(*slot,now);
+}
+// Only the owner of a live Online route can prove knowledge of the
+// invitation. LAN uses its own address scope and carries no link proof.
+bool checkAdmission(Endpoint ep,const Hello &msg){
+    if(getRoomInt(msg.data()+52)!=NexoVersion::release)return false;
+    if(!virtualPeer(ep.ip))return emptyBytes(msg.data()+56,28);
+    Bytes tag[28]{};
+    const bool ok=Ice::admissionTag(ep,msg.data(),tag) && equalBytes(tag,msg.data()+56,sizeof tag);
+    SecureZeroMemory(tag,sizeof tag);
+    return ok;
 }
 void serverControl(Endpoint source,Hello &msg,DWORD now){
     if(state.load()!=SecureState::Ready || !hosting())return;
     const Endpoint localPeer{getRoomInt(msg.data()+12),getRoomInt(msg.data()+16)};
     if(!localPeer.port || localPeer.port>65535 || !secureLocalTarget(localPeer,source))return;
-    // Hard ceiling on work and replies, including invalid cookie echoes.
-    if(now-budgetAt>=1000){budgetAt=now;budget=0;}
-    if(budget>=64)return;
-    ++budget;
+    // Check the fixed envelope before spending a reply or MAC budget.
+    if(msg[9]==Query){
+        if(msg[10] || !emptyBytes(msg.data()+36,16) || !emptyBytes(msg.data()+84,36))return;
+    }else if(msg[9]!=Confirm || msg[10]!=Bytes(protectedHost) ||
+             now-getRoomInt(msg.data()+84)>cookiePeriod)return;
+    auto *prior=lookup(source);
+    if(prior){
+        const auto &peer=**prior;
+        // Ignore repeated confirms and keep active Online routes intact.
+        // LAN reconnects from a reused port need a quiet period and new cookie.
+        if(peer.direct && (virtualPeer(source.ip) || now-peer.seen<2000u))return;
+        if(msg[9]==Confirm && (equalBytes(peer.nonce.data(),msg.data()+20,16) ||
+           int(getRoomInt(msg.data()+84)-peer.created)<0))return;
+    }
+    if(!admission.allow(source.ip,msg[9]==Confirm,now))return;
     sockaddr_in addr{};int len=sizeof addr;
     if(virtualPeer(source.ip)){
         if(localPeer.port!=Ice::host.port)return;
@@ -372,28 +483,18 @@ void serverControl(Endpoint source,Hello &msg,DWORD now){
              ntohs(addr.sin_port)!=localPeer.port)return;
     Key mac{};
     if(msg[9]==Query){
-        if(msg[10] || !emptyBytes(msg.data()+36,msg.size()-36))return;
+        if(!checkAdmission(source,msg))return;
         msg[9]=Offer;
         msg[10]=protectedHost?1:0;
         std::memcpy(msg.data()+36,salt.data(),salt.size());
+        if(virtualPeer(source.ip) && !Ice::admissionTag(source,msg.data(),msg.data()+56))return;
         putRoomInt(msg.data()+84,now);
         if(!makeCookie(msg,source,mac))return;
         std::memcpy(msg.data()+88,mac.data(),mac.size());
         rawSend(source,msg.data(),msg.size());
     }else if(msg[9]==Confirm){
-        if(now-getRoomInt(msg.data()+84)>cookiePeriod ||
-           !makeCookie(msg,source,mac) || !equalBytes(mac.data(),msg.data()+88,mac.size()))return;
-        auto *prior=lookup(source);
-        if(prior){
-            // A second unauthenticated hello cannot evict a live private route.
-            if(virtualPeer(source.ip) && (*prior)->direct)return;
-            if(equalBytes((*prior)->nonce.data(),msg.data()+20,16))return;
-            // A new attempt from the same game port must not inherit an
-            // old session. Ignore delayed echoes from an earlier attempt.
-            if(int(getRoomInt(msg.data()+84)-(*prior)->created)<0)return;
-            releasePeer(*prior);
-        }
-        createPeer(source,now,msg);
+        if(!makeCookie(msg,source,mac) || !equalBytes(mac.data(),msg.data()+88,mac.size()))return;
+        createPeer(source,now,msg,prior);
     }
 }
 void clientControl(Endpoint source,Hello &msg,DWORD now){
@@ -402,7 +503,7 @@ void clientControl(Endpoint source,Hello &msg,DWORD now){
        (phase!=SecureState::Discovering && phase!=SecureState::Password && phase!=SecureState::Deriving) ||
        !equalBytes(msg.data()+12,query.data()+12,24))return;
     const bool password=msg[10]!=0;
-    if(!emptyBytes(msg.data()+52,key.size()))return;
+    if(!checkAdmission(source,msg))return;
     if(selectedLabel[0]){
         char received[25]{};
         labelFor(received,password,msg.data()+36);
@@ -469,24 +570,123 @@ void progress(std::shared_ptr<Peer> &slot,DWORD now){
         }
         return;
     }
-    if(!p.nIn && ((!p.started && p.server) || now-p.lastStep<50))return;
-    if(workers.load()>=2)return;
-    auto *task=new(std::nothrow) std::shared_ptr<Peer>(slot);
-    if(!task){p.failed=true;return;}
-    p.work.length=0;
-    if(p.nIn){
-        p.work=p.in[0];
-        --p.nIn;
-        for(int i=0;i<p.nIn;++i)p.in[i]=p.in[i+1];
-    }
-    p.lastStep=now;p.busy.store(true,std::memory_order_release);++workers;
-    if(!TrySubmitThreadpoolCallback(handshake,task,nullptr)){
-        delete task;--workers;p.busy.store(false);p.failed=true;
-    }
+    scheduleStep(slot,now);
 }
 }
 
 SecureState secureState(){return state.load();}
+#ifndef KISAK_SP
+void Cards::publishLocal(int seat,const Wire &card){
+    if(unsigned(seat)>=4)return;
+    if(!valid(card)){clearLocal(seat);return;}
+    std::lock_guard<std::mutex> lock(guard);
+    if(localCards[seat].data!=card)localCards[seat]={Protocol::advance(cardSerial),card};
+}
+void Cards::publishRank(int seat,int rank,int prestige){
+    if(unsigned(seat)>=4)return;
+    const bool known=unsigned(rank)<50 && unsigned(prestige)<=15;
+    const auto level=Protocol::Byte(known?rank+1:0);
+    const auto icon=Protocol::Byte(known?prestige:0);
+    std::lock_guard<std::mutex> lock(guard);
+    auto &entry=localCards[seat];
+    if(!entry.data[0] || (entry.level==level && entry.prestige==icon))return;
+    entry.level=level;entry.prestige=icon;
+    entry.id=Protocol::advance(cardSerial);
+}
+void Cards::clearLocal(int seat){
+    if(unsigned(seat)>=4)return;
+    std::lock_guard<std::mutex> lock(guard);
+    if(localCards[seat].data[0])localCards[seat]={Protocol::advance(cardSerial),{}};
+}
+void Cards::hostRoster(const RoomInfo &view,const Bindings &bindings){
+    std::lock_guard<std::mutex> lock(guard);
+    const int count=view.server.players;
+    if(!server || secureState()!=SecureState::Ready || count<1 || count>seats)return;
+    bool changed=!catalog.matches(&view);
+    catalog.count=count;
+    catalog.game=!view.inLobby;
+    // Bind ownership exclusively from local loopback controllers and the
+    // engine's accepted remote addresses. Never trust a guest-supplied index.
+    for(auto &p:peers)if(p && p->direct){
+        int owner=-1;
+        for(int i=1;i<count;++i)if(bindings[i].remote==p->remote){
+            if(owner!=-1){owner=-1;break;} // ambiguous endpoint
+            owner=i;
+        }
+        if(p->failed)owner=-1;
+        if(owner!=p->cards.own)changed=true;
+        p->cards.own=owner;
+    }
+    for(int i=0;i<count;++i){
+        const auto &b=bindings[i];
+        Protocol::Picture picture{};
+        if(unsigned(b.local)<4 && localCards[b.local].data[0])picture=localCards[b.local];
+        else if(b.remote.port){
+            const auto *p=NexoLan::lookup(b.remote);
+            if(p && (*p)->direct && (*p)->cards.own==i)picture=(*p)->cards.uploaded;
+        }
+        auto &r=catalog.rows[i];
+        const auto slot=catalog.game?Protocol::Byte(b.slot):Protocol::absent;
+        if(r.slot!=slot || picture.id!=r.picture.id)changed=true;
+        r.slot=slot;
+        r.picture=picture;
+        std::memcpy(r.name,view.players[i].name,sizeof r.name);
+    }
+    if(changed){
+        for(int i=count;i<seats;++i)catalog.rows[i]={};
+        catalog.version=Protocol::advance(cardSerial);
+        for(auto &p:peers)if(p && p->direct && p->cards.acknowledged)p->cards.attempts=0;
+    }
+}
+static bool visibleCardRow(int row){
+    if(unsigned(row)>=seats || row>=catalog.count)return false;
+    if(secureState()!=SecureState::Ready || !catalog.version)return false;
+    if(server){
+        if(!Lobby::host() || catalog.game)return false;
+        // A room reply may have inserted a returning visitor earlier in
+        // the visible list since the last publication. Never flash another
+        // player's card, even for one frame or for identical display names.
+        int i=Lobby::last.server.players;
+        if(row>=i){
+            for(const auto &v:Lobby::visitors)if(v.present && i++==row){
+                const auto *p=NexoLan::lookup(v.endpoint);
+                return p && (*p)->direct && !(*p)->failed && (*p)->cards.own==row &&
+                    catalog.rows[row].picture.data[0];
+            }
+            return false;
+        }
+        if(row>=4 || catalog.rows[row].picture.id!=localCards[row].id)return false;
+    }else if(!Lobby::guest() || !catalog.matches(roomInfo(target)))return false;
+    return catalog.rows[row].picture.data[0]!=0;
+}
+bool Cards::lookup(int row,Wire &out){
+    std::lock_guard<std::mutex> lock(guard);
+    return visibleCardRow(row) && catalog.get(row,out);
+}
+bool Cards::rosterRank(int localSeat,int wireRow,int &rank,int &prestige){
+    rank=prestige=-1;
+    std::lock_guard<std::mutex> lock(guard);
+    const Protocol::Picture *pic=nullptr;
+    if(unsigned(localSeat)<4)pic=&localCards[localSeat];
+    else if(localSeat==-1 && visibleCardRow(wireRow))pic=&catalog.rows[wireRow].picture;
+    if(!pic || !pic->level || !pic->data[0])return false;
+    rank=pic->level-1;
+    prestige=pic->prestige;
+    return true;
+}
+int Cards::ownRow(){
+    std::lock_guard<std::mutex> lock(guard);
+    return !server && secureState()==SecureState::Ready && Lobby::guest() &&
+        catalog.matches(roomInfo(target))?receiver.own:-1;
+}
+bool Cards::lookupGame(int slot,Wire &out){
+    if(unsigned(slot)>=seats || !gameTransportOwned())return false;
+    std::lock_guard<std::mutex> lock(guard);
+    if(secureState()!=SecureState::Ready || !catalog.game || !catalog.version)return false;
+    for(int i=0;i<catalog.count;++i)if(catalog.rows[i].slot==slot)return catalog.get(i,out);
+    return false;
+}
+#endif
 const char *secureError(){return reason.load();}
 bool secureActive(){return secureState()!=SecureState::Off || hosting() || gameTransportOwned();}
 bool secureReady(Endpoint remote){
@@ -536,11 +736,14 @@ bool secureBegin(Endpoint peer,const char *expectedLabel){
         strcpy_s(selectedLabel,expectedLabel);
     }
     target=peer;
-    std::memcpy(query.data(),"T5P1NXD2",8);
+    std::memcpy(query.data(),NexoVersion::hello,8);
     query[8]=Bytes(seats);query[9]=Query;
     putRoomInt(query.data()+12,peer.ip);
     putRoomInt(query.data()+16,peer.port);
     if(!randomBytes(query.data()+20,16))return fail("Unable to initialize session.");
+    putRoomInt(query.data()+52,NexoVersion::release);
+    if(virtualPeer(peer.ip) && !Ice::admissionTag(peer,query.data(),query.data()+56))
+        return fail("Private room verification unavailable.");
     since=lastHello=GetTickCount();
     rawSend(target,query.data(),query.size());
     return true;
@@ -554,8 +757,12 @@ void secureTick(){
     if(secureState()==SecureState::Off)return;
     std::lock_guard<std::mutex> lock(guard);
     const DWORD now=GetTickCount();
-    if(now==lastTick)return;
-    lastTick=now;
+    // A Windows tick can span several frames and several completed
+    // negotiations. Keep the game timers in their original clock domain.
+    using namespace std::chrono;
+    const DWORD pump=DWORD(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+    if(pump==lastTick)return;
+    lastTick=pump;
     const auto phase=state.load();
     if(phase==SecureState::Failed || phase==SecureState::Off || phase==SecureState::Ended)return;
     if(!server && !nearby(target.ip)){fail("Host is outside this network.");return;}
@@ -568,7 +775,8 @@ void secureTick(){
         }
         // The first hello can race ICE admission. Retry promptly, then
         // back off so a full group cannot flood a host that is still loading.
-        const unsigned interval=shared?(now-since<1500u?200u:now-since<8000u?400u:1000u):400u;
+        const unsigned interval=now-since<300u?125u:
+            shared?(now-since<1500u?250u:now-since<8000u?400u:1000u):400u;
         if(now-lastHello>=interval){
             lastHello=now;
             rawSend(target,query.data(),query.size());
@@ -601,6 +809,9 @@ void secureTick(){
         progress(p,now);
         if(state.load()==SecureState::Failed)break;
     }
+#ifndef KISAK_SP
+    if(state.load()==SecureState::Ready)sendCards(now);
+#endif
 }
 bool secureSend(Endpoint to,const Bytes *data,size_t n){
     if(Lobby::waiting() && (!data || n!=RoomPacket{}.size() || !roomHeader(data,int(n),zombies)))return false;
@@ -611,20 +822,27 @@ bool secureSend(Endpoint to,const Bytes *data,size_t n){
     auto &p=**found;
     if(p.failed)return false;
     const bool ok=p.tls->write(data,n);
+#ifndef KISAK_SP
+    if(ok && server && roomHeader(data,n,false) && (data[10]==Bytes(RoomType::Waiting) ||
+       data[10]==Bytes(RoomType::Playing) || data[10]==Bytes(RoomType::Lobby))){
+        p.cards.inspected=GetTickCount();
+        p.cards.viewing=true;
+    }
+#endif
     if(ok && p.audit)p.audit->tx.payload(data,n);
     p.failed=p.tls->failed();
     return ok;
 }
 int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
     if(!data || length<=0 || length>capacity)return 0;
-    const bool meta=length==int(Hello{}.size()) && !std::memcmp(data,"T5P1NXD2",8);
+    const bool meta=length==int(Hello{}.size()) && !std::memcmp(data,NexoVersion::hello,8);
     const bool exchange=Dtls::isExchange(data,size_t(length));
     const bool record=length>=13 && data[0]>=20 && data[0]<=23 &&
         data[1]==0xfe && (data[2]==0xfd || data[2]==0xff);
     if(!secureActive()){
         if(virtualPeer(from.ip))return 0;
         // Discard late handshakes and room queries after leaving a session.
-        if(meta || exchange || record || (length>=7 && !std::memcmp(data,"T5P1NXD",7)) || (length==int(RoomPacket{}.size()) && !std::memcmp(data,"T5P1NXLR",8)))return 0;
+        if(meta || exchange || record || (length>=6 && !std::memcmp(data,"T5P1NX",6)))return 0;
         return length;
     }
     if((!record && !exchange && !meta) || size_t(length)>maxPlain+37 || !from.port ||
@@ -634,7 +852,7 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
     if(meta){
         // An independent room may admit known ICE routes before a map exists.
         if(Lobby::waiting() && !(Lobby::host() && Ice::sharedHost() && Ice::live(from.ip)))return 0;
-        if(data[8]!=seats || data[11])return 0;
+        if(data[8]!=seats || data[11] || getRoomInt(data+52)!=NexoVersion::release)return 0;
         Hello msg;
         std::memcpy(msg.data(),data,msg.size());
         if(server)serverControl(from,msg,now);
@@ -645,14 +863,16 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
     if(!found)return 0;
     auto &p=**found;
     if(!p.direct){
-        if(length<=int(maxHandshake) && p.nIn<8){
-            auto &flight=p.in[p.nIn++];
+        if(length<=int(maxHandshake) && p.nIn<8 && p.traffic.pending(now)){
+            auto &flight=p.in[(p.firstIn+p.nIn)%8];
             flight.length=size_t(length);
             std::memcpy(flight.data,data,flight.length);
+            ++p.nIn;
+            scheduleStep(*found,now);
         }
         return 0;
     }
-    if(p.failed || exchange)return 0;
+    if(p.failed || exchange || !p.traffic.established(now,uint32_t(length)))return 0;
     // Each TLS object has one owner at a time. The fast path never queues
     // gameplay packets onto worker threads, and never returns wire bytes.
     thread_local Bytes plain[maxPlain];
@@ -666,6 +886,18 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
             SecureZeroMemory(plain,size_t(n));return 0;
         }
     }
+#ifndef KISAK_SP
+    if(Cards::Protocol::control(plain,n)){
+        if(server)p.cards.receive(plain,catalog,now,cardSerial);
+        else if(from==target)receiver.receive(plain,catalog,now);
+        // Cosmetic controls must never keep a disconnected game alive.
+        if(p.audit){
+            p.audit->rx.record(data,size_t(length),size_t(n));
+            p.audit->rx.payload(plain,size_t(n));
+        }
+        SecureZeroMemory(plain,size_t(n));return 0;
+    }
+#endif
     // Voluntary departure releases just this guest, even if their link
     // is still valid. Only accept this on a verified lobby channel.
     if(server && Lobby::host() && Ice::sharedHost() && roomHeader(plain,n,zombies) &&
@@ -683,7 +915,7 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
             state.store(SecureState::Ended);
         SecureZeroMemory(plain,size_t(n));return 0;
     }
-    if(Lobby::waiting() && !roomHeader(plain,n,zombies)){
+    if((Lobby::waiting() || (n>=8 && !std::memcmp(plain,"T5P1NXLR",8))) && !roomHeader(plain,n,zombies)){
         SecureZeroMemory(plain,size_t(n));
         return 0;
     }

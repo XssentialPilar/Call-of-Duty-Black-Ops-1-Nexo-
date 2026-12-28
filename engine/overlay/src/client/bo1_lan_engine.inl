@@ -4,10 +4,15 @@
 // Included from directory_engine.cpp. Only the main thread polls the browser.
 // The game server still owns admission, protocol compatibility and snapshots.
 #include <client/bo1_lan.h>
+#include <client/bo1_lan_timing.h>
 #include <client/bo1_return.h>
 #include <client/bo1_p2p.h>
 #include <client/bo1_guestid.h>
 #include <client/bo1_secure.h>
+#ifndef KISAK_SP
+#include <client/bo1_lan_cards.h>
+#include <client/bo1_split_bots.h>
+#endif
 #include <client/bo1_survivors.h>
 namespace NexoLan {
 namespace {
@@ -22,8 +27,11 @@ Endpoint destination{};
 CommandClock commandClock{};
 char wanted[64]{};
 int original=0, oldParty=0, oldLocal=0;
-std::atomic<int> target{1};
-std::atomic<unsigned> began{0};
+Timing::SeatWait formation;
+Timing::RosterClock rosterClock;
+#ifndef KISAK_SP
+int localReservations=1;
+#endif
 unsigned queued=0;
 void reportTransport(const char *event){
     if(std::getenv("BO1_N4_QA") && std::getenv("NEXO_QA_LAN"))
@@ -78,14 +86,10 @@ bool commandDue(uint32_t now){
     return !joined || !alias(0) || commandClock.due(now);
 }
 void expect(int players){
-    target.store(players>=1 && players<=seats?players:1);
+    formation.stage(players,seats);
 }
 int expected(){
-    if(!hosting())return 1;
-    const auto now=GetTickCount();
-    unsigned zero=0;
-    began.compare_exchange_strong(zero,now);
-    return now-began.load()<90000 ? target.load() : 1;
+    return hosting() && gameOwner.load()==GameOwner::Host?formation.expected(GetTickCount64()):1;
 }
 int originalCapacity(){return hosting()?original:0;}
 void Lobby::leave(){
@@ -173,7 +177,11 @@ void start(const char *map,int localSeats){
     oldParty=Dvar_GetInt("party_maxplayers");
     oldLocal=Dvar_GetInt("party_maxlocalplayers");
     queued=GetTickCount();
-    began=0;
+    formation.start(localSeats>=1 && localSeats<=4?localSeats:1);
+#ifndef KISAK_SP
+    localReservations=localSeats>=1 && localSeats<=4?localSeats:1;
+#endif
+    rosterClock={};
     activate();
     wasLive=false;
     I_strncpyz(wanted,map,sizeof wanted);
@@ -253,7 +261,7 @@ static void retireGuest(){
         // host's current, authenticated Lobby reply before leaving gameplay.
         const auto now=GetTickCount();
         if(!returnQueued && now-queued>=900 && unsigned(cls.realtime)-unsigned(clc->lastPacketTime)>=900 &&
-           now-probeTick>=100){
+           (now-probeTick>=100 || roomWorkPending())){
             probeTick=now;
             if(pollHostReturn(destination)){
                 reportTransport("guest confirmed host return");
@@ -284,7 +292,14 @@ static void retireGuest(){
 void frame(){
     if(Ice::sharedHost()){
         const auto locals=(std::max)(1,Lobby::last.server.players);
-        Ice::service(accepting()?seats-locals:0);
+        int capacity=seats-locals;
+#ifndef KISAK_SP
+        // The first local roster can arrive after guests are already
+        // connecting. Preserve the frozen seat count during that interval.
+        if(gameOwner.load()==GameOwner::Host)
+            capacity=seats-(std::max)(locals,localReservations)-SplitBots::match().count();
+#endif
+        Ice::service(accepting() && capacity>0?capacity:0);
     }
     secureTick();
     if(Lobby::guest()){
@@ -300,6 +315,10 @@ void frame(){
         auto view=Lobby::last;
         view.inLobby=true;
         auto &row=view.server;
+#ifndef KISAK_SP
+        Cards::Bindings bindings{};
+        for(int i=0;i<row.players && i<4;++i)bindings[i].local=i;
+#endif
         const unsigned now=GetTickCount();
         for(auto &v:Lobby::visitors){
             if(!v.endpoint.port)continue;
@@ -309,8 +328,16 @@ void frame(){
                 continue;
             }
             if(now-v.seen>=expireMs){v.present=false;continue;}
-            if(row.players<seats)view.players[row.players++]=v.player;
+            if(row.players<seats){
+#ifndef KISAK_SP
+                bindings[row.players].remote=v.endpoint;
+#endif
+                view.players[row.players++]=v.player;
+            }
         }
+#ifndef KISAK_SP
+        Cards::hostRoster(view,bindings);
+#endif
         publish(&row,&view);
         return;
     }
@@ -347,9 +374,9 @@ void frame(){
         finish();
         return;
     }
-    // Start a fresh deadline per match; do not inherit the previous host's
-    // scheduling state. Subtract unsigned tick counts across wraparound.
-    if(wasLive && now-queued<250)return;
+    // A pending authenticated join can refresh the roster early. Regular
+    // updates keep their own phase, including on high-refresh displays.
+    if(!rosterClock.due(now,roomWorkPending()))return;
     queued=now;
     wasLive=true;
     if(phase!=SecureState::Ready)return;
@@ -371,6 +398,9 @@ void frame(){
     }
     if(primary<0)return;
     RoomInfo locals{};
+#ifndef KISAK_SP
+    Cards::Bindings bindings{};
+#endif
     for(int order=0;order<seats;++order){
         const int i=order==0 ? primary : order<=primary ? order-1 : order;
         const auto &client=svs.clients[i];
@@ -379,6 +409,12 @@ void frame(){
         if(!client.bIsTestClient && addr.type!=NA_LOOPBACK && addr.type!=NA_IP)continue;
         const auto *session=level.clients && i<level.maxclients ? &level.clients[i].sess : nullptr;
         const bool active=client.header.state==CS_ACTIVE;
+#ifndef KISAK_SP
+        // Only the game server can report a bot. Never reserve a roster row
+        // for a configured count, an empty client or a pending spawn.
+        if(client.bIsTestClient && (!active || !session || session->connected!=CON_CONNECTED ||
+            session->cs.clientIndex!=i))continue;
+#endif
         if(session && session->connected==CON_DISCONNECTED){
             if(i==primary)return;
             continue;
@@ -391,6 +427,15 @@ void frame(){
             if(!secureReady(remote))continue;
         }
         auto &member=roster.players[row.players++];
+#ifndef KISAK_SP
+        auto &binding=bindings[row.players-1];
+        binding.slot=i;
+        binding.remote=remote;
+        if(addr.type==NA_LOOPBACK && !client.bIsTestClient){
+            for(int local=0;local<4 && local<cl_maxLocalClients;++local)
+                if(addr.port==Com_LocalClient_GetNetworkID(local)){binding.local=local;break;}
+        }
+#endif
         // Active clients may be spectators or waiting to spawn. This bit only
         // describes the network and game sign-on, never health or team.
         member.loading=!active || !session || session->connected!=CON_CONNECTED || session->cs.clientIndex!=i;
@@ -417,6 +462,16 @@ void frame(){
             if(nameChar(c) && (c!=' ' || (n && member.name[n-1]!=' ')))member.name[n++]=c;
         }
         if(n && member.name[n-1]==' ')member.name[n-1]=0;
+#ifndef KISAK_SP
+        if(client.bIsTestClient){
+            char label[maxName+1]{};
+            std::snprintf(label,sizeof label,"BOT %.*s",maxName-4,member.name);
+            const auto len=std::strlen(label);
+            if(len && label[len-1]==' ')label[len-1]=0;
+            std::memset(member.name,0,sizeof member.name);
+            strcpy_s(member.name,label);
+        }
+#endif
         // A transient empty or non-printable engine name must not invalidate
         // the entire room response while the player finishes connecting.
         if(!validName(member.name)){
@@ -466,11 +521,34 @@ void frame(){
         locals.server=row;locals.server.players=count;
         Lobby::last=locals;
     }
+#ifndef KISAK_SP
+    Cards::hostRoster(roster,bindings);
+#endif
     publish(&row,&roster);
     if(std::getenv("BO1_N4_QA") && std::getenv("NEXO_QA_LAN")){
         static unsigned nextReport=0;
         if(!nextReport || int(now-nextReport)>=0){
             nextReport=now+1000;
+#ifndef KISAK_SP
+            if(std::getenv("NEXO_QA_ROOM_BOTS")){
+                int humans=0,ai=0,friendly=0,enemy=0;
+                for(int i=0;i<seats;++i){
+                    const auto &c=svs.clients[i];
+                    if(c.header.state!=CS_ACTIVE || c.dropReason || c.bIsDemoClient)continue;
+                    if(!c.bIsTestClient){++humans;continue;}
+                    ++ai;
+                    if(!level.clients || i>=level.maxclients || primary>=level.maxclients)continue;
+                    const auto side=level.clients[i].sess.cs.team;
+                    if(side==TEAM_AXIS || side==TEAM_ALLIES){
+                        if(side==level.clients[primary].sess.cs.team)++friendly;
+                        else ++enemy;
+                    }
+                }
+                Com_Printf(14,"LAN room bots mode=%s humans=%d active=%d friendly=%d enemy=%d plan=%d skill=%s managed=%d\n",
+                    row.mode,humans,ai,friendly,enemy,SplitBots::match().count(),
+                    Dvar_GetString("nexo_room_bots_difficulty"),Dvar_GetInt("scr_bots_managed_spawn"));
+            }
+#endif
             Com_Printf(14,"LAN active map=%s players=%d limit=%d port=%d valid=%d host=%s\n",row.map,row.players,seats,row.address.port,int(valid(row,zombies)),row.name);
         }
     }

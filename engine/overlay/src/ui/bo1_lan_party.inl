@@ -1,12 +1,21 @@
 // In the BO1 frontend. Use the lobby's centred 480-line grid and game assets.
+#include "bo1_join_progress.h"
 namespace Online {
-enum class Notice { None, NoReply, Ended, CheckPassword, Full, JoiningClosed };
+enum class Notice { None, NoReply, Ended, CheckPassword, Full, JoiningClosed, SecureFailed, RosterFailed, Lost, RouteFailed };
 static void resumeLink(bool host,Notice why);
+static void drawVerification(const char *back);
 }
+#ifdef KISAK_MP
+bool nativeBackdrop=false;
+#endif
 namespace Party {
 enum class Page { Closed, Local, Home, Find, Direct, Name, Settings, Inspect, Ready, HostKey, GuestKey, InputName, InputKey, Link };
 enum class Action { Create, Listed, Manual, Guest };
 static Page page=Page::Closed;
+// Pure query for the paint pass. Never reconcile a connection from the renderer.
+static bool modalPage(){
+    return page!=Page::Closed && page!=Page::Home && page!=Page::Local && page!=Page::Ready;
+}
 static Action action=Action::Create;
 static int focus=0,top=0,guest=0;
 static NexoLan::Server readyServer{};
@@ -17,7 +26,7 @@ static bool submittedKey=false;
 static bool requestedRoom=false,hiddenLink=false,linkReady=false,initialLink=false;
 static DWORD queuedRoomCopy=0;
 static bool password(){return page==Page::HostKey || page==Page::GuestKey || page==Page::InputKey;}
-static bool spanish(){return Dvar_GetInt("loc_language")==5;}
+static bool spanish(){return Dvar_GetInt("loc_language")==LANGUAGE_SPANISH && !Dvar_GetBool("loc_forceEnglish");}
 #ifndef KISAK_SP
 static int child=-1;
 static bool returnToGuest=false;
@@ -198,24 +207,24 @@ static void pollGuest(){
         using Online::Notice;
         if(state==SecureState::Ended){leaveLink(Notice::Ended);return;}
         if(state==SecureState::Failed || state==SecureState::Off){
-            leaveLink(submittedKey && page==Page::Inspect && !requestedRoom?
-                Notice::CheckPassword:Notice::NoReply);return;
+            leaveLink(page==Page::Ready?Notice::Lost:requestedRoom?Notice::RosterFailed:
+                submittedKey && page==Page::Inspect?Notice::CheckPassword:Notice::SecureFailed);return;
         }
         if(page==Page::Ready){
             // Only fresh, validated replies count. Reissuing a query cannot
             // reset the deadline. Give map transitions a longer grace period.
             if(const auto *live=currentRoom())lastRoomReply=live->server.seen;
             else if(roomClosed(selected))lastRoomReply=GetTickCount();
-            else if(GetTickCount()-lastRoomReply>=Ice::roomCheckMs)leaveLink(Notice::NoReply);
+            else if(GetTickCount()-lastRoomReply>=Ice::roomCheckMs)leaveLink(Notice::Lost);
             return;
         }
         const unsigned now=GetTickCount();
         if(!joiningRoom.remaining(now)){
-            if(!joiningRoom.retry(now)){leaveLink(Notice::NoReply);return;}
+            if(!joiningRoom.retry(now)){leaveLink(requestedRoom?Notice::RosterFailed:Notice::SecureFailed);return;}
             // Keep authenticated channels intact. Reissue only the outstanding
             // query, never a password or an already completed admission.
             if(state==SecureState::Discovering && !secureBegin(selected)){
-                leaveLink(Notice::NoReply);return;
+                leaveLink(Notice::SecureFailed);return;
             }
             if(requestedRoom && roomPending(selected)){cancelRoom();requestedRoom=false;}
         }
@@ -234,7 +243,11 @@ static void pollGuest(){
     }
     if(!secureReady(selected))return;
     if(!requestedRoom){
-        if(!requestRoom(selected)){abortGuest("Host is no longer on this network.");return;}
+        if(!requestRoom(selected)){
+            if(shared)leaveLink(Online::Notice::RosterFailed);
+            else abortGuest("Host is no longer on this network.");
+            return;
+        }
         requestedRoom=true;
     }
     if(roomPending(selected))return;
@@ -243,7 +256,11 @@ static void pollGuest(){
         if(shared){leaveLink(Online::Notice::JoiningClosed);return;}
         abortGuest(spanish()?"Partida en curso. Ingreso cerrado.":"Joining in progress is disabled.");return;
     }
-    if(!live){abortGuest("No room response. Try again.");return;}
+    if(!live){
+        if(shared)leaveLink(Online::Notice::RosterFailed);
+        else abortGuest("No room response. Try again.");
+        return;
+    }
     if(action==Action::Listed && !chosen.sameMatch(live->server)){
         abortGuest("Match changed. Choose again.");return;
     }
@@ -305,13 +322,14 @@ static void create(){
         if(Named(parent->items[i]->window.name,lanButton)){item=parent->items[i];break;}
     if(!item){NexoLan::Ice::reset();NexoLan::stop();enter(Page::Home);error("Could not open Zombies.");return;}
     zombieSelection=true;
-    begin();room.lan=true;strcpy_s(room.aliases.text[0],alias);
+    begin();room.lan=true;records::chosen[0]=0;records::localProfiles::prompt=false;strcpy_s(room.aliases.text[0],alias);
     solo=options=false;
     Item_RunScript(0,dc,item,"setDvar menu_parent_3d_tv_name main_online ; "
         "setDvar next_menu_name levels_zombie ; open blackout_3d_tv ;");
 #else
     if(!OpenSplitLobby(dc,true)){NexoLan::Ice::reset();NexoLan::stop();enter(Page::Home);error("Could not open the match lobby.");return;}
-    begin();room.lan=true;strcpy_s(room.aliases.text[0],alias);
+    begin();room.lan=true;records::chosen[0]=0;records::localProfiles::prompt=false;strcpy_s(room.aliases.text[0],alias);
+    // The host controls an archived bot preset. Never reset it on reopen or rehost.
 #endif
     if(opening){
         NexoLan::Lobby::reset();
@@ -347,7 +365,11 @@ static void confirm(){
     }
     if(page==Page::GuestKey){
         if(!typing.used){error(spanish()?"Escribe la clave.":"Enter the password.");return;}
-        if(!secureSubmit(typing.get())){abortGuest("Unable to submit password.");return;}
+        if(!secureSubmit(typing.get())){
+            if(Ice::sharedGuest())leaveLink(Online::Notice::SecureFailed);
+            else abortGuest("Unable to submit password.");
+            return;
+        }
         if(Ice::sharedGuest())joiningRoom.resume(GetTickCount());
         submittedKey=true;typing.clear();page=Page::Inspect;hovered=-1;return;
     }
@@ -359,6 +381,11 @@ static void confirm(){
         const int idx=known.find(addr);
         if(idx>=0 && known.rows[idx].players>=NexoLan::seats){error("Match full.");return;}
         selected=addr;prompt(Action::Manual);return;
+    }
+    if(page==Page::InputName && Osk::edit.localProfile && !Osk::profileText(draft,true)){
+        error(spanish()?"Usa de 3 a 16 caracteres e incluye una letra o un numero.":
+                        "Use 3-16 characters with at least one letter or number.");
+        return;
     }
     if(!validName(draft)){error("Use at least one letter or number. Check the spacing.");return;}
     const auto *reserved=Dvar_GetString("sv_noname");
@@ -448,6 +475,13 @@ static void openEditor(int option){
     child=focus;lanParent=m;
     if(returnToGuest)page=Page::Closed; // Keep the selected session and alias while editing.
     else close();
+    if(option==5){
+        if(!Menus_OpenByName(0,dc,"menu_playercard_self")){
+            restoreChild();
+            error(spanish()?"Tarjeta no disponible.":"Playercard unavailable.");
+        }
+        return;
+    }
     Item_RunScript(0,dc,m->items[0],option==2?
         "execnow set ui_cac_ingame 0 ; setdvar invite_visible 0 ; open cac_main ;":
         "open menu_xboxlive_killstreaks ;");
@@ -487,18 +521,18 @@ static void choose(){
     }else confirm();
 }
 static int actions(){
-    if(page==Page::Ready)return NexoLan::zombies?1:4;
+    if(page==Page::Ready)return NexoLan::zombies?1:5;
     return page==Page::Home && !NexoLan::zombies?4:2;
 }
 static constexpr int settingsRows=NexoLan::zombies?4:3;
-static constexpr float settingsTop=-80.f,settingsStep=21.f;
+static constexpr float settingsTop=-76.f,settingsStep=19.f;
 static bool advancedLinks=false;
-static int linkRows(){return advancedLinks?5:4;}
+static int linkRows(){return advancedLinks && !NexoLan::Ice::bridgeOnly()?5:4;}
 static float actionY(int i){return first+i*LobbyMetrics::actionStep+(i>=2?11.f:0.f);}
 static void links(){
     if(!NexoLan::Ice::sharedHost() || !NexoLan::Lobby::host())return;
     enter(Page::Link);initialLink=false;
-    advancedLinks=NexoLan::Ice::bridgeState()==NexoLan::Ice::BridgeState::Off;
+    advancedLinks=!NexoLan::Ice::bridgeOnly() && NexoLan::Ice::bridgeState()==NexoLan::Ice::BridgeState::Off;
     sound(Cue::Click);
 }
 // Paired UI tests exchange synthetic offers in memory, never via the desktop.
@@ -522,6 +556,7 @@ static void linkAction(int action){
     const bool live=ice::roomCode()!=nullptr;
     queuedRoomCopy=0;
     if(action==4){
+        if(ice::bridgeOnly())return;
         const int capacity=NexoLan::seats-room.count;
         const bool ok=N4_BackgroundTest()?ice::contactGuest(testGuestLink,capacity):ice::pasteGuestLink(capacity);
         if(!ok)error(ice::linkMessage(es));
@@ -579,9 +614,11 @@ static bool footerClick(bool &info){
 }
 static int hitTest(int x,int y){
     float s=float(ScrPlace_HiResGetScale());
-    auto place=editing() || page==Page::Link?NexoFit::canvas(scrPlaceFull):scrPlaceFull;
+    const bool inspecting=page==Page::Inspect && NexoLan::Ice::sharedGuest();
+    auto place=editing() || page==Page::Link || page==Page::Settings || inspecting?NexoFit::canvas(scrPlaceFull):scrPlaceFull;
     float px=float(ScrPlace_ApplyXinverse(&place,x/s,2));
     float py=float(ScrPlace_ApplyYinverse(&place,y/s,2));
+    if(inspecting)return JoinProgress::cancelHit(px,py)?backBtn:-1;
     if(page==Page::Link){
         if(px< -245 || px>245)return -1;
         if(py>=-2 && py< -2+linkRows()*20)return int((py+2)/20);
@@ -640,7 +677,7 @@ static bool key(int k,int down){
     if(down>1 && (k==K_BUTTON_A || k==K_BUTTON_B || k==K_BUTTON_Y || k==K_BUTTON_START || k==K_ENTER || k==K_KP_ENTER || k==K_MOUSE1))return true;
     if(k&0x400){
         if(page==Page::Link && down==1){
-            if((k&~0x400)==22){advancedLinks=true;focus=4;linkAction(4);}
+            if((k&~0x400)==22 && !NexoLan::Ice::bridgeOnly()){advancedLinks=true;focus=4;linkAction(4);}
             else if((k&~0x400)==3)linkAction(0);
             return true;
         }
@@ -661,7 +698,7 @@ static bool key(int k,int down){
             y=int(cur.y*scrPlaceFull.scaleVirtualToFull[1]*ScrPlace_HiResGetScale());
         }
         hit=hitTest(x,y);
-        if(editing()){auto place=NexoFit::canvas(scrPlaceFull);pointX=float(ScrPlace_ApplyXinverse(&place,x/float(ScrPlace_HiResGetScale()),2));}
+        if(editing() || page==Page::Settings){auto place=NexoFit::canvas(scrPlaceFull);pointX=float(ScrPlace_ApplyXinverse(&place,x/float(ScrPlace_HiResGetScale()),2));}
         if(hit==-1)return true;
         if(hit>=0){
             if(editing())Osk::point(hit);
@@ -671,7 +708,12 @@ static bool key(int k,int down){
     }
     message[0]=0;
     if(k==K_BUTTON_B || k==K_ESCAPE || k==K_MOUSE2 || hit==backBtn){sound(Cue::Back);back();return true;}
-    if(page==Page::Inspect)return true;
+    if(page==Page::Inspect){
+        if(NexoLan::Ice::sharedGuest() && (k==K_ENTER || k==K_KP_ENTER || k==K_BUTTON_A)){
+            sound(Cue::Back);back();
+        }
+        return true;
+    }
     if(editing()){Osk::key(k,down,hit,pointX);return true;}
     const bool ok=k==K_ENTER || k==K_KP_ENTER || hit==okBtn;
     const bool pick=hit>=0 || k==K_BUTTON_A;
@@ -696,10 +738,12 @@ static bool key(int k,int down){
         else if(prev || next || pick || ok){
             if(!focus){
                 if(NexoLan::Ice::sharedHost() && (pick || ok)){links();return true;}
-                if(!NexoLan::Ice::active())room.listed=!room.listed;
+                if(NexoLan::Ice::active())return true;
+                room.listed=!room.listed;
             }
             else if(focus==1)room.joinInProgress=!room.joinInProgress;
             else if(focus==2){
+                if(prev || next)return true;
                 if(NexoLan::Ice::active() && NexoLan::Lobby::host() &&
                    (!NexoLan::Ice::sharedHost() || NexoLan::Ice::count()))return true;
                 typing.clear();
@@ -709,7 +753,15 @@ static bool key(int k,int down){
                 page=Page::HostKey;Osk::reset();
                 sound(Cue::Click);return true;
             }
-            else room.waitPlayers=1+(room.waitPlayers+(prev?2:0))%4;
+            else {
+                bool back=prev;
+                if(hit==3){
+                    PanelCanvas fit;
+                    const char *value=room.waitPlayers>1?va("%d",room.waitPlayers):(spanish()?"NO":"OFF");
+                    back=NexoArrows::leftHit(pointX,154,value,115,.31f);
+                }
+                room.waitPlayers=1+(room.waitPlayers+(back?2:0))%4;
+            }
             sound(prev || next?Cue::Move:Cue::Click);
         }
         return true;
@@ -740,7 +792,55 @@ static Material *stock(const char *key){
     auto *m=DB_FindXAssetHeader(ASSET_TYPE_MATERIAL,name,false,0).material;
     return m && !DB_IsXAssetDefault(ASSET_TYPE_MATERIAL,name)?m:nullptr;
 }
+// Use the same nine-slice materials and unmodified alpha as the loaded
+// game menu. Never cache material pointers across frontend/map reloads.
+static void modalFrame(float x,float y,float width,float height){
+    auto *dc=&UI_GetInfo(0)->uiDC;
+    auto *layout=Menus_FindByName(dc,NexoLan::zombies?"menu_friends":"basictraining_settings");
+    if(!layout)layout=Menus_FindByName(dc,"menu_friends");
+    bool outer=false;
+    if(layout && layout->items){
+        const char *frame=NexoLan::zombies?"menu_zombie_lobby_frame_outer_ingame":"menu_mp_lobby_frame_outer";
+        const int layers=(std::min)(layout->itemCount,6);
+        for(int i=0;i<layers;++i){
+            auto *layer=layout->items[i];
+            if(!layer)continue;
+            const auto &w=layer->window;
+            if(w.style!=10 || !w.background)continue;
+            const char *key=Material_GetName(w.background);
+            const bool inner=!NexoLan::zombies && Named(key,"menu_mp_lobby_frame_inner");
+            if(inner?!outer:!Named(key,frame))continue;
+            const float inset=inner?0.f:10.f,header=inner?45.f:0.f;
+            UI_DrawHandlePicFramed(&scrPlaceFull,x-inset,y-inset+header,width+2*inset,
+                height+2*inset-header,2,2,w.frameSize,w.frameTexSize,w.frameSides,w.foreColor,w.background);
+            outer=true;
+            if(inner || NexoLan::zombies)break;
+        }
+    }
+    if(!outer){
+        const float neutral[]={.2f,.22f,.24f,.73f};
+        UI_FillRect(&scrPlaceFull,x,y,width,height,2,2,neutral);
+    }
+}
+static void modalShade(){
+#ifdef KISAK_SP
+    auto &dc=UI_GetInfo(0)->uiDC;
+    const auto *lobby=Menus_FindByName(&dc,"levels_zombie");
+    const float radius=lobby && lobby->blurRadius>0.f?lobby->blurRadius:4.8f;
+    dc.blurRadiusOut=(std::max)(dc.blurRadiusOut,radius);
+#else
+    if(nativeBackdrop)return;
+#endif
+    const float dark[]={0,0,0,.28f};
+    UI_FillRect(&scrPlaceFull,0,0,640,480,4,4,dark);
+}
+static void optionValue(float right,float baseline,const char *s,float width,bool hot,bool adjustable=true){
+    const float l=hot?0.f:1.f;
+    const float color[]={l,l,l,1.f};
+    NexoArrows::value(right,baseline,s,width,.31f,color,false,hot?0:3,hot && adjustable);
+}
 static void backdrop(){
+    if(modalPage()){modalShade();return;}
 #ifdef KISAK_SP
     // Match the native private lobby and retain its live scene on every LAN page.
     auto &dc=UI_GetInfo(0)->uiDC;
@@ -752,8 +852,6 @@ static void backdrop(){
         const float white[]={1,1,1,1};
         if(auto *bg=stock("menu_mp_background_main"))
             UI_DrawHandlePic(&scrPlaceFull,0,0,640,480,4,4,white,bg);
-        const float blue[]={.024f,.21f,.43f,.27f};
-        UI_FillRect(&scrPlaceFull,0,0,640,480,4,4,blue);
     }
 #endif
     if(page!=Page::Local && page!=Page::Home){
@@ -764,7 +862,7 @@ static void backdrop(){
     }
 }
 static void pointerMark(float x,float y){
-    for(int i=0;i<5;i++)box(x+i,y-4+i,1,9-i*2,.94f,1);
+    NexoArrows::draw(x,y,12,true,colorWhite);
 }
 static void home(const char *a,bool pad){
     using namespace LobbyMetrics;
@@ -817,7 +915,13 @@ static void home(const char *a,bool pad){
         box(rx,-168,listWidth,rowHeight,.19f);
         drawSeatBadge(0,rx,-176);
         const char *profile=CL_ControllerIndex_GetUsername();
+#ifndef KISAK_SP
+        Roster::Line line;
+        line.draw(rx+1,-184,0,-1,profile && *profile?profile:"Player 1");
+        text(rx+1+Roster::inset,-171,line.label,listWidth-Roster::inset-6,.27f);
+#else
         text(rx+nameInset,-171,profile && *profile?profile:"Player 1",nameWidth,.27f);
+#endif
         text(rx+nameInset,-155,"Add controllers in Create Match",nameWidth,.265f);
 
         text(r-16,159,va("1/%d %s",NexoLan::seats,UI_SafeTranslateString("OPENBLOPS_LOCAL_PLAYERS")),
@@ -835,14 +939,7 @@ static void browser(){
     int current=list.find(selected);
     if(current<0){selected={};focus=top=0;if(list.count)selectRow(0);}
     else selectRow(current);
-    const float frame[]={NexoLan::zombies?.24f:.18f,NexoLan::zombies?.14f:.24f,NexoLan::zombies?.11f:.3f,.72f};
-    const float white[]={1,1,1,.60f};
-    if(auto *border=stock("menu_mp_lobby_frame_outer"))
-        UI_DrawHandlePic(&scrPlaceFull,-293,-203,586,389,2,2,white,border);
-    if(auto *sheet=stock(NexoLan::zombies?"menu_mp_popup_window":"menu_mp_popup_window_small"))
-        UI_DrawHandlePic(&scrPlaceFull,-291,-201,582,385,2,2,frame,sheet);
-    else UI_FillRect(&scrPlaceFull,-291,-201,582,385,2,2,frame);
-
+    modalFrame(-291,-201,582,385);
     text(listX0,-161,"LAN PARTY",310,.60f,false,6);
     const float col[]={listX0,-101,23,98,listX0+listW};
     const char *labels[]={"HOST","MAP","PLAYERS","TYPE"};
@@ -879,26 +976,22 @@ static void browser(){
     }
 }
 static void optionsPanel(const char *a,const char *b){
-    const bool zm=NexoLan::zombies;
-    const float tint[]={zm?.21f:.12f,zm?.115f:.19f,zm?.08f:.25f,.97f};
-    if(auto *window=stock(zm?"menu_mp_popup_window":"menu_mp_popup_window_small"))
-        UI_DrawHandlePic(&scrPlaceFull,-183,-137,366,269,2,2,tint,window);
-    else box(-183,-137,366,269,.9f);
-    text(-160,-100,NexoLan::Ice::active()?"NEXO P2P":"LAN PARTY",295,.60f,false,6);
-    const bool es=Dvar_GetInt("loc_language")==5;
+    modalFrame(-183,-137,366,269);
+    text(-160,-111,NexoLan::Ice::active()?"NEXO P2P":"LAN PARTY",295,.51f,false,6);
+    const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH;
     const char *labels[]={es?"PRIVACIDAD":"PARTY PRIVACY",es?"UNIRSE EN CURSO":"JOIN IN PROGRESS",
         es?"CLAVE DE SALA":"PASSWORD",es?"ESPERAR A":"WAIT FOR"};
     for(int i=0;i<settingsRows;++i){
         const float y=settingsTop+settingsStep*i;
         const bool hot=focus==i;
-        box(-160,y,320,settingsStep-2,hot?1.f:.24f,hot?1.f:0.f);
-        text(-150,y+17,labels[i],184,.31f,hot);
+        box(-160,y,320,settingsStep-2,hot?1.f:.30f,hot?1.f:0.f);
+        text(-144,y+15,labels[i],177,.31f,hot);
         const char *value=i==0 && NexoLan::Ice::sharedHost()?(es?"ENLACE":"ROOM LINK"):i==0 && NexoLan::Ice::active()?"P2P":i==0?(room.listed?(es?"ABIERTA":"OPEN"):(es?"SOLO IP":"UNLISTED")):
             i==1?(room.joinInProgress?(es?"SI":"YES"):"NO"):
             i==2?((hostSecret.used || retainedPassword())?(es?"ACTIVA":"SET"):(es?"NINGUNA":"NONE")):
             (room.waitPlayers>1?va("%d",room.waitPlayers):(es?"NO":"OFF"));
-        char option[40];snprintf(option,sizeof option,"<   %s   >",value);
-        text(150,y+17,option,110,.31f,hot,0,true);
+        const bool toggle=(i==0 && !NexoLan::Ice::active()) || i==1 || i==3;
+        optionValue(154,y+15,value,115,hot,toggle);
     }
     const char *help=focus==3?(es?"Espera hasta 90 s. Incluye jugadores locales.":"Wait up to 90 seconds, including local players."):
         focus==2 && NexoLan::Ice::active() && NexoLan::Lobby::host() && (!NexoLan::Ice::sharedHost() || NexoLan::Ice::count())?
@@ -932,19 +1025,16 @@ static void draw(){
     char a[12]="Enter",b[12]="Esc",x[12]="F5",y[12]="Tab";
     const int port=bo1pad::host();
     if(port>=0){label(port,0,a);label(port,1,b);label(port,2,x);label(port,3,y);}
+    if(page==Page::Inspect && NexoLan::Ice::sharedGuest()){
+        Online::drawVerification(b);return;
+    }
     backdrop();
     if(page==Page::Link){PanelCanvas fit;linkPanel(a,b);return;}
-    if(page==Page::Settings){optionsPanel(a,b);return;}
+    if(page==Page::Settings){PanelCanvas fit;optionsPanel(a,b);return;}
     if(page==Page::Inspect){
         box(-172,-36,344,72,.67f);
         const bool es=spanish();
-        const bool shared=NexoLan::Ice::sharedGuest();
-        text(-147,-5,shared && joiningRoom.retrying?(es?"REINTENTANDO":"RETRYING"):
-            (es?"UNIRSE A LA SALA":"JOIN ROOM"),238,.48f,false,6);
-        if(shared){
-            const auto t=(joiningRoom.remaining(GetTickCount())+999u)/1000u;
-            text(147,-5,va("%u:%02u",t/60,t%60),50,.3f,false,0,true);
-        }
+        text(-147,-5,es?"UNIRSE A LA SALA":"JOIN ROOM",238,.48f,false,6);
         text(-147,17,requestedRoom?(es?"Consultando la sala...":"Checking the lobby..."):
             NexoLan::secureState()==NexoLan::SecureState::Discovering?
             (es?"Esperando respuesta del anfitrion...":"Waiting for the host to respond..."):

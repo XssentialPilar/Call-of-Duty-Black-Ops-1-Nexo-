@@ -6,10 +6,15 @@ bool gameTransportOwned() { return ownsChannel; }
 }
 #include "bo1_secure.cpp"
 #include <chrono>
+#include <timeapi.h>
+#pragma comment(lib,"winmm.lib")
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <set>
 #include <string>
+#include <thread>
+#include <vector>
 #ifdef NEXO_FILTER_TEST
 namespace NexoLan::Ice {bool testRouterLease();bool testBridgePackets();bool testUsingAlternate(Endpoint,bool);}
 namespace NexoLan::Ice {void testTrace(); unsigned testIncoming(); void testDrainWorkers();}
@@ -60,6 +65,64 @@ void require(bool ok,const char *what){
     if(ok)return;
     std::fprintf(stderr,"FAIL %s (%s)\n",what,secureError());
     std::exit(1);
+}
+#ifndef KISAK_SP
+#include "playercard_transport.inl"
+#endif
+// Two real DTLS endpoints and in-memory datagrams only. The primary send
+// callback can fail independently of the candidate used by writeProbe().
+void checkPending(){
+    using Packet=std::vector<unsigned char>;
+    struct Pipe { std::deque<Packet> queue; bool blocked=false; } toHost,toGuest,alternate;
+    auto send=[](void *context,const unsigned char *data,size_t size){
+        auto &out=*static_cast<Pipe*>(context);
+        if(out.blocked)return false;
+        out.queue.emplace_back(data,data+size);
+        return true;
+    };
+    Dtls guest,host;
+    unsigned char key[32]{1},id[6]{2},binding[Dtls::bindingSize]{3},plain[16384]{};
+    require(guest.init(false,key,id,send,&toHost,binding) &&
+            host.init(true,key,id,send,&toGuest,binding),"DTLS fixture initialization");
+    auto step=[&](Dtls &tls,Pipe &input){
+        if(input.queue.empty())return tls.step(nullptr,0,plain,sizeof plain);
+        auto packet=std::move(input.queue.front());input.queue.pop_front();
+        return tls.step(packet.data(),packet.size(),plain,sizeof plain);
+    };
+    for(int i=0;i<100 && (!guest.ready() || !host.ready() || !toHost.queue.empty() || !toGuest.queue.empty());++i)
+        require(step(guest,toGuest)==0 && step(host,toHost)==0,"DTLS loopback handshake");
+    require(guest.ready() && host.ready(),"DTLS loopback ready");
+    const unsigned char first=1,stale=2,probe=3,fresh=4;
+    toHost.blocked=true;
+    require(guest.write(&first,1),"short backpressure");
+    RoomPacket optional{};
+    require(!guest.writeOptional(optional.data(),optional.size()),"card skips occupied game queue");
+    toHost.blocked=false;
+    require(step(guest,toGuest)==0 && step(host,toHost)==1 && plain[0]==first,"retry recent packet");
+    toHost.blocked=true;
+    require(!guest.writeOptional(optional.data(),optional.size()),"congested card discarded");
+    require(guest.write(&stale,1) && !guest.writeProbe(&probe,1,send,&alternate) &&
+            alternate.queue.empty(),"pending game packet must not use probe callback");
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    require(step(guest,toGuest)==0 && guest.writeProbe(&probe,1,send,&alternate) &&
+            step(host,alternate)==1 && plain[0]==probe,"stale packet must not block alternate path probe");
+    toHost.blocked=false;
+    require(guest.write(&fresh,1) && step(host,toHost)==1 && plain[0]==fresh &&
+            toHost.queue.empty(),"no stale input replay after recovery");
+    std::puts("PASS DTLS short retry, alternate probe and stale packet expiry");
+#ifndef KISAK_SP
+    checkCards([&](bool fromHost,RoomPacket &packet){
+        Dtls &writer=fromHost?host:guest;
+        Dtls &reader=fromHost?guest:host;
+        auto &pipe=fromHost?toGuest:toHost;
+        require(writer.writeOptional(packet.data(),packet.size()) && !pipe.queue.empty() &&
+                pipe.queue.front().size()>packet.size() && pipe.queue.front()[0]==23,
+                "card travels in a DTLS application record");
+        require(step(reader,pipe)==int(packet.size()) && !std::memcmp(packet.data(),plain,packet.size()) &&
+                Cards::Protocol::control(plain,int(packet.size())),"card transfer");
+        std::memcpy(packet.data(),plain,packet.size());
+    });
+#endif
 }
 struct Samples {
     unsigned count=0;
@@ -128,11 +191,11 @@ bool pairIce(bool hostRole,bool stun,bool deny){
         output();read();
         char wrong[Ice::maxCode]{};
         strcpy_s(wrong,in);
-        wrong[7]=wrong[7]=='m'?'z':'m';
+        auto *mode=wrong+sizeof(NexoVersion::scheme)-1;
+        std::memcpy(mode,zombies?"mp":"zm",2);
         require(!Ice::connect(wrong) && Ice::phase()==Ice::Phase::Pass,"wrong game does not count");
-        strcpy_s(wrong,in);
-        auto *tag=std::strstr(wrong,"/join/")+6;
-        *tag=*tag=='A'?'B':'A';
+        // A valid envelope for a different recipient, not a damaged GCM record.
+        require(Ice::testOtherRecipient(in,wrong),"distinct recipient fixture");
         require(!Ice::connect(wrong) && Ice::phase()==Ice::Phase::Pass,"wrong recipient does not count");
         if(stun || deny){
             char *c=in+std::strlen(in)-8;
@@ -148,7 +211,7 @@ bool pairIce(bool hostRole,bool stun,bool deny){
                 return false;
             }
         }
-        require(!Ice::importCode(false,false,"nexo://mp/join/a nexo://mp/join/b") &&
+        require(!Ice::importCode(false,false,"nexo-bo1-1.3.12://mp/join/a nexo-bo1-1.3.12://mp/join/b") &&
                 Ice::phase()==Ice::Phase::Pass,"reject multiple codes without charging a retry");
         const std::string wrapped=" <"+std::string(in,80)+"\r\n"+std::string(in+80)+"> ";
         require(Ice::importCode(false,false,wrapped.c_str()),"decrypt wrapped host invitation");
@@ -232,6 +295,11 @@ void clipboardCases(const char *line,char (&out)[Ice::maxCode]){
     auto read=[&](const std::wstring &text){
         return Ice::testClipboard(text.c_str(),text.size()+1,out);
     };
+    const auto suffix=link.substr(sizeof(NexoVersion::scheme)-1);
+    for(auto prefix:{L"nexo://",L"nexo-bo1-1.3.11://",L"nexo-bo1-1.3.13://"}){
+        const auto foreign=prefix+suffix;
+        require(!read(foreign) && Ice::linkIssue()==Ice::LinkIssue::Version,"different release in clipboard");
+    }
     require(!read(link+L"\n"+link) && Ice::linkIssue()==Ice::LinkIssue::Multiple,"multiple links");
     require(!read(L"https://example.test/?url="+link),"web wrapper");
     require(!read(L"arbitrary text: "+link),"ambiguous text");
@@ -260,9 +328,9 @@ DWORD shareRoom(bool hostRole,bool stun,unsigned waitMs,bool reverse,bool simult
             char clean[Ice::maxCode]{};
             clipboardCases(code,clean);
             require(!Ice::contactGuest(clean,0) && Ice::linkIssue()==Ice::LinkIssue::Capacity,"no capacity");
-            require(!Ice::contactGuest(zombies?"nexo://mp/guest/abc":"nexo://zm/guest/abc",1) &&
+            require(!Ice::contactGuest(zombies?"nexo-bo1-1.3.12://mp/guest/abc":"nexo-bo1-1.3.12://zm/guest/abc",1) &&
                     Ice::linkIssue()==Ice::LinkIssue::WrongMode,"wrong game mode");
-            require(!Ice::contactGuest(zombies?"nexo://zm/room/abc":"nexo://mp/room/abc",1) &&
+            require(!Ice::contactGuest(zombies?"nexo-bo1-1.3.12://zm/room/abc":"nexo-bo1-1.3.12://mp/room/abc",1) &&
                     Ice::linkIssue()==Ice::LinkIssue::NeedGuest,"wrong link direction");
             auto tail=std::strlen(clean)-7;
             const char saved=clean[tail];clean[tail]=saved=='a'?'b':'a';
@@ -318,7 +386,7 @@ DWORD shareRoom(bool hostRole,bool stun,unsigned waitMs,bool reverse,bool simult
         clock.start(pasted);
         char clean[Ice::maxCode]{};
         clipboardCases(code,clean);
-        require(!Ice::joinRoom(zombies?"nexo://zm/guest/abc":"nexo://mp/guest/abc",false) &&
+        require(!Ice::joinRoom(zombies?"nexo-bo1-1.3.12://zm/guest/abc":"nexo-bo1-1.3.12://mp/guest/abc",false) &&
                 Ice::linkIssue()==Ice::LinkIssue::NeedRoom,"need a room link");
 #ifdef NEXO_FILTER_TEST
         if(std::getenv("NEXO_TEST_OPTOUT"))stun=false;
@@ -449,6 +517,11 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
     constexpr bool restart=false;
 #endif
     DWORD sentAt=beganAt-500,firstReply=0;
+    // Synthetic client only. Measure from first submission, including retries.
+    // These samples include local scheduling and both authenticated endpoints.
+    Clock::time_point echoStart{};
+    bool outstanding=false;
+    std::vector<long long> roundTrips;
     const bool soak=room && std::getenv("NEXO_TEST_SOAK");
     const bool refresh=soak && std::getenv("NEXO_TEST_REFRESH");
     const unsigned echoCount=refresh?990:soak?265:restart?155:normalEchoCount;
@@ -536,6 +609,10 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
 #endif
             if(canEcho && GetTickCount()-sentAt>=(soak?500u:100u)){
                 sentAt=GetTickCount();
+                if(!outstanding){
+                    echoStart=Clock::now();
+                    outstanding=true;
+                }
                 sendInput(replies+1);
             }
         }
@@ -562,8 +639,8 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
             require((ice?Ice::live(remote.ip):remote.ip==here.ip) && (hostRole || remote==peer),"datagram from this fixture");
             require(n!=int(payloadSize) && n!=int(RoomPacket{}.size()),"unexpected bare payload length");
             // Inspect only our fixture's own UDP input before it reaches the adapter.
-            if(n==sizeof(Hello) && !std::memcmp(wire,"T5P1NXD2",8)){
-                require(emptyBytes(wire+52,32),"reserved handshake bytes");
+            if(n==sizeof(Hello) && !std::memcmp(wire,NexoVersion::hello,8)){
+                require(getRoomInt(wire+52)==NexoVersion::release,"exact handshake release");
                 ++offers;
             }else if(Dtls::isExchange(wire,size_t(n))){
                 require(n>25 && n<=355 && wire[8]>=1 && wire[8]<=4,"J-PAKE envelope");
@@ -679,6 +756,11 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
 #endif
                 transmit(remote,wire);
             }else if(sequence==replies+1){
+                if(outstanding){
+                    roundTrips.push_back(std::chrono::duration_cast<std::chrono::microseconds>(
+                        Clock::now()-echoStart).count());
+                    outstanding=false;
+                }
                 ++replies;
                 lastReply=GetTickCount()-beganAt;
                 if(replies==echoCount){
@@ -763,6 +845,11 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
         require(verifiedMs && verifiedMs>=routeMs,"timing includes route and verified roster");
         std::printf("\"route_ms\":%lu,\"verified_ms\":%lu,",routeMs,verifiedMs);
     }
+    if(!hostRole && !roundTrips.empty()){
+        std::printf("\"rtt_us\":[");
+        for(size_t i=0;i<roundTrips.size();++i)std::printf("%s%lld",i?",":"",roundTrips[i]);
+        std::printf("],");
+    }
     std::printf("\"hello_rx\":%u,\"pake_rx\":%u,\"app_rx\":%u,",offers,exchanges,records);
     std::printf("\"first_reply_ms\":%lu,\"elapsed_ms\":%lu,\"tick_max_us\":%.2f,"
         "\"receive_max_us\":%.2f,\"send_max_us\":%.2f,\"ticks\":%u,\"reads\":%u,\"writes\":%u}\n",
@@ -779,6 +866,12 @@ void exercise(bool hostRole,bool longPassword,int guestCount,const char *destina
 }
 }
 int main(int argc,char **argv){
+    // Match the engine's timer request only during an explicit local benchmark.
+    struct Timer {
+        bool on=std::getenv("NEXO_TEST_GAME_TIMER")!=nullptr;
+        Timer(){if(on)qa::require(timeBeginPeriod(1)==TIMERR_NOERROR,"timer");}
+        ~Timer(){if(on)timeEndPeriod(1);}
+    } timer;
     NexoLan::Lobby::Visitor visitor{};
     visitor.answered(7,200);
     visitor.answered(7,500);
@@ -789,7 +882,7 @@ int main(int argc,char **argv){
     qa::require(visitor.seen==600,"duplicate cannot keep a visitor alive");
     visitor.answered(9,700+NexoLan::expireMs);
     qa::require(!visitor.present,"stale confirmation rejected");
-    if(argc==1){qa::checkDerivation();return 0;}
+    if(argc==1){qa::checkDerivation();qa::checkPending();return 0;}
 #ifdef NEXO_FILTER_TEST
     if(argc==2 && !std::strcmp(argv[1],"bridge-packets")){
         qa::require(NexoLan::Ice::testBridgePackets(),"bridge packet checks");

@@ -1,0 +1,308 @@
+diff --git a/src/game_mp/g_checkpoint_sp.h b/src/game_mp/g_checkpoint_sp.h
+--- a/src/game_mp/g_checkpoint_sp.h
++++ b/src/game_mp/g_checkpoint_sp.h
+@@ -1,6 +1,9 @@
+ #pragma once
+ #ifdef KISAK_SP
+ void G_CheckpointInit_SP();
++bool G_CheckpointDiskAvailable_SP(int progress);
++bool G_CheckpointDiskResume_SP(int progress);
++void G_CheckpointDiskNewGame_SP();
+ void G_CheckpointFrame_SP();
+ bool G_CheckpointTryLoad_SP();
+ int G_CheckpointRequest_SP(const char* name,bool commit);
+diff --git a/src/server_mp/sv_ccmds_mp.cpp b/src/server_mp/sv_ccmds_mp.cpp
+--- a/src/server_mp/sv_ccmds_mp.cpp
++++ b/src/server_mp/sv_ccmds_mp.cpp
+@@ -22,6 +22,7 @@
+ #include <universal/q_parse.h>
+ #include <game_mp/g_main_mp.h>
+ #ifdef KISAK_SP
++#include <game_mp/g_checkpoint_sp.h>
+ #include <qcommon/com_clients.h>
+ #include <ui_mp/ui_main_mp.h>
+ #include <ui/ui_credits_sp.h>
+@@ -180,6 +181,7 @@
+         || atoi(Dvar_GetVariantString("newgame_difficulty")) != 1 || !Dvar_FindVar("mis_01"))
+         return;
+     Com_Printf(16, "NEW GAME: campaign progress mis_01 %i reset to 0\n", Dvar_GetInt("mis_01"));
++    G_CheckpointDiskNewGame_SP();
+     Dvar_SetIntByName("mis_01", 0);
+ }
+ 
+diff --git a/src/client/cl_main.cpp b/src/client/cl_main.cpp
+--- a/src/client/cl_main.cpp
++++ b/src/client/cl_main.cpp
+@@ -1,4 +1,7 @@
+ #include "cl_main.h"
++#ifdef KISAK_SP
++#include <game_mp/g_checkpoint_sp.h>
++#endif
+ #include <qcommon/com_clients.h>
+ #include <live/live_win.h>
+ #include <cgame/cg_compass.h>
+@@ -183,11 +186,8 @@
+ cmd_function_s CL_UpdateProfileFromStats_VAR;
+ 
+ #ifdef KISAK_SP
+-// The campaign TV's native RESUME GAME (main_sp) shows while sv_saveGameAvailable
+-// is set and runs "loadgame_continue". Retail loaded its on-disk checkpoint
+-// save; this build keeps checkpoints in memory only, so RESUME continues from
+-// the campaign progress saved in config.cfg instead: mis_01, which
+-// _endmission.gsc sets to the index of the next level in its list.
++// RESUME GAME prefers the last committed solo checkpoint. Older profiles and
++// completed levels retain the native mission-index fallback from _endmission.gsc.
+ namespace
+ {
+ const char *const s_campaignLevels_SP[] = {
+@@ -208,6 +208,7 @@
+ void __cdecl CL_LoadGameContinue_SP()
+ {
+     const int progress = CL_CampaignProgress_SP();
++    if (G_CheckpointDiskResume_SP(progress)) return;
+     if (progress <= 0)
+     {
+         Com_Printf(14, "loadgame_continue: no campaign progress\n");
+@@ -230,7 +231,8 @@
+ {
+     static const dvar_s *available = _Dvar_RegisterBool("sv_saveGameAvailable", false, 0, "Campaign RESUME GAME is available");
+     static const dvar_s *unreadable = _Dvar_RegisterBool("sv_saveGameNotReadable", false, 0, "Campaign save cannot be read");
+-    Dvar_SetBool(const_cast<dvar_s *>(available), CL_CampaignProgress_SP() > 0);
++    const int progress = CL_CampaignProgress_SP();
++    Dvar_SetBool(const_cast<dvar_s *>(available), progress > 0 || G_CheckpointDiskAvailable_SP(progress));
+     Dvar_SetBool(const_cast<dvar_s *>(unreadable), false);
+ }
+ #endif
+diff --git a/src/game_mp/g_checkpoint_sp.cpp b/src/game_mp/g_checkpoint_sp.cpp
+--- a/src/game_mp/g_checkpoint_sp.cpp
++++ b/src/game_mp/g_checkpoint_sp.cpp
+@@ -36,6 +36,8 @@
+ #include <qcommon/msg.h>
+ #include <win32/win_shared.h>
+ #include <Windows.h>
++#include <win32/bo1_local.h>
++#include "bo1_checkpoint_disk.h"
+ #include <atomic>
+ 
+ namespace {
+@@ -71,13 +73,56 @@
+ // Encoding the image (copies and checksums of ~7 MB) runs on a worker thread;
+ // G_CheckpointFrame_SP finishes the save when it is done. The job owns all the
+ // data it touches.
+-struct EncodeJob{checkpoint::Image image;checkpoint::Identity identity;std::vector<std::uint8_t> bytes;std::string error;bool ok=false;
++struct EncodeJob{
++    checkpoint::disk::Slot slot;
++    checkpoint::disk::Paths paths{nullptr};
++    bool staged=false;
++    checkpoint::Image image;checkpoint::Identity identity;std::vector<std::uint8_t> bytes;std::string error;bool ok=false;
+     std::atomic<bool> done{false};HANDLE thread=nullptr;unsigned generation=0;checkpoint::Resources refs;float origin[3]{};unsigned time=0;};
+ std::unique_ptr<EncodeJob> encodeJob;
++checkpoint::disk::Paths DiskPaths(int id=0) {
++#ifdef BO1_LOCAL_MODULES
++    checkpoint::disk::Paths paths(BO1_Home());
++    if(id>0 && !paths.pending.empty())paths.pending+="."+std::to_string(id);
++    return paths;
++#else
++    return checkpoint::disk::Paths(nullptr);
++#endif
++}
++void DiscardDiskStage(int id) {
++    if(id<=0)return;
++    const auto paths=DiskPaths(id);
++    if(!paths.pending.empty())DeleteFileA(paths.pending.c_str());
++}
++bool diskPrepared=false;
++bool diskResume=false;
++checkpoint::disk::Saved coldSave;
++unsigned resumeStarted=0;
++
++checkpoint::disk::Slot DiskSlot(const checkpoint::Identity& identity,const float* origin) {
++    checkpoint::disk::Slot result;
++    if (level.maxclients!=1 || zombiemode->current.enabled || !requestPending
++        || saveCycle->current.enabled || automatic->current.enabled || deathTest->current.enabled
++        || restoreTest->current.enabled || probe->current.enabled) return result;
++    result.map=checkpoint::disk::MapIndex(Dvar_GetString("mapname"));
++    result.progress=Dvar_FindVar("mis_01") ? Dvar_GetInt("mis_01") : 0;
++    result.skill=Dvar_GetInt("g_gameskill");
++    result.identity=identity;
++    std::memcpy(result.origin,origin,sizeof(result.origin));
++    return result;
++}
++bool ReadDisk(int progress,checkpoint::disk::Saved& save) {
++    if(enabled && !enabled->current.enabled)return false;
++    const auto paths=DiskPaths();
++    return checkpoint::disk::Read(paths.current,progress,save)
++        || checkpoint::disk::Read(paths.previous,progress,save);
++}
+ DWORD WINAPI EncodeJobMain(LPVOID param){
+     auto* job=static_cast<EncodeJob*>(param);
+     try{job->ok=checkpoint::Encode(job->image,job->bytes,job->error);}catch(const std::exception& e){job->ok=false;job->error=e.what();}
+-    job->image.sections.clear();job->image.sections.shrink_to_fit();
++    if(job->ok && job->slot.valid())
++        job->staged=checkpoint::disk::Stage(job->paths,job->slot,job->bytes,job->refs);
++    job->image.sections.clear();
+     job->done.store(true,std::memory_order_release);return 0;
+ }
+ std::string requestedName;unsigned loadedWallTime=0;unsigned cycleStage=0,cycleTime=0,completedRestores=0;int cycleId=0;float testOrigin[3]{},preparedOrigin[3]{},committedOrigin[3]{};
+@@ -90,9 +135,40 @@
+         committedId,committedImage.empty()?"false":"true");
+ }
+ }
++bool G_CheckpointDiskAvailable_SP(int progress) {
++    checkpoint::disk::Saved save;
++    return ReadDisk(progress,save);
++}
++bool G_CheckpointDiskResume_SP(int progress) {
++    if(!Com_IsMenuLevel(Dvar_GetString("mapname")))return false;
++    checkpoint::disk::Saved save;
++    if(!ReadDisk(progress,save))return false;
++    // Only trusted, compiled map names and the four existing difficulty commands
++    // can enter the command queue. Keep the exact checkpoint even in Cuba (index 0).
++    static constexpr const char* difficulty[]={"difficultyEasy","difficultyMedium","difficultyHard","difficultyFu"};
++    const char* map=checkpoint::disk::levels[save.slot.map];
++    const char* skill=difficulty[save.slot.skill];
++    Dvar_SetStringByName("ui_load_level",const_cast<char*>(map));
++    coldSave=std::move(save);
++    Com_Printf(15,"CHECKPOINT_DISK selected map=%s skill=%i\n",map,coldSave.slot.skill);
++    Cbuf_AddText(0,va("set newgame_difficulty 0\n%s\nspmap %s\n",skill,map));
++    return true;
++}
++void G_CheckpointDiskNewGame_SP() {
++    coldSave={};diskResume=false;
++    if(!checkpoint::disk::Retire(DiskPaths()))
++        Com_Printf(15,"CHECKPOINT_DISK previous campaign could not be archived\n");
++}
+ void G_CheckpointInit_SP(){
+-    enabled=_Dvar_RegisterBool("campaign_checkpoints",true,0,"In-memory solo campaign checkpoints");
++    enabled=_Dvar_RegisterBool("campaign_checkpoints",true,0,"Solo campaign checkpoints");
+     if(encodeJob){if(encodeJob->thread){WaitForSingleObject(encodeJob->thread,INFINITE);CloseHandle(encodeJob->thread);}encodeJob.reset();}
++    diskPrepared=false;commitRequested=false;
++    DiscardDiskStage(preparedId);
++    if(requestedId!=preparedId)DiscardDiskStage(requestedId);
++    diskResume=enabled->current.enabled && !coldSave.image.empty()
++        && coldSave.slot.map==checkpoint::disk::MapIndex(Dvar_GetString("mapname"));
++    if(!diskResume)coldSave={};
++    resumeStarted=static_cast<unsigned>(level.time);
+     fallbackImage.clear();fallbackResources={};fallbackId=0;
+     requestPending=false;requestedId=preparedId=committedId=0;lastSaveSuccessful=true;loadedWallTime=0;preparedImage.clear();committedImage.clear();preparedResources={};committedResources={};
+     ++mapGeneration;captureQueued=false;restoreQueued=false;restoredAt=0;verifyQueued=false;G_CheckpointClearLiveReferences_SP();
+@@ -117,6 +193,7 @@
+ }
+ int G_CheckpointRequest_SP(const char* name,bool commit){
+     if(!enabled||!enabled->current.enabled||automatic->current.enabled||probe->current.enabled||requestPending||restoreQueued||zombiemode->current.enabled||Com_IsMenuLevel(Dvar_GetString("mapname"))||Dvar_GetInt("g_reloading")||!g_entities[0].client||g_entities[0].health<=0)return -1;
++    if(diskResume)return -1;
+     if(saveCycle&&saveCycle->current.enabled&&std::strcmp(name?name:"","checkpoint_lifecycle_test"))return -1;
+     requestedId=nextSaveId++;requestedName=name&&*name?name:"auto";if(requestedName.size()>128)requestedName.resize(128);requestPending=true;commitRequested=commit;lastSaveSuccessful=false;
+     Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"requested\",\"id\":%i,\"time\":%i}\n",requestedId,level.time);return requestedId;
+@@ -129,7 +206,15 @@
+     if(!committedImage.empty()&&committedId!=id){fallbackImage=std::move(committedImage);fallbackResources=std::move(committedResources);fallbackId=committedId;std::memcpy(fallbackOrigin,committedOrigin,sizeof(fallbackOrigin));}
+     committedImage=preparedImage;committedResources=preparedResources;committedId=id;std::memcpy(committedOrigin,preparedOrigin,sizeof(committedOrigin));
+     Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"committed\",\"id\":%i,\"time\":%i}\n",id,level.time);
+-    if(requestedName=="manual")SV_GameSendServerCommand(-1,SV_CMD_RELIABLE,va("g \"%cCheckpoint saved\"",21));return true;
++    if(!saveCycle->current.enabled && !deathTest->current.enabled && !restoreTest->current.enabled){
++        const bool persisted=diskPrepared && checkpoint::disk::Promote(DiskPaths(id));
++        diskPrepared=false;
++        Com_Printf(15,"CHECKPOINT_DISK committed=%i id=%i\n",int(persisted),id);
++        if(!persisted || requestedName=="manual")
++            SV_GameSendServerCommand(-1,SV_CMD_RELIABLE,va("g \"%c%s\"",21,persisted
++                ? "Checkpoint saved" : "Checkpoint in memory only. Could not save to disk."));
++    }
++    return true;
+ }
+ bool G_CheckpointSaveSuccessful_SP(){return enabled&&enabled->current.enabled&&lastSaveSuccessful&&!requestPending;}
+ bool G_CheckpointRecentlyLoaded_SP(){return loadedWallTime&&static_cast<unsigned>(Sys_Milliseconds())-loadedWallTime<5000u;}
+@@ -155,6 +240,8 @@
+     if(job->generation!=mapGeneration||!requestPending)return true;
+     std::string error=job->error;
+     const bool prepared=job->ok&&store.PrepareEncoded(job->bytes,job->identity,error);
++    if(prepared){DiscardDiskStage(preparedId);diskPrepared=job->staged;}
++    else DiscardDiskStage(requestedId);
+     if(prepared){preparedId=requestedId;preparedImage=std::move(job->bytes);preparedResources=std::move(job->refs);std::memcpy(preparedOrigin,job->origin,sizeof(preparedOrigin));lastSaveSuccessful=true;}else lastSaveSuccessful=false;
+     requestPending=false;if(prepared&&commitRequested)G_CheckpointCommit_SP(requestedId);
+     Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"prepared\",\"ok\":%s,\"id\":%i,\"time\":%u}\n",prepared?"true":"false",requestedId,job->time);
+@@ -169,7 +256,7 @@
+             if(!verifyQueued){verifyQueued=true;Cbuf_AddText(0,va("checkpoint_verify_main %u\n",mapGeneration));}
+         }return;
+     }
+-    if(!probe||(!requestPending&&!probe->current.enabled&&!automatic->current.enabled&&!saveCycle->current.enabled))return;
++    if(!probe||(!diskResume&&!requestPending&&!probe->current.enabled&&!automatic->current.enabled&&!saveCycle->current.enabled))return;
+     if(zombiemode->current.enabled||Com_IsMenuLevel(Dvar_GetString("mapname")))return;
+     gentity_s* readyPlayer=nullptr;
+     for(int i=0;i<level.maxclients;++i){auto& entity=g_entities[i];
+@@ -180,6 +267,16 @@
+     if(!gameplayReady&&readyPlayer){
+         gameplayReady=true;started=static_cast<unsigned>(level.time);
+         if(automatic->current.enabled)Com_Printf(15,"CHECKPOINT_READY {\"health\":%i,\"time\":%i}\n",readyPlayer->health,level.time);
++    }
++    if(diskResume){
++        if(level.maxclients!=1 || static_cast<unsigned>(level.time)-resumeStarted>90000u){
++            coldSave={};diskResume=false;
++            Com_Printf(15,"CHECKPOINT_DISK client never became ready, keeping fresh mission\n");
++        }else if(readyPlayer && !level.initializing && !restoreQueued){
++            restoreQueued=true;
++            Cbuf_AddText(0,va("checkpoint_restore_main %u\n",mapGeneration));
++        }
++        return;
+     }
+     if(saveCycle->current.enabled&&readyPlayer&&gameplayReady){
+         if(cycleStage==0&&static_cast<unsigned>(level.time)-started>=10000u){cycleId=G_CheckpointRequest_SP("checkpoint_lifecycle_test",false);if(cycleId>0)cycleStage=1;}
+@@ -231,6 +328,20 @@
+     if(static_cast<unsigned>(std::strtoul(Cmd_Argv(1),nullptr,10))!=mapGeneration)return;
+     restoreQueued=false;Com_SyncThreads();std::string error;checkpoint::Image image;
+     checkpoint::Identity expected{checkpoint::MapIdentity(Dvar_GetString("mapname"),cm.checksum),Scr_CheckpointIdentity_SP(SCRIPTINSTANCE_SERVER),2};
++    const bool fromDisk=diskResume;
++    if(fromDisk){
++        const auto& clientVM=gScrVmPub[SCRIPTINSTANCE_CLIENT];
++        const auto& serverVM=gScrVmPub[SCRIPTINSTANCE_SERVER];
++        if(!com_sv_running->current.enabled || !CG_GetLocalClientGlobals(0)->snap
++            || !gScrVarPub[SCRIPTINSTANCE_CLIENT].levelId || !gScrVarPub[SCRIPTINSTANCE_SERVER].levelId
++            || clientVM.function_count || serverVM.function_count || clientVM.inparamcount
++            || clientVM.outparamcount || serverVM.inparamcount || serverVM.outparamcount)return;
++        diskResume=false;
++        committedImage=std::move(coldSave.image);committedResources=std::move(coldSave.refs);
++        committedId=nextSaveId++;
++        std::memcpy(committedOrigin,coldSave.slot.origin,sizeof(committedOrigin));
++        coldSave={};
++    }
+     const checkpoint::Section* client=nullptr;unsigned relocated=0;
+     const bool snapshotTest=restoreTest->current.enabled;const bool test=snapshotTest||saveCycle->current.enabled;const auto& savedBytes=snapshotTest?probeImage:committedImage;const auto& savedRefs=snapshotTest?resources:committedResources;
+     auto preflight=[&]{
+@@ -240,6 +351,22 @@
+         return ok;
+     };
+     bool valid=preflight();
++    if(fromDisk&&!valid){
++        Com_Printf(15,"CHECKPOINT_DISK rejected by preflight: %s\n",error.c_str());
++        checkpoint::disk::Saved previous;
++        if(checkpoint::disk::Read(DiskPaths().previous,Dvar_GetInt("mis_01"),previous)
++           && previous.slot.identity==expected && previous.slot.skill==Dvar_GetInt("g_gameskill")){
++            committedImage=std::move(previous.image);committedResources=std::move(previous.refs);
++            std::memcpy(committedOrigin,previous.slot.origin,sizeof(committedOrigin));
++            valid=preflight();
++        }
++        if(!valid){
++            committedImage.clear();committedResources={};committedId=0;
++            Com_Printf(15,"CHECKPOINT_DISK incompatible, keeping fresh mission\n");
++            SV_GameSendServerCommand(-1,SV_CMD_RELIABLE,va("g \"%cCheckpoint incompatible. Restarting mission.\"",21));
++            return;
++        }
++    }
+     if(!valid&&!test&&!fallbackImage.empty()){
+         // The newest checkpoint was not staged when saved; go back to the one before it.
+         Com_Printf(15,"CHECKPOINT_RESTORE_ERROR preflight: %s; using previous checkpoint %i\n",error.c_str(),fallbackId);
+@@ -324,6 +451,7 @@
+             // G_CheckpointFrame_SP. Restore stages and validates the image
+             // before applying it, so the save-time staging is skipped.
+             auto job=std::make_unique<EncodeJob>();job->identity=image.identity;job->time=image.time;job->generation=mapGeneration;
++            job->paths=DiskPaths(requestedId);job->slot=DiskSlot(image.identity,testOrigin);
+             job->refs=resources;std::memcpy(job->origin,testOrigin,sizeof(job->origin));job->image=std::move(image);
+             auto* raw=job.get();encodeJob=std::move(job);
+             raw->thread=CreateThread(nullptr,0,EncodeJobMain,raw,0,nullptr);
+@@ -337,6 +465,7 @@
+         if(requestPending){
+             const bool prepared=ok&&G_CheckpointCanApplyServer_SP(image,resources,error)&&G_CheckpointValidateClient_SP(image.sections.back().bytes,error)&&store.Prepare(image,error);
+             // A failed new candidate never touches the last committed image/resources.
++            if(prepared){DiscardDiskStage(preparedId);diskPrepared=checkpoint::disk::Stage(DiskPaths(requestedId),DiskSlot(image.identity,testOrigin),probeImage,resources);}
+             if(prepared){preparedId=requestedId;preparedImage=probeImage;preparedResources=resources;std::memcpy(preparedOrigin,testOrigin,sizeof(preparedOrigin));lastSaveSuccessful=true;}else lastSaveSuccessful=false;
+             requestPending=false;if(prepared&&commitRequested)committed=G_CheckpointCommit_SP(requestedId);
+             Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"prepared\",\"ok\":%s,\"id\":%i,\"time\":%u}\n",prepared?"true":"false",requestedId,image.time);

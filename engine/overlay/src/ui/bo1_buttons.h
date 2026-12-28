@@ -50,6 +50,10 @@ inline unsigned keyTile(Family type,unsigned key) {
 bool binding(int client,const char *cmd,char *out,int bank);
 bool paint();
 void afterPaint();
+#ifdef KISAK_MP
+bool wantsBackdrop();
+extern bool nativeBackdrop;
+#endif
 #ifdef KISAK_SP
 bool drawTitle(const char *caption,const float *color);
 #endif

@@ -35,4 +35,33 @@ int main()
             }
     }
     std::printf("Split MP bot limits, independent counts and team choices OK (%d cases)\n", checked);
+    assert(reservedPeople(1,0,0,1)==2);
+    assert(reservedPeople(4,0,0,1)==5);
+    assert(reservedPeople(1,1,1,4)==4);
+    assert(reservedPeople(3,2,4,2)==7);
+    assert(reservedPeople(2,5,2,2)==7);
+    assert(reservedPeople(4,15,2,1)==18);
+    assert(!roomLimits(1).total && !roomLimits(19).total);
+    assert(!resolveRoom(false,4,4,0,0,17,false).count());
+    assert(!resolveRoom(true,1,2,8,9,17,true).joinHost);
+    assert(resolveRoom(true,2,3,1,3,17,true).joinHost);
+    assert(!resolveRoom(true,2,3,1,0,17,true).joinHost);
+    assert(!resolveRoom(true,2,3,1,3,17,false).joinHost);
+    assert(resolveRoom(true,1,2,0,3,17,false).count()==3);
+    assert(resolveRoom(false,1,2,1,3,4,false).count()==4);
+    checked=0;
+    for(int locals=1;locals<=4;++locals)for(int visitors=0;visitors<=18-locals;++visitors)
+        for(int routes=0;routes<=18-locals;++routes){
+            int people=reservedPeople(locals,visitors,routes,2);
+            assert(people>=locals+1 && people>=locals+visitors && people>=locals+routes && people<=18);
+            for(int a=-1;a<=18;++a)for(int b=-1;b<=18;++b){
+                auto p=resolveRoom(true,locals,people,a,b,17,true);
+                auto f=resolveRoom(false,locals,people,a,b,a+b,true);
+                assert(p.friendly>=0 && p.friendly+locals<=9 && p.enemy>=0 && p.enemy<=9);
+                assert(!p.total && p.count()+people<=18 && p.joinHost==(locals>1 && p.enemy>0));
+                assert(f.total>=0 && f.count()+people<=18 && !f.joinHost && !f.friendly && !f.enemy);
+                ++checked;
+            }
+        }
+    std::printf("MP host reservations, shared guests, late joins and FFA OK (%d cases)\n", checked);
 }

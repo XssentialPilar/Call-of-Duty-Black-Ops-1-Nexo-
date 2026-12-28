@@ -1,29 +1,46 @@
 if(step==1){
     if(!Named(name,NexoLan::zombies?"main_online":"main_text"))return;
     if(!action(NexoLan::zombies?"online_button1":nullptr,NexoLan::zombies?nullptr:"open live_flyout"))N4_TestFailure("no Online");
-    step=300;return;
+    if(Online::active())N4_TestFailure("Play intercepted");
+    step=380;return;
 }
-if(step==300){
-    if(!Online::entry)N4_TestFailure("missing account card");
-    BO1_CaptureMenu("online_access");step=301;return;
-}
-if(step==301 && std::getenv("NEXO_QA_HOST_ONLY")){
-    if(Online::Access::index!=0)N4_TestFailure("private match entry");
-    if(joining && std::getenv("NEXO_QA_ICE"))press(K_DOWNARROW);
-    press(K_ENTER);step=315;return;
-}
-if(step==315){
-    if(Online::tab!=1 || !Online::standalone || NexoOnline::pending())N4_TestFailure("host independence");
-    press(K_ESCAPE);if(!Online::entry)N4_TestFailure("host back");
+if(step==380 || step==381 || step==382 || step==383){
+    if(!Named(name,NexoLan::zombies?"menu_xboxlive":"live_flyout"))return;
+    const bool testPrivate=std::getenv("NEXO_QA_HOST_ONLY")!=nullptr;
+    const bool link=joining && std::getenv("NEXO_QA_ICE");
+    const char *id=NexoLan::zombies?(link?"directory_zombie_join":"directory_zombie_host"):
+        (link?"ThirdFlyout":"SecondFlyout");
+    if(step==380){
+        if(Online::active() || NexoOnline::pending())N4_TestFailure("native flyout");
+        BO1_CaptureMenu("play_menu");
+        if(!action(NexoLan::zombies?"directory_zombie_browser":"FirstFlyout",nullptr))N4_TestFailure("missing browser");
+        step=381;return;
+    }
+    if(step==381){
+        if(!Online::entry || NexoOnline::pending())N4_TestFailure("missing account card");
+        BO1_CaptureMenu("online_access");
+        if(!testPrivate){step=301;return;}
+        press(K_ESCAPE);
+        if(Online::active())N4_TestFailure("browser back");
+        for(int i=0;i<menu->itemCount;++i){
+            auto *it=menu->items[i];
+            if(Named(it->window.name,id) && (Window_HasFocus(0,&it->window) || Item_SetFocus(0,dc,it,dc->cursor.x,dc->cursor.y))){
+                Menu_SetCursorItem(dc->contextIndex,menu,i);
+                step=382;return;
+            }
+        }
+        N4_TestFailure("private row focus");return;
+    }
+    if(step==382)BO1_CaptureMenu(link?"play_join":"play_host");
     press(K_ENTER);
-    if(joining && std::getenv("NEXO_QA_ICE")){step=318;return;}
-    if(Named(std::getenv("NEXO_QA_HOST_ONLY"),"open"))press(K_DOWNARROW);
-    step=316;return;
-}
-if(step==316){BO1_CaptureMenu("host_choice");step=317;return;}
-if(step==317){
-    press(K_ENTER);
-    if(Named(std::getenv("NEXO_QA_HOST_ONLY"),"nexo"))press(K_ENTER);
+    if(Online::tab!=1 || !Online::Pair::open || Online::Pair::hosting==link || NexoOnline::pending())
+        N4_TestFailure("private route");
+    if(step==382){
+        press(K_ESCAPE);
+        if(Online::active() || Menu_GetFocused(dc)!=menu)N4_TestFailure("flyout back");
+        step=383;return;
+    }
+    BO1_Trace("Native flyout and return PASS");
     step=318;return;
 }
 // Two local test processes only. The synthetic invitation is exchanged
@@ -35,7 +52,20 @@ if(step==318 && std::getenv("NEXO_QA_ICE")){
 if(step==319){
     press(K_DOWNARROW);press(K_ENTER);
     if(!Online::Pair::expanded || Online::Pair::rows()!=(joining && !Online::Pair::personal?6:4))N4_TestFailure("advanced options");
-    press(K_ENTER);press(K_UPARROW);
+    press(K_DOWNARROW);
+    if(Online::row!=2)N4_TestFailure("connection selector focus");
+    const bool stun=Online::Pair::stun,router=Online::Pair::routerOnly;
+    press(K_RIGHTARROW);
+    if(stun==Online::Pair::stun && router==Online::Pair::routerOnly)N4_TestFailure("connection selector next");
+    press(K_LEFTARROW);
+    if(stun!=Online::Pair::stun || router!=Online::Pair::routerOnly)N4_TestFailure("connection selector back");
+    step=385;return;
+}
+if(step==385){
+    BO1_CaptureMenu("connection_arrows");step=386;return;
+}
+if(step==386){
+    press(K_UPARROW);press(K_ENTER);press(K_UPARROW);
     if(Online::Pair::expanded || Online::row)N4_TestFailure("collapse options");
     step=320;return;
 }
@@ -128,6 +158,22 @@ if(step>=320 && step<=327){
             }
             const int required=std::getenv("NEXO_QA_TWO_GUESTS")?2:1;
             if(waitingPlayers()<required)return;
+#ifndef KISAK_SP
+            if(std::getenv("NEXO_QA_RANKS")){
+                static const DWORD joinedAt=GetTickCount();
+                for(int i=0;i<required;++i){
+                    const int row=room.count+i;
+                    int rank=-1,prestige=-1;
+                    NexoLan::Cards::Wire card{};
+                    if(!NexoLan::Cards::rosterRank(-1,row,rank,prestige) || !NexoLan::Cards::lookup(row,card)){
+                        if(GetTickCount()-joinedAt>8000)N4_TestFailure("missing guest rank or card");
+                        return;
+                    }
+                    BO1_Trace(va("Guest roster PASS row=%d rank=%d prestige=%d elapsed=%u ms",
+                                 row,rank,prestige,unsigned(GetTickCount()-joinedAt)));
+                }
+            }
+#endif
             if(std::getenv("NEXO_QA_CLOSE") || std::getenv("NEXO_QA_SILENT")){
                 if(std::getenv("NEXO_QA_SILENT")){
                     BO1_Trace("Simulating silent host loss");step=104;return;
@@ -268,12 +314,11 @@ if(step>=320 && step<=327){
     if(!Party::showing() || Party::page!=Party::Page::Name || !ice::active())N4_TestFailure("P2P name");
     step=26;return;
 }
-if(step==318){
+if(step==318){press(K_ENTER);step=384;return;}
+if(step==384){
     BO1_Trace(va("host result menu=%s page=%d",name,int(Party::page)));
     if(Online::active() || NexoOnline::pending())N4_TestFailure("host did not open");
-    if(Named(std::getenv("NEXO_QA_HOST_ONLY"),"open")){
-        if(!Named(name,NexoLan::zombies?"openblops_zombie_host":"menu_xboxlive_privatelobby"))N4_TestFailure("OpenBLOPS host");
-    }else if(Party::page!=Party::Page::Name || !Party::showing())N4_TestFailure("secure host");
+    if(Party::page!=Party::Page::Name || !Party::showing())N4_TestFailure("secure host");
     BO1_CaptureMenu("host_native");BO1_Trace("independent host PASS");step=104;return;
 }
 if(step==301){
@@ -309,7 +354,7 @@ if(step==303){
     press(K_F5);
     if(!Online::Access::load().empty())N4_TestFailure("profile forget");
     press(K_DOWNARROW);
-    if(Online::Access::index!=3)N4_TestFailure("guest option");
+    if(Online::Access::index!=1)N4_TestFailure("guest option");
     step=304;return;
 }
 if(step==304){
@@ -353,18 +398,17 @@ if(step==2){
                 BO1_Trace(va("T5 art %s %.1f %.1f",Material_GetName(w.background),w.rectClient.w,w.rectClient.h));
         }
     }
-    if(NexoLan::zombies){if(!action("directory_zombie_browser",nullptr))N4_TestFailure("T5 browser entry");}
-    else if(!action(nullptr,"server_browser"))Menus_OpenByName(0,dc,"server_browser_unranked");
+    if(Online::tab!=0)N4_TestFailure("T5 browser entry");
     ++step;return;
 }
-if(step>=3 && step<=7){
+if(step>=3 && step<3+Online::tabCount){
     if(!bo1pad::Online::active()){N4_TestFailure("online closed");return;}
     if(step==3 && NexoOnline::pending())return;
     if(step==3 && !bo1pad::Online::data.valid)N4_TestFailure("directory HTTPS");
-    const char* shots[]={"online_browser","online_host","online_friends","online_recent","online_invites"};
+    const char* shots[]={"online_browser","online_friends","online_recent"};
     static bool shot=false;
-    if(!shot){if(bo1pad::Online::tab!=step-3)N4_TestFailure("T5 tab");BO1_CaptureMenu(shots[step-3]);shot=true;return;}
-    shot=false;if(step!=7)press(K_RIGHTARROW);++step;return;
+    if(!shot){if(bo1pad::Online::tab!=Online::directoryTabs[step-3])N4_TestFailure("T5 tab");BO1_CaptureMenu(shots[step-3]);shot=true;return;}
+    shot=false;if(++step<3+Online::tabCount)press(K_RIGHTARROW);else step=8;return;
 }
 if(step==8){
     press(K_ESCAPE);

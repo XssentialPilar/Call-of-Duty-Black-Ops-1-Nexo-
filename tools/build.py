@@ -39,6 +39,39 @@ def build(folder, generator):
             "-DOPENBLOPS_OFFLINE_MENUS=ON", "-DOPENBLOPS_PC_OUTPUT_DIR=" + (folder / "bin").as_posix())
         run("cmake", "--build", build_dir, "--config", "Release", "--", "/verbosity:minimal")
 
+    if __package__:
+        from . import prepare_sofa
+    else:
+        import prepare_sofa
+    prepare_sofa.prepare(folder, generator)
+    build_audio_targets(folder, generator)
+    build_host(folder)
+
+
+def build_audio_targets(folder, generator):
+    for arch, target, ext in [("Win32", "bo1_audio_hook_x86", ".dll"),
+                              ("x64", "bo1_spatial_daemon_x64", ".exe")]:
+        directory = folder / ("renderer-" + arch)
+        run("cmake", "-S", folder / "engine/src/spatial24", "-B", directory,
+            "-G", generator, "-A", arch)
+        run("cmake", "--build", directory, "--config", "Release", "--target",
+            target, "--", "/verbosity:minimal")
+        filename = target + ext
+        shutil.copyfile(directory / "Release" / filename, folder / "bin" / filename)
+
+
+def build_host(folder):
+    # Link only after both engine images are final. The binding table lives
+    # in the build directory and is never loaded from a writable sidecar.
+    if __package__:
+        from . import private_images
+    else:
+        import private_images
+    private_images.write_header(folder)
+    run("cmake", "--build", folder / "story", "--config", "Release", "--target", "BO1Host",
+        "--", "/verbosity:minimal")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("output", type=Path)

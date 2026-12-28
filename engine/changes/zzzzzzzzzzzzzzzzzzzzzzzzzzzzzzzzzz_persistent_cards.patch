@@ -1,0 +1,586 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -2,6 +2,7 @@
+ #include <client/bo1_zm_end.h>
+ #endif
+ #include "ui_splitscreen.h"
++#include <ui/bo1_card_ui.h>
+ #include "ui_shared.h"
+ #include "ui_utils.h"
+ #include "ui_feeders.h"
+@@ -452,6 +453,36 @@
+ }
+ }
+ #ifndef KISAK_SP
++int BO1_ProfileAt(int seat)
++{
++    if(unsigned(seat)>=4)return -1;
++    if(!bo1pad::room.active && !CL_SplitScreenSessionRequested())return seat?-1:0;
++    int count=bo1pad::room.active?bo1pad::room.count:N4_Count();
++    return seat<count?bo1pad::records::chosen[seat]:-1;
++}
++int BO1_ProfileInGame(int slot)
++{
++    if(!clientConnections || !clients || unsigned(slot)>=18)return -1;
++    for(int k=0;k<4;k++){
++        if(k && (!CL_SplitScreenSessionRequested() || k>=N4_Count() || !CL_IsSplitGuest(k)))continue;
++        if(CL_GetLocalClientConnectionState(k)==CA_ACTIVE && clients[k].snap.valid &&
++           clientConnections[k].clientNum==slot)return BO1_ProfileAt(k);
++    }
++    return -1;
++}
++const char *BO1_EditorDisplayName()
++{
++    using namespace bo1pad;
++    if(room.active && cardEditor && unsigned(classSeat)<unsigned(room.count) && classSeat<4)
++        return room.display(classSeat);
++    if(Party::returnToGuest && Party::child==4){
++        const auto *live=Party::currentRoom();
++        const int row=NexoLan::Cards::ownRow();
++        if(live && row>=0 && row<live->server.players && row<NexoLan::seats)return live->players[row].name;
++        if(*Party::draft)return Party::draft;
++    }
++    return CL_ControllerIndex_GetUsername();
++}
+ unsigned BO1_EditorProfileIndex()
+ {
+     const int seat = bo1pad::classSeat;
+@@ -937,6 +968,9 @@
+ void BO1_BridgeUI()
+ {
+ #ifdef BO1_LOCAL_MODULES
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if(cls.uiStarted)BO1_CardsFrame();
++#endif
+     if(cls.uiStarted){bo1pad::syncPause();bo1pad::progressFrame();bo1pad::Online::frame();}
+ #endif
+     static int stable=0;
+@@ -1312,6 +1346,27 @@
+             }
+             static unsigned frames=0,snapshots=0,sampled=0;
+             static bool checkedActive=false;
++#if defined(KISAK_MP)
++            if(std::getenv("NEXO_CARD_PAIR")){
++                static unsigned captureTime=0;
++                static bool confirmed=false;
++                if(!confirmed){
++                    NexoLan::Cards::Wire hostCard{},guestCard{};
++                    if(NexoLan::Cards::lookupGame(0,hostCard) && NexoLan::Cards::lookupGame(1,guestCard) &&
++                       !std::memcmp(hostCard.data()+4,"ONE",4) && !std::memcmp(guestCard.data()+4,"TWO",4) &&
++                       NexoLan::Cards::readId(hostCard,16)==0 && NexoLan::Cards::readId(guestCard,16)==1){
++                        BO1_Trace("PASS two distinct game Playercards by native slot");
++                        confirmed=true;captureTime=now;
++                    }
++                }else if(captureTime && now-captureTime>3500){
++                    static unsigned phase=0;
++                    if(phase==0)Cbuf_AddText(0,"+scores\n");
++                    if(phase==1)BO1_CaptureMenu("card_scores");
++                    if(phase==2)Cbuf_AddText(0,"-scores\n");
++                    captureTime=++phase<3?now:0;
++                }
++            }
++#endif
+             const auto &view=clients[0].snap.ps;
+             const int seat=clientConnections[0].clientNum;
+             const bool own=seat>=0 && seat<NexoLan::seats && view.clientNum==seat && !(view.otherFlags & 2);
+@@ -2538,6 +2593,7 @@
+             press(K_DOWNARROW);press(K_RIGHTARROW);
+             if(Party::rankStyle!=1)N4_TestFailure("LAN guest rank style");
+             BO1_Trace("LAN guest classes streaks rank OK");
++            press(K_DOWNARROW); // Playercard
+             press(K_DOWNARROW);
+ #endif
+             if(!Party::currentRoom() || Party::focus!=0)N4_TestFailure("LAN guest lost room");
+--- a/src/ui/ui_emblem.cpp
++++ b/src/ui/ui_emblem.cpp
+@@ -16,7 +16,15 @@
+ #endif
+ 
+ #if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
+-unsigned BO1_EditorProfileIndex();
++#include "bo1_card_ui.h"
++#include "bo1_card_store.h"
++#include "ui_atoms.h"
++#include <win32/bo1_local.h>
++#include <client/bo1_lan_cards.h>
++#include <algorithm>
++#include <iterator>
++extern EmblemSet *s_emblemSet;
++namespace { bool DrawMenuCard(int client,int context,itemDef_s *item,const rectDef_s *rect,const float *color); }
+ #endif
+ 
+ CompositeEmblemLayer s_emblem[12];
+@@ -131,6 +139,9 @@
+         w = rect->w;
+         h = rect->h;
+         ScrPlace_ApplyRect(&scrPlaceView[contextIndex], &x, &y, &w, &h, rect->horzAlign, rect->vertAlign);
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++        if (!Live_GetXuid(0) && DrawMenuCard(localClientNum,contextIndex,item,rect,color))return;
++#endif
+         PlayerEmblem = PCache_GetPlayerEmblem(-1, xuid);
+         if ( PlayerEmblem )
+             R_AddCmdDrawStretchComposite(x, y, w, h, 0.0, 0.0, 1.0, 1.0, color, PlayerEmblem);
+@@ -163,6 +174,8 @@
+     {
+         CompositeEmblemLayer layers[12]{};
+         __int16 background = -1;
++        char clan[5]{};
++        unsigned char style=0;
+ 
+         EditorCard()
+         {
+@@ -171,21 +184,28 @@
+         }
+     };
+ 
+-    // A local NEXO seat has no Live profile. Keep its editor state separate
+-    // from other seats and never create a public cache entry for XUID zero.
+-    EditorCard &SessionCard()
+-    {
++    EditorCard &SessionCard();
++}
++
+ #if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
+-        static EditorCard cards[8];
+-        const unsigned id = BO1_EditorProfileIndex();
+-        return cards[id < 8 ? id : 0];
++#include "bo1_cards.inl"
++namespace {
++    EditorCard &SessionCard() {
++        unsigned id=BO1_EditorProfileIndex();
++        if(LoadCard(id) && FitsCatalog(profileCards[id].card))return profileCards[id].card;
++        static EditorCard empty;
++        return empty;
++    }
++    bool DrawMenuCard(int client,int context,itemDef_s *item,const rectDef_s *rect,const float *color) {
++        EditorCard card;
++        if(!CardForMenu(client,item,card))return false;
++        UI_DrawCustomEmblemInternal(context,rect,color,card.layers,12,0);
++        return true;
++    }
++}
+ #else
+-        static EditorCard card;
+-        return card;
++namespace { EditorCard &SessionCard() {static EditorCard card;return card;} }
+ #endif
+-    }
+-
+-}
+ 
+ void __cdecl UI_DrawPlayerEmblemByXuid(
+                 int localClientNum,
+@@ -207,15 +227,9 @@
+     int savedregs; // [esp+50h] [ebp+0h] BYREF
+ 
+     controllerIndex = Com_LocalClient_GetControllerIndex(localClientNum);
+-    // Never put the local emblem on anonymous opponents' cards.
+-    if (!xuid && item && item->parent && item->parent->window.name &&
+-        (!I_stricmp(item->parent->window.name, "menu_playercard_self") ||
+-         !I_stricmp(item->parent->window.name, "menu_playercard_self_basictraining")) &&
+-        !Live_GetXuid(controllerIndex))
+-    {
+-        UI_DrawCustomEmblemInternal(contextIndex, rect, color, SessionCard().layers, 12, 0);
+-        return;
+-    }
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if (!Live_GetXuid(controllerIndex) && DrawMenuCard(localClientNum,contextIndex,item,rect,color))return;
++#endif
+     if ( xuid )
+     {
+         uiInfo = UI_UIContext_GetInfo(contextIndex);
+@@ -1130,9 +1144,16 @@
+ {
+     if (!Live_GetXuid(0))
+     {
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++        auto card = SessionCard();
++#else
+         auto &card = SessionCard();
++#endif
+         memcpy(card.layers, s_emblem, sizeof(s_emblem));
+         card.background = s_backgroundID;
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++        if(!StoreCard(BO1_EditorProfileIndex(),card))BO1_Trace("Playercard not saved: data or profile unavailable");
++#endif
+         return;
+     }
+     PCache_SetProfileEmblem(0, s_emblem, 12, s_backgroundID);
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include <ui/bo1_card_ui.h>
+ #include <client/bo1_lan.h>
+ #endif
+ #include <openblops_directory/directory_engine.h>
+@@ -5016,6 +5017,10 @@
+         }
+     }
+     Menus_SetupOpenMenu(localClientNum, dc, menu);
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if(menu && menu->window.name && !I_stricmp(menu->window.name,"pc_editclantag"))
++        if(auto *tag=BO1_CardClan())Dvar_SetStringByName("ui_clantag_new",tag);
++#endif
+ #ifdef KISAK_NX
+     if (Menu_GetFocused(dc) == menu)
+     {
+@@ -11019,6 +11024,27 @@
+     if (cinematic && (!textDefPtr->text || !*textDefPtr->text ||
+             !I_stricmp(textDefPtr->text,"cinematicsubtitle")) &&
+             !textDefPtr->textExpData && !item->dvar) return;
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    // The name immediately following the compact emblem normally comes from
++    // the Live cache. Render the local alias only on our own native card.
++    const auto *cardMenu=item->parent;
++    const auto &nameBox=item->window.rectClient;
++    bool cardName=false;
++    if(cardMenu && item->type==1 && nameBox.y<-150.f && nameBox.w>=140.f && nameBox.w<160.f &&
++        BO1_IsPersonalCard(cardMenu->window.name)){
++        for(int i=1;i<cardMenu->itemCount && i<=20;++i){
++            if(cardMenu->items[i]!=item)continue;
++            const auto *emblem=cardMenu->items[i-1];
++            cardName=emblem && emblem->type==6 && emblem->window.rectClient.w==32.f;
++            break;
++        }
++    }
++    if(cardName){
++        const char *alias=BO1_EditorDisplayName();
++        I_strncpyz(text,alias?alias:"",sizeof text);
++        textPtr=text;
++    }else
++#endif
+     if ( textDefPtr && textDefPtr->text )
+     {
+         textPtr = (char *)textDefPtr->text;
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include <ui/bo1_card_ui.h>
+ #include <client/bo1_lan.h>
+ #endif
+ #include <openblops_directory/directory_engine.h>
+@@ -3188,7 +3189,11 @@
+     int localControllerIndex; // [esp+20h] [ebp-4h]
+ 
+     localControllerIndex = Com_LocalClient_GetControllerIndex(localClientNum);
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    name = BO1_EditorDisplayName();
++#else
+     name = CL_ControllerIndex_GetUsername();
++#endif
+     if ( *name )
+     {
+         v8 = Clan_GetName(localControllerIndex);
+--- a/src/ui/ui_commands.cpp
++++ b/src/ui/ui_commands.cpp
+@@ -1,4 +1,5 @@
+ #include "ui_commands.h"
++#include <ui/bo1_card_ui.h>
+ #include <universal/dvar.h>
+ #include <client_mp/cl_main_mp.h>
+ #include <win32/win_gamerprofile.h>
+@@ -8,6 +9,12 @@
+     char *String; // eax
+ 
+     String = (char *)Dvar_GetString("ui_clantag_new");
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if(BO1_SetCardClan(String)){
++        Dvar_SetStringByName("ui_clantag_new",(char*)"");
++        return;
++    }
++#endif
+     Dvar_SetStringByName("clanName", String);
+     Dvar_SetStringByName("ui_clantag_new", (char *)"");
+     CL_SanitizeClanName();
+--- a/src/universal/com_expressions_eval.cpp
++++ b/src/universal/com_expressions_eval.cpp
+@@ -1,4 +1,5 @@
+ #include "com_expressions_eval.h"
++#include <ui/bo1_card_ui.h>
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
+ #include <live/bo1_local_classes.h>
+ #endif
+@@ -5712,6 +5713,11 @@
+         controllerIndex = Com_LocalClient_GetControllerIndex(localClientNum);
+         SourceString = GetSourceString(list.operands[0]);
+         xuid = I_atoi64(SourceString);
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++        int localBackground=BO1_CardBackground(localClientNum,item);
++        if(localBackground>=-1)id=short(localBackground);
++        else
++#endif
+         if ( useServer )
+             id = PCache_GetPlayerEmblemBackgroundID(-1, xuid);
+         else
+@@ -8079,7 +8085,11 @@
+     result.dataType = VAL_STRING;
+     result.internals.string = "";
+     controllerIndex = Com_LocalClient_GetControllerIndex(localClientNum);
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    playerName = BO1_EditorDisplayName();
++#else
+     playerName = CL_ControllerIndex_GetUsername();
++#endif
+     feature = LiveStats_GetClanTagFeature(controllerIndex);
+     Name = Clan_GetName(controllerIndex);
+     if ( I_strcmp(Name, "") )
+--- a/src/bgame/bg_unlockable_items.cpp
++++ b/src/bgame/bg_unlockable_items.cpp
+@@ -1,4 +1,5 @@
+ #include "bg_unlock_policy.h"
++#include <ui/bo1_card_ui.h>
+ #include "bg_unlockable_items.h"
+ #include <qcommon/com_gamemodes.h>
+ #include <ddl/ddl_api.h>
+@@ -371,6 +372,9 @@
+ 
+ unsigned int __cdecl BG_UnlockablesGetEquippedClanTagFeatureIndex(int controllerIndex)
+ {
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if(!controllerIndex){int style=BO1_CardStyle();if(style>=0)return style;}
++#endif
+     const ddlState_t *RootDDLState; // eax
+     persistentStats *buffer; // [esp+0h] [ebp-14h]
+     ddlState_t searchState; // [esp+4h] [ebp-10h] BYREF
+@@ -5848,6 +5852,9 @@
+     {
+         v0 = Cmd_Argv(1);
+         clanTagFeatureIndex = atoi(v0);
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++        if(BO1_SetCardStyle(clanTagFeatureIndex))return;
++#endif
+         RootDDLState = LiveStats_GetRootDDLState();
+         if ( DDL_MoveTo(RootDDLState, &searchState, 2, "clanTagStats", "selectedFeature") )
+         {
+--- a/src/live/live_clans.cpp
++++ b/src/live/live_clans.cpp
+@@ -1,8 +1,12 @@
+ #include "live_clans.h"
++#include <ui/bo1_card_ui.h>
+ #include <win32/win_gamerprofile.h>
+ 
+ char *__cdecl Clan_GetName(int controllerIndex)
+ {
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if(!controllerIndex)if(auto *name=BO1_CardClan())return name;
++#endif
+     return GamerProfile_GetProfileSettings(controllerIndex)->clanPrefix;
+ }
+ 
+--- a/src/cgame_mp/cg_scoreboard_mp.cpp
++++ b/src/cgame_mp/cg_scoreboard_mp.cpp
+@@ -1,4 +1,5 @@
+ #include <universal/local_client_limits.h>
++#include <ui/bo1_card_ui.h>
+ #include "cg_scoreboard_mp.h"
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/splitscreen.h>
+@@ -260,8 +261,6 @@
+ 
+ void __cdecl CG_UpdateMatchScoreboard(int localClientNum)
+ {
+-    int v1; // eax
+-    int v2; // ecx
+     const char *NameForScoreboardColumn; // eax
+     scoreboardColumnType_t v4; // [esp+Ch] [ebp-30h]
+     signed int columnNumber; // [esp+18h] [ebp-24h]
+@@ -286,32 +285,21 @@
+         clientNum = cgameGlob->scoreOrder[i];
+         if (clientNum >= 0x20)
+             break;
+-        if (cgameGlob->bgs.clientinfo[clientNum].infoValid)
+-        {
+-            matchScoreBoardData[localClientNum].matchClientScoreData[i].clientNum = clientNum;
+-            v1 = localClientNum;
+-            v2 = i;
+-            LODWORD(matchScoreBoardData[v1].matchClientScoreData[v2].xuid) = cgameGlob->bgs.clientinfo[clientNum].xuid;
+-            HIDWORD(matchScoreBoardData[v1].matchClientScoreData[v2].xuid) = HIDWORD(cgameGlob->bgs.clientinfo[clientNum].xuid);
+-            matchScoreBoardData[localClientNum].matchClientScoreData[i].rank = cgameGlob->bgs.clientinfo[clientNum].rank;
+-            matchScoreBoardData[localClientNum].matchClientScoreData[i].hRankIcon = cgameGlob->bgs.clientinfo[clientNum].hRankIcon;
+-            memcpy(
+-                &matchScoreBoardData[localClientNum].matchClientScoreData[i].score,
+-                &cgameGlob->bgs.clientinfo[clientNum].score,
+-                sizeof(matchScoreBoardData[localClientNum].matchClientScoreData[i].score));
+-            matchScoreBoardData[localClientNum].matchClientScoreData[i].team = cgameGlob->bgs.clientinfo[clientNum].team;
+-            I_strncpyz(
+-                matchScoreBoardData[localClientNum].matchClientScoreData[i].name,
+-                cgameGlob->bgs.clientinfo[clientNum].name,
+-                32);
+-            I_strncpyz(
+-                matchScoreBoardData[localClientNum].matchClientScoreData[i].clanAbbrev,
+-                cgameGlob->bgs.clientinfo[clientNum].clanAbbrev,
+-                8);
+-            if (matchScoreBoardData[localClientNum].matchClientScoreData[i].team == TEAM_ALLIES)
+-                ++matchScoreBoardData[localClientNum].numAllies;
+-            ++matchScoreBoardData[localClientNum].numClients;
+-        }
++        const auto &ci = cgameGlob->bgs.clientinfo[clientNum];
++        if (!ci.infoValid) continue;
++        // A bot or peer can drop between the score-order and snapshot updates.
++        // Pack valid rows together but retain the original game client slot.
++        auto &board = matchScoreBoardData[localClientNum];
++        auto &row = board.matchClientScoreData[board.numClients++];
++        row.clientNum = clientNum;
++        row.xuid = ci.xuid;
++        row.rank = ci.rank;
++        row.hRankIcon = ci.hRankIcon;
++        row.score = ci.score;
++        row.team = ci.team;
++        I_strncpyz(row.name, ci.name, sizeof row.name);
++        I_strncpyz(row.clanAbbrev, ci.clanAbbrev, sizeof row.clanAbbrev);
++        if (row.team == TEAM_ALLIES) ++board.numAllies;
+     }
+     if (Flame_GetLocalClientSourceRange())
+     {
+@@ -457,6 +445,7 @@
+     if (index >= 0 && index < matchScoreBoardData[localClientNum].numClients)
+     {
+         currClient = CG_GetMatchScoreboardIndexForTeam(localClientNum, index, team);
++        if (currClient >= matchScoreBoardData[localClientNum].numClients) return;
+         if (column == 8)
+         {
+             HIDWORD(v5) = HIDWORD(matchScoreBoardData[localClientNum].matchClientScoreData[currClient].xuid);
+@@ -483,6 +472,7 @@
+     if (index < 0 || index >= matchScoreBoardData[localClientNum].numClients)
+         return (char *)"";
+     currClient = CG_GetMatchScoreboardIndexForTeam(localClientNum, index, team);
++    if (currClient >= matchScoreBoardData[localClientNum].numClients) return (char *)"";
+     switch (column)
+     {
+     case 0:
+@@ -605,18 +595,11 @@
+ {
+     char *result; // eax
+     int currClient; // [esp+4h] [ebp-4h]
+-    int indexa; // [esp+18h] [ebp+10h]
+ 
+     if (index < 0 || index >= matchScoreBoardData[localClientNum].numClients)
+         return (char *)"";
+-    indexa = index + 1;
+-    for (currClient = 0; currClient < matchScoreBoardData[localClientNum].numClients; ++currClient)
+-    {
+-        if (matchScoreBoardData[localClientNum].matchClientScoreData[currClient].team == team)
+-            --indexa;
+-        if (!indexa)
+-            break;
+-    }
++    currClient = CG_GetMatchScoreboardIndexForTeam(localClientNum, index, team);
++    if (currClient >= matchScoreBoardData[localClientNum].numClients) return (char *)"";
+     switch (column)
+     {
+     case 0:
+@@ -750,18 +733,11 @@
+ {
+     __int64 v4; // [esp-8h] [ebp-Ch]
+     int currClient; // [esp+0h] [ebp-4h]
+-    int indexa; // [esp+10h] [ebp+Ch]
+ 
+     if (index < 0 || index >= matchScoreBoardData[localClientNum].numClients)
+         return "";
+-    indexa = index + 1;
+-    for (currClient = 0; currClient < matchScoreBoardData[localClientNum].numClients; ++currClient)
+-    {
+-        if (matchScoreBoardData[localClientNum].matchClientScoreData[currClient].team == team)
+-            --indexa;
+-        if (!indexa)
+-            break;
+-    }
++    currClient = CG_GetMatchScoreboardIndexForTeam(localClientNum, index, team);
++    if (currClient >= matchScoreBoardData[localClientNum].numClients) return "";
+     HIDWORD(v4) = HIDWORD(matchScoreBoardData[localClientNum].matchClientScoreData[currClient].xuid);
+     LODWORD(v4) = matchScoreBoardData[localClientNum].matchClientScoreData[currClient].xuid;
+     return va("%llu", v4);
+@@ -820,11 +796,12 @@
+ 
+ void __cdecl CG_GetMatchScoreboardRankIcon(int localClientNum, int index, team_t team, Material **handle)
+ {
+-    if (index >= 0 && index < matchScoreBoardData[localClientNum].numClients)
+-        *handle = matchScoreBoardData[localClientNum].matchClientScoreData[CG_GetMatchScoreboardIndexForTeam(
+-            localClientNum,
+-            index,
+-            team)].hRankIcon;
++    if (!handle) return;
++    *handle = nullptr;
++    const auto &board = matchScoreBoardData[localClientNum];
++    if (index < 0 || index >= board.numClients) return;
++    const int row = CG_GetMatchScoreboardIndexForTeam(localClientNum, index, team);
++    if (row >= 0 && row < board.numClients) *handle = board.matchClientScoreData[row].hRankIcon;
+ }
+ 
+ int __cdecl CG_GetIndexIntoMatchScoreboard(int localClientNum, int controllerIndex)
+@@ -1952,7 +1929,7 @@
+         switch ( info[i].type )
+         {
+             case LCT_RANK_ICON:
+-                if ( ci->hRankIcon )
++                if ( unsigned(ci->rank) < 50u )
+                 {
+                     string = CL_GetRankData(ci->rank, MP_RANKTABLE_DISPLAYLEVEL);
+                     v9 = listFont;
+@@ -1973,7 +1950,8 @@
+                     backColor[1] = 1.0f;
+                     backColor[2] = 1.0f;
+                     backColor[3] = color[3];
+-                    UI_DrawHandlePic(scrPlace, x + 13.0, y, 13.0, 13.0, 1, 0, backColor, ci->hRankIcon);
++                    if (ci->hRankIcon)
++                        UI_DrawHandlePic(scrPlace, x + 13.0, y, 13.0, 13.0, 1, 0, backColor, ci->hRankIcon);
+                 }
+                 break;
+             case LCT_STATUS_ICON:
+@@ -1992,6 +1970,13 @@
+                     string = BG_DisplayName(ci, 3);
+                 else
+                     string = BG_DisplayName(ci, 1);
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++                {
++                    char tag[16]{};
++                    BO1_ScoreClan(clientNum,tag,sizeof tag);
++                    if(*tag)string=va("%s %s",tag,ci->name);
++                }
++#endif
+                 DrawListString(localClientNum, (char*)string, x, y, w, info[i].iAlignment, listFont, 0.22, 3, textColor);
+                 break;
+             case LCT_TALKING_ICON:
+--- a/src/cgame_mp/cg_draw_mp.cpp
++++ b/src/cgame_mp/cg_draw_mp.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include <ui/bo1_card_ui.h>
+ #include <cgame/cg_splitscreen_hud.h>
+ #endif
+ #include <universal/local_client_limits.h>
+@@ -228,6 +229,9 @@
+         UI_SetLocalVarStringByName("namePopUp", (char*)displayCI->name, localClientNum);
+         if ( displayCI->clanAbbrev[0] )
+             Com_sprintf(clanTag, 0x2Au, "[%s]", displayCI->clanAbbrev);
++        #if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++        BO1_CardPopup(localClientNum,displayCI->clientNum,false,clanTag,sizeof clanTag);
++#endif
+         UI_SetLocalVarStringByName("clanTagPopUp", clanTag, localClientNum);
+         UI_AnimateLocalItem(localClientNum, &cgDC[localClientNum], "playerCard", "playerCardPopUp", "Start", 0);
+         UI_AnimateLocalItem(localClientNum, &cgDC[localClientNum], "playerKilled", "playerCardPopUp", "Start", 0);
+--- a/src/cgame_mp/cg_ui_animate_mp.cpp
++++ b/src/cgame_mp/cg_ui_animate_mp.cpp
+@@ -1,4 +1,5 @@
+ #include "cg_ui_animate_mp.h"
++#include <ui/bo1_card_ui.h>
+ #include <universal/q_shared.h>
+ #include <ui/ui_shared.h>
+ #include <ui/ui_main.h>
+@@ -923,7 +924,10 @@
+                 Dvar_SetInt64ByName(teamMessageXuid, cgameGlob->bgs.clientinfo[playerNum].xuid);
+                 if ( cgameGlob->bgs.clientinfo[playerNum].clanAbbrev[0] )
+                     Com_sprintf(clanTag, 0x2Au, "[%s]", cgameGlob->bgs.clientinfo[playerNum].clanAbbrev);
+-                UI_SetLocalVarStringByName("teamClanTagPopUp", clanTag, localClientNum);
++                #if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++        BO1_CardPopup(localClientNum,playerNum,true,clanTag,sizeof clanTag);
++#endif
++        UI_SetLocalVarStringByName("teamClanTagPopUp", clanTag, localClientNum);
+                 if ( playerNum == cgameGlob->clientNum
+                     || cgameGlob->bgs.clientinfo[playerNum].oldteam
+                     && selfClientInfo->oldteam == cgameGlob->bgs.clientinfo[playerNum].oldteam )

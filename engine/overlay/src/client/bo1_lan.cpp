@@ -7,6 +7,7 @@
 #include <mutex>
 #include <vector>
 #include "bo1_lan.h"
+#include "bo1_lan_timing.h"
 #include "bo1_p2p.h"
 #ifdef BO1_LOCAL_MODULES
 #include "bo1_secure.h"
@@ -44,7 +45,8 @@ std::atomic<bool> runningMatch{false}, lateJoin{true};
 bool listening=false, listed=true, retryMembership=false;
 std::vector<uint32_t> subscribed;
 SOCKET channel=INVALID_SOCKET;
-uint32_t checked=0,lastSent=0,lastRead=0;
+uint32_t checked=0,lastSent=0;
+Timing::DiscoveryClock discovery;
 HANDLE notifications=nullptr, interfaces=nullptr;
 std::atomic<bool> dirty{false};
 void CALLBACK changedAddress(void*,PMIB_UNICASTIPADDRESS_ROW,MIB_NOTIFICATION_TYPE){
@@ -61,6 +63,7 @@ struct RoomProbe {
     Endpoint peer{};
     uint32_t since=0,sent=0,ticket=0;
     bool answered=false,closed=false;
+    Timing::LobbyRefresh lobbyRefresh;
     RoomInfo view{};
     bool fresh(uint32_t now)const{return answered && now-view.server.seen<expireMs;}
     bool active(uint32_t now)const{
@@ -85,6 +88,8 @@ struct RoomInbox {
 };
 std::mutex roomLock;
 RoomInbox inbox;
+// Only a wake-up hint. The complete message is always protected by roomLock.
+std::atomic<bool> roomWork{false};
 RoomProbe probe;
 uint32_t roomSession=0;
 uint32_t nextRoomId(){
@@ -118,31 +123,51 @@ bool localTarget(Endpoint to,Endpoint from){
     for(const auto &link:links)if(link.ip==to.ip && link.accepts(from.ip))return true;
     return false;
 }
+void resetRoomLocked(){
+    probe={};
+    inbox={};
+    roomWork.store(false);
+}
 void pollRoom(uint32_t now){
     if(!probe.peer.port)return;
-    if(!probe.active(now) || !nearby(probe.peer.ip)){cancelRoom();return;}
+    if(!nearby(probe.peer.ip)){cancelRoom();return;}
     bool transmit=false;
     {
         std::lock_guard<std::mutex> guard(roomLock);
+        // Main-thread stalls do not invalidate a reply that reached the
+        // inbox within its window. Never renew the timestamp on display.
+        if(inbox.ready)now=GetTickCount();
+        if(!probe.active(inbox.ready?inbox.result.server.seen:now) ||
+           (inbox.ready && now-inbox.result.server.seen>=expireMs)){
+            resetRoomLocked();
+            return;
+        }
         if(inbox.ready){
 #ifdef BO1_LOCAL_MODULES
-            // Confirm the first authenticated lobby response immediately.
-            if(Ice::sharedGuest() && !inbox.closed && inbox.result.inLobby &&
-               (!probe.answered || probe.view.session!=inbox.result.session))
-                probe.sent=now-roomRefreshMs;
+            // Only a correlated, authenticated lobby reply can advance
+            // confirmation. Never move the freshness or send timestamps.
+            const bool first=!probe.answered || probe.view.session!=inbox.result.session;
+            // Preserve the immediate first confirmation. Only accelerate
+            // the follow-up once the frontend has accepted this lobby.
+            probe.lobbyRefresh.received(Ice::sharedGuest() && !inbox.closed && inbox.result.inLobby &&
+                                        (first || Lobby::guest()),first);
 #endif
             probe.view=inbox.result;
             probe.closed=inbox.closed;
             probe.answered=true;
             inbox.ready=false;
+            roomWork.store(false);
             probe.ticket=0;
         }
-        unsigned next=probe.answered?roomRefreshMs:roomRetryMs;
+        bool quick=false;
 #ifdef BO1_LOCAL_MODULES
         // Recover a lost first roster quickly, without increasing steady traffic.
-        if(!probe.answered && Ice::sharedGuest() && !gameTransportOwned() && now-probe.since<2000u)next=200;
+        quick=!probe.answered && Ice::sharedGuest() && !gameTransportOwned() && now-probe.since<2000u;
 #endif
-        if(now-probe.sent>=next){
+        const auto next=Timing::interval(probe.answered,virtualPeer(probe.peer.ip),quick,probe.sent-probe.since);
+        const auto elapsed=now-probe.sent;
+        if((!probe.answered && !probe.ticket) || elapsed>=next || probe.lobbyRefresh.due(elapsed)){
+            probe.lobbyRefresh.sent();
             probe.sent=now;
             if(!probe.ticket)probe.ticket=nextRoomId();
             inbox.expected=probe.peer;
@@ -159,7 +184,7 @@ void pollRoom(uint32_t now){
         sendRoom(probe.peer,request);
     }
 }
-void answerRooms(const Server &server,const RoomInfo *room,uint32_t now){
+void answerRooms(const Server &server,const RoomInfo *room){
     RoomQuestion requests[limit(false)];
     int count=0;
     {
@@ -167,8 +192,11 @@ void answerRooms(const Server &server,const RoomInfo *room,uint32_t now){
         count=inbox.count;
         std::copy_n(inbox.questions,count,requests);
         inbox.count=0;
+        roomWork.store(false);
     }
     if(!count || !roomSession || !valid(server,zombies))return;
+    // A packet can be queued after publish() recorded its frame time.
+    const uint32_t now=GetTickCount();
     RoomInfo view{};
     if(room)view=*room;
     view.server=server;
@@ -339,6 +367,7 @@ bool nearby(uint32_t ip) {
     for(auto link:links)if(link.accepts(ip))return true;
     return false;
 }
+bool roomWorkPending(){return roomWork.load();}
 bool roomPacket(const unsigned char *ip,unsigned port,const unsigned char *data,int size){
     if(!ip || !roomHeader(data,size,zombies))return false;
     Endpoint from{uint32_t(ip[0])<<24 | uint32_t(ip[1])<<16 | uint32_t(ip[2])<<8 | ip[3],port};
@@ -360,6 +389,7 @@ bool roomPacket(const unsigned char *ip,unsigned port,const unsigned char *data,
             auto &question=inbox.questions[inbox.count++];
             question={from,to,getRoomInt(data+12),now};
             strcpy_s(question.alias,alias);
+            roomWork.store(true);
         }
     }else{
         std::lock_guard<std::mutex> guard(roomLock);
@@ -368,14 +398,14 @@ bool roomPacket(const unsigned char *ip,unsigned port,const unsigned char *data,
             inbox.result.server.seen=now;
             inbox.ticket=0;
             inbox.ready=true;
+            roomWork.store(true);
         }
     }
     return true;
 }
 void cancelRoom(){
-    probe={};
     std::lock_guard<std::mutex> guard(roomLock);
-    inbox={};
+    resetRoomLocked();
 }
 static bool probeRoom(Endpoint peer){
 #ifdef BO1_LOCAL_MODULES
@@ -387,7 +417,7 @@ static bool probeRoom(Endpoint peer){
     cancelRoom();
     probe.peer=peer;
     probe.since=now;
-    probe.sent=now-roomRetryMs;
+    probe.sent=now;
     pollRoom(now);
     return true;
 }
@@ -462,7 +492,7 @@ void refresh(){
     stop();
     listening=true;
     auto now=GetTickCount();
-    lastRead=now-pollMs;
+    discovery.start(now);
     syncLinks(now,true);
 }
 void closeList(){if(listening)stop();}
@@ -507,13 +537,16 @@ void publish(const Server *s,const RoomInfo *room){
     if(!listening && !hosting())return;
     auto now=GetTickCount();
     if(listening){
-        if(now-lastRead<pollMs)return;
-        lastRead=now;
+        const int reads=discovery.budget(now,!list.count && channel!=INVALID_SOCKET && !probe.peer.port);
+        if(!reads){
+            if(roomWork.load())pollRoom(now);
+            return;
+        }
         list.prune(now);
         syncLinks(now);
         pollRoom(now); // Direct queries work even if multicast is unavailable.
         if(channel==INVALID_SOCKET)return;
-        for(int i=0;i<16;i++){
+        for(int i=0;i<reads;i++){
             unsigned char buf[128];
             sockaddr_in peer{};
             int len=sizeof peer;
@@ -531,6 +564,8 @@ void publish(const Server *s,const RoomInfo *room){
             if(local(ip) && nearby(ip) && decode(buf,n,ip,zombies,row))list.update(row,now);
         }
     }else{
+        const bool requested=roomWorkPending();
+        if(!requested && now-lastSent<period)return;
 #ifdef BO1_LOCAL_MODULES
         Server directoryRow{};
         if(s){
@@ -539,7 +574,7 @@ void publish(const Server *s,const RoomInfo *room){
             s=&directoryRow;
         }
 #endif
-        if(s)answerRooms(*s,room,now);
+        if(s && requested)answerRooms(*s,room);
         if(now-lastSent<period)return;
         lastSent=now;
         syncLinks(now);

@@ -241,6 +241,8 @@ namespace LocalModes {
             "+set com_introPlayed 1 +set ui_autoContinue 1 +set ui_skipMainLockout 1 "
             "+set onlinegame 0 +set bo1_directory_publish 0 ";
         const char *qa="+set logfile 1 +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 40 +set snd_menu_cinematic 0 ";
+        if(N4_BackgroundTest() && std::getenv("NEXO_QA_MSAA"))
+            qa="+set logfile 1 +set r_mode 1280x720 +set r_aaSamples 4 +set r_smaa 0 +set com_maxfps 40 +set snd_menu_cinematic 0 ";
         const char *scenario=std::getenv("BO1_MENU_TRACE");
         if (N4_BackgroundTest() && scenario && (!std::strcmp(scenario,"profile") || std::getenv("BO1_QA_PROFILE")))
             qa="+set logfile 1 +set snd_menu_cinematic 0 ";
@@ -600,11 +602,13 @@ bool BO1_WindowKey(unsigned message,unsigned key,unsigned bits) {
     return true;
 }
 #endif
+namespace NexoSmaa { void updateLimit(); }
 void BO1_WindowFrame() {
     using namespace LocalModes;
     HWND w=g_wv.hWnd;
     if (!page || !w || !read(page->ready[me]) || read(page->closing) ||
         GetWindowThreadProcessId(w,nullptr)!=GetCurrentThreadId()) return;
+    NexoSmaa::updateLimit();
     const bool owner=read(page->owner)==me;
     if (owner && InterlockedExchange(&layoutPending,0)) layout(read(applied));
     const LONG wanted=read(page->wanted);

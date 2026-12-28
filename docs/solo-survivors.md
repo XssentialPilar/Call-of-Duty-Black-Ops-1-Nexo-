@@ -1,6 +1,6 @@
 # Nexo BO1 · Solo teammates
 
-[Player guide](play.md) · [Solo lobby and scoreboard](gallery-1.1.0.md#zombies-solo) · [Test coverage](validation-1.1.0.md)
+[Player guide](play.md) · [Test coverage](validation-1.1.0.md)
 
 ## Play
 

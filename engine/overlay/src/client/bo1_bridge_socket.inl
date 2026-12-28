@@ -30,7 +30,14 @@ struct Pacer {
         WaitForSingleObject(event,delay);
     }
 };
-constexpr size_t tagSize=16,overhead=tagSize+28;
+constexpr size_t tagSize=16,overhead=tagSize+28,head=22;
+using Token=std::array<Byte,tagSize>;
+constexpr Token zero{};
+constexpr size_t greetingBytes=overhead+32,helloLimit=48,recordLimit=1024;
+constexpr size_t receiveBytes=12*maxBatch;
+constexpr size_t recordBytes=receiveBytes-helloLimit*greetingBytes;
+static_assert(maxBatch<=UINT16_MAX);
+
 struct Message {
     std::string uid;
     Bytes body;
@@ -86,7 +93,36 @@ struct Operation {
     }
     ~Operation(){release();if(closed)CloseHandle(closed);}
 };
+// Consume an unsupported or over-limit message up to its own boundary,
+// without accumulating it or disconnecting every player on this socket.
+struct Frame {
+    std::string text;
+    bool discard=false;
+    template<class Accept>
+    bool append(const WINHTTP_WEB_SOCKET_STATUS &status,const char *block,size_t capacity,Accept accept){
+        const size_t n=status.dwBytesTransferred;
+        if(n>capacity)return false;
+        const auto type=status.eBufferType;
+        const bool last=type==WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE ||
+                        type==WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE;
+        const bool utf8=type==WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE ||
+                        type==WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE;
+        if(!last && !utf8 && type!=WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE)return false;
+        if(!utf8 || n>maxText-text.size())discard=true;
+        if(!discard)text.append(block,n);
+        if(last){
+            if(!discard)accept(text);
+            text.clear();discard=false;
+        }
+        return true;
+    }
+};
 struct Pipe {
+    // On a guest socket only one destination can be relevant. Host sockets
+    // multiplex the whole room. This public routing hint never authenticates
+    // a sender, and remains the same if the service assigns a new uid.
+    const Token guestTag;
+    explicit Pipe(const Token &to=zero):guestTag(to){}
     HANDLE wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     HMODULE module=nullptr;
     std::wstring path;
@@ -111,8 +147,8 @@ struct Pipe {
             const auto now=clockMs();
             trimOut(now);
             if(stop || !online || out.size()>=512 || outgoing+box.size()>4*maxBatch)return false;
-            outgoing+=box.size();
             out.push_back({target,std::move(box),now});
+            outgoing+=out.back().body.size();
         }
         SetEvent(wake);
         return true;
@@ -120,10 +156,12 @@ struct Pipe {
     bool take(bool greeting,Message &result){
         std::lock_guard<std::mutex> guard(lock);
         auto &source=greeting?hello:in;
+        if(source.empty())return false;
+        const auto now=clockMs();
         while(!source.empty()){
             incoming-=source.front().body.size();
             result=std::move(source.front());source.pop_front();
-            if(clockMs()-result.time<receiveAge)return true;
+            if(now-result.time<receiveAge)return true;
         }
         return false;
     }
@@ -148,7 +186,30 @@ struct Pipe {
         Bytes data(length);
         if(!CryptStringToBinaryA(text.data()+pos,DWORD(end-pos),CRYPT_STRING_BASE64|CRYPT_STRING_STRICT,
                                  data.data(),&length,nullptr,nullptr))return;
-        size_t at=0;
+        receive(sender,data.data(),length);
+    }
+    void receive(const std::string &sender,const Byte *data,size_t length){
+        // Validate the complete batch before publishing even its first
+        // packet. Only retain offsets into this bounded worker-owned buffer.
+        if(!data || !length || length>maxBatch)return;
+        struct Slice {uint16_t at,size;bool greeting;};
+        Slice relevant[maxBatch/(2+overhead+head)];
+        size_t count=0,bytes=0;
+        bool hasHello=false;
+        for(size_t at=0;at<length;){
+            if(length-at<2)return;
+            const size_t n=size_t(data[at])*256+data[at+1];
+            at+=2;
+            if(n<overhead+head || n>overhead+head+maxWire || n>length-at)return;
+            const bool greeting=!std::memcmp(data+at,zero.data(),tagSize);
+            if(greeting && n!=greetingBytes)return;
+            if(guestTag==zero || !std::memcmp(data+at,guestTag.data(),tagSize)){
+                relevant[count++]={uint16_t(at),uint16_t(n),greeting};
+                if(greeting)hasHello=true;else bytes+=n;
+            }
+            at+=n;
+        }
+        if(!count || stop)return;
         std::lock_guard<std::mutex> guard(lock);
         const auto now=clockMs();
         for(auto *q:{&hello,&in}){
@@ -157,18 +218,41 @@ struct Pipe {
                 q->pop_front();
             }
         }
-        while(at+2<=length){
-            size_t n=size_t(data[at])*256+data[at+1];at+=2;
-            if(n<=overhead || n>maxWire+overhead+64 || at+n>length || incoming+n>12*maxBatch)return;
-            static constexpr Byte blank[tagSize]{};
-            const bool greeting=!std::memcmp(data.data()+at,blank,tagSize);
-            auto &dest=greeting?hello:in;
-            if(dest.size()<(greeting?48u:1024u) && (!greeting || n<=128)){
-                dest.push_back({sender,Bytes(data.data()+at,data.data()+at+n),now});
-                incoming+=n;
-            }
-            at+=n;
+        // Only queued work counts. No permanent uid list or ip-based ban.
+        // A guest normally retries after 950 ms, beyond this queue's age.
+        size_t knocks=0,used=0,packets=0;
+        if(hasHello)for(const auto &m:hello)if(m.uid==sender)++knocks;
+        // Reserve headroom for other players only under pressure at the
+        // host. Scan the bounded queue at most once per batch, not per packet.
+        const bool crowded=guestTag==zero && bytes &&
+            (in.size()+count>3*recordLimit/4 || incoming+bytes>8*maxBatch);
+        if(crowded)for(const auto &m:in)if(m.uid==sender){
+            ++packets;used+=m.body.size();
         }
+        size_t queued=incoming-hello.size()*greetingBytes;
+        for(size_t i=0;i<count;++i){
+            const auto &part=relevant[i];
+            const size_t n=part.size;
+            if(part.greeting){
+                if(hello.size()>=helloLimit || knocks>=2)continue;
+                ++knocks;
+            }else{
+                if(in.size()>=recordLimit || queued+n>recordBytes)continue;
+                if(crowded && ((in.size()>=3*recordLimit/4 && packets>=96) ||
+                               (queued+n>8*maxBatch && used+n>2*maxBatch)))continue;
+                ++packets;used+=n;queued+=n;
+            }
+            auto &dest=part.greeting?hello:in;
+            dest.push_back({sender,Bytes(data+part.at,data+part.at+n),now});
+            incoming+=n;
+        }
+    }
+    // A reconnect starts a new service uid. Do not replay old offers,
+    // encrypted records or pending sends into that connection.
+    void resetQueues(){
+        std::lock_guard<std::mutex> guard(lock);
+        hello.clear();in.clear();out.clear();
+        incoming=outgoing=0;
     }
     // Coalesce all destinations in one bounded frame. Unicast when the
     // batch has one recipient. Each packet has its own direction and key.

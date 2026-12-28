@@ -40,6 +40,9 @@ public:
     // buffer for input. Returns the payload size, 0 if idle, or < 0 on failure.
     int step(const unsigned char *packet, size_t length, unsigned char *plain, size_t capacity);
     bool write(const unsigned char *plain, size_t length);
+    // Small cosmetic updates may be dropped. They must neither flush a
+    // queued game record nor occupy the retry buffer if the link is busy.
+    bool writeOptional(const unsigned char *plain, size_t length);
     // A path check may be dropped. Never redirect a pending game record to
     // a test path, or leave a test packet in the application's retry buffer.
     bool writeProbe(const unsigned char *plain, size_t length, Send deliver, void *context);

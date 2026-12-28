@@ -1,0 +1,19 @@
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -10757,6 +10757,7 @@
+                 }
+ #endif
+ #if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++                BO1_CombatRect(item);
+                 struct RestoreRect {
+                     rectDef_s &rect,original;
+                     ~RestoreRect(){rect=original;}
+@@ -11059,7 +11060,7 @@
+     bool cardName=false;
+     if(cardMenu && item->type==1 && nameBox.y<-150.f && nameBox.w>=140.f && nameBox.w<160.f &&
+         BO1_IsPersonalCard(cardMenu->window.name)){
+-        for(int i=1;i<cardMenu->itemCount && i<=20;++i){
++        for(int i=1;i<cardMenu->itemCount;++i){
+             if(cardMenu->items[i]!=item)continue;
+             const auto *emblem=cardMenu->items[i-1];
+             cardName=emblem && emblem->type==6 && emblem->window.rectClient.w==32.f;

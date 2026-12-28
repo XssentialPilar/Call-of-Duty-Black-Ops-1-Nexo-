@@ -1,0 +1,20 @@
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1016,8 +1016,15 @@
+             if(now-start>6000 && !(seen&8)) {BO1_CaptureMenu("inicio");seen|=8;}
+         }
+         if(Named(name,"pregame") && now-start>1500 && now-last<35 && std::getenv("NEXO_QA_FAST_INTRO")){
+-            CL_KeyEvent(0,K_MOUSE1,1,Sys_Milliseconds());
+-            CL_KeyEvent(0,K_MOUSE1,0,Sys_Milliseconds());
++            static bool pressed=false;
++            if(pressed)return;
++            pressed=true;
++            const char *testKey=std::getenv("NEXO_QA_SKIP_KEY");
++            const int key=Named(testKey,"letter")?'k':Named(testKey,"esc")?K_ESCAPE:
++                Named(testKey,"space")?K_SPACE:K_MOUSE1;
++            BO1_Trace(va("cinematic QA key=%d",key));
++            CL_KeyEvent(0,key,1,Sys_Milliseconds());
++            CL_KeyEvent(0,key,0,Sys_Milliseconds());
+         }
+         if(Named(name,"main_lockout")) {
+             if(!lock) lock=now;

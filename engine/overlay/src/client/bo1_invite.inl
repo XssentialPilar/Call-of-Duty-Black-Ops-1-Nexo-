@@ -95,7 +95,7 @@ bool unseal(const Pass &pass,Device &device,Sealed &in,Ticket &out,DWORD &n){
 // One independent return key inside each OAEP envelope, a fresh IV per copy.
 // The IV and tag prefix the ciphertext. Neither ICE password goes into a URL in the clear.
 template<size_t Length>
-bool response(bool encrypt,std::array<Byte,Length> &key,Byte *wire,Byte *plain,unsigned size){
+bool response(bool encrypt,std::array<Byte,Length> &key,Byte *wire,Byte *plain,unsigned size,const char *context=nullptr){
     static_assert(Length==16 || Length==32);
     if(encrypt && !randomBytes(wire,12))return false;
     BCRYPT_ALG_HANDLE aes=nullptr;
@@ -104,6 +104,10 @@ bool response(bool encrypt,std::array<Byte,Length> &key,Byte *wire,Byte *plain,u
     BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
     BCRYPT_INIT_AUTH_MODE_INFO(info);
     info.pbNonce=wire;info.cbNonce=12;info.pbTag=wire+12;info.cbTag=16;
+    if(context){
+        info.pbAuthData=(PUCHAR)context;
+        info.cbAuthData=ULONG(std::strlen(context));
+    }
     ULONG n=0;
     const bool ok=BCryptSetProperty(aes,BCRYPT_CHAINING_MODE,(PUCHAR)BCRYPT_CHAIN_MODE_GCM,sizeof(BCRYPT_CHAIN_MODE_GCM),0)>=0 &&
         BCryptGenerateSymmetricKey(aes,&handle,nullptr,0,key.data(),ULONG(key.size()),0)>=0 &&
@@ -114,38 +118,76 @@ bool response(bool encrypt,std::array<Byte,Length> &key,Byte *wire,Byte *plain,u
     return ok;
 }
 const char *prefix(const char *kind,char (&s)[40]){
-    std::snprintf(s,sizeof s,"nexo://%s/%s/",zombies?"zm":"mp",kind);
+    std::snprintf(s,sizeof s,"%s%s/%s/",NexoVersion::scheme,zombies?"zm":"mp",kind);
     return s;
 }
-bool linkText(const char *kind,const void *value,unsigned size,char *out){
-    char s[40]{};
-    prefix(kind,s);
-    const unsigned offset=unsigned(std::strlen(s));
-    std::memcpy(out,s,offset);
-    DWORD length=maxCode-offset;
-    if(!CryptBinaryToStringA(static_cast<const BYTE*>(value),size,CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF,out+offset,&length))return false;
-    for(char *c=out+offset;*c;c++){
+// This is a bearer capability. Anyone with the COMPLETE invitation can
+// open it. Never send the fragment to the bridge, log it or use it as
+// evidence of the sender's identity. Authority stays with the live host.
+constexpr unsigned maxEnvelopePlain=sizeof(Pass);
+constexpr unsigned wrapOverhead=12+16; // CNG GCM nonce + authentication tag
+constexpr unsigned fragmentChars=43;   // 256 random bits in unpadded base64url
+static_assert(40+4*((maxEnvelopePlain+wrapOverhead+2)/3)+1+fragmentChars+1<=maxCode);
+static bool base64Url(const Byte *data,unsigned n,char *out,DWORD space){
+    if(!CryptBinaryToStringA(data,n,CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF,out,&space))return false;
+    for(char *c=out;*c;++c){
         if(*c=='+')*c='-';else if(*c=='/')*c='_';else if(*c=='='){*c=0;break;}
     }
     return true;
 }
-bool parseLink(const char *in,const char *kind,void *value,DWORD &size){
-    char s[40]{};
-    prefix(kind,s);
-    const size_t offset=std::strlen(s);
-    if(!in || std::strncmp(in,s,offset))return false;
-    char copy[maxCode]{};
-    Wipe wipe{copy,sizeof copy};
-    size_t n=strnlen_s(in+offset,maxCode-offset);
-    if(!n || n>=maxCode-offset || n%4==1)return false;
+static bool readUrl(const char *in,size_t n,Byte *out,DWORD &capacity){
+    if(!n || n>maxCode-4 || n%4==1)return false;
+    char copy[maxCode]{},canonical[maxCode]{};
+    Wipe wipe{copy,sizeof copy},erase{canonical,sizeof canonical};
     for(size_t j=0;j<n;++j){
-        char c=in[offset+j];
+        char c=in[j];
         if(c=='-')c='+';else if(c=='_')c='/';else if(!letterOrDigit(c))return false;
         copy[j]=c;
     }
-    while(n%4)copy[n++]='=';
-    if(!CryptStringToBinaryA(copy,DWORD(n),CRYPT_STRING_BASE64,(BYTE*)value,&size,nullptr,nullptr))return false;
-    // Reject noncanonical padding bits and non-ASCII decorations.
-    char check[maxCode]{};Wipe clear{check,sizeof check};
-    return linkText(kind,value,size,check) && !std::strcmp(check,in);
+    size_t padded=n;
+    while(padded%4)copy[padded++]='=';
+    return CryptStringToBinaryA(copy,DWORD(padded),CRYPT_STRING_BASE64,out,&capacity,nullptr,nullptr) &&
+        base64Url(out,capacity,canonical,sizeof canonical) && std::strlen(canonical)==n &&
+        !std::memcmp(canonical,in,n);
+}
+bool linkText(const char *kind,const void *value,unsigned size,char *out){
+    if(!value || !out || !size || size>maxEnvelopePlain)return false;
+    char aad[40]{},url[maxCode]{};
+    Wipe clear{url,sizeof url};
+    prefix(kind,aad);
+    const auto offset=std::strlen(aad);
+    std::memcpy(url,aad,offset);
+    Secret key{};
+    Byte wire[maxEnvelopePlain+wrapOverhead]{};
+    Wipe scrub{key.data(),key.size()},clean{wire,sizeof wire};
+    if(!randomBytes(key.data(),unsigned(key.size())) ||
+       !response(true,key,wire,(Byte*)value,size,aad) ||
+       !base64Url(wire,size+wrapOverhead,url+offset,DWORD(maxCode-offset)))return false;
+    auto at=std::strlen(url);
+    if(at+fragmentChars+2>maxCode)return false;
+    url[at++]='#';
+    if(!base64Url(key.data(),unsigned(key.size()),url+at,DWORD(maxCode-at)))return false;
+    std::memcpy(out,url,at+fragmentChars+1);
+    return true;
+}
+bool parseLink(const char *in,const char *kind,void *value,DWORD &size){
+    char aad[40]{};
+    prefix(kind,aad);
+    const auto offset=std::strlen(aad);
+    if(!in || !value || std::strncmp(in,aad,offset))return false;
+    const size_t n=strnlen_s(in,maxCode);
+    if(n>=maxCode || n<=offset+fragmentChars+1)return false;
+    const size_t split=n-fragmentChars-1;
+    if(in[split]!='#')return false;
+    Secret key{};
+    Byte wire[maxEnvelopePlain+wrapOverhead]{},plain[maxEnvelopePlain]{};
+    Wipe scrub{key.data(),key.size()},clean{wire,sizeof wire},erase{plain,sizeof plain};
+    DWORD keySize=DWORD(key.size()),length=sizeof wire;
+    if(!readUrl(in+split+1,fragmentChars,key.data(),keySize) || keySize!=key.size() ||
+       !readUrl(in+offset,split-offset,wire,length) || length<=wrapOverhead ||
+       length>sizeof wire || length-wrapOverhead>size ||
+       !response(false,key,wire,plain,length-wrapOverhead,aad))return false;
+    size=length-wrapOverhead;
+    std::memcpy(value,plain,size);
+    return true;
 }

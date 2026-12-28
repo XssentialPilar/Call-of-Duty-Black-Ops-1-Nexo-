@@ -1,4 +1,5 @@
 #pragma once
+#include "bo1_network_version.h"
 
 #include <stddef.h>
 #include <psa/crypto.h>
@@ -165,8 +166,8 @@ public:
     {
         if (current != 3 || !binding || !length || !mbedtls_svc_key_id_is_null(id))
             return false;
-        static constexpr unsigned char info[] = "Nexo BO1 LAN v2 DTLS 1.2 AES-128-GCM";
-        constexpr psa_algorithm_t hkdf = PSA_ALG_HKDF(PSA_ALG_SHA_256);
+        static constexpr auto &info = NexoVersion::kdf;
+        constexpr psa_algorithm_t hkdf = PSA_ALG_HKDF(PSA_ALG_SHA_384);
         ScopedKey shared, psk;
         Derivation kdf;
         psa_key_attributes_t attrs = psa_key_attributes_init();
@@ -185,7 +186,7 @@ public:
                                            info, sizeof(info) - 1) != PSA_SUCCESS)
             return false;
         psa_set_key_bits(&attrs, 256);
-        psa_set_key_algorithm(&attrs, PSA_ALG_TLS12_PSK_TO_MS(PSA_ALG_SHA_256));
+        psa_set_key_algorithm(&attrs, PSA_ALG_TLS12_PSK_TO_MS(PSA_ALG_SHA_384));
         if (psa_key_derivation_output_key(&attrs, &kdf.op, &psk.id) != PSA_SUCCESS ||
             mbedtls_svc_key_id_is_null(psk.id))
             return false;

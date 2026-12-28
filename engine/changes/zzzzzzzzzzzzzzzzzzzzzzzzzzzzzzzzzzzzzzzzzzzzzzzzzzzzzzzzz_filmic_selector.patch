@@ -1,0 +1,18 @@
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -4896,6 +4896,7 @@
+ static bool BO1_AaCycle(itemDef_s *item,float value);
+ static bool BO1_AaRow(const itemDef_s *item);
+ static int BO1_AaPreview();
++static int BO1_FilmValue(const itemDef_s *item);
+ static void BO1_SmaaMenu(menuDef_t *menu);
+ #endif
+ #ifdef KISAK_NX
+@@ -7511,6 +7512,7 @@
+ static float Item_Multi_GetFloatValue(const itemDef_s *item)
+ {
+ #ifdef BO1_LOCAL_MODULES
++    if (const int film=BO1_FilmValue(item); film>=0) return float(film);
+     if (BO1_AaRow(item))
+     {
+         const auto *list=item->typeData.textDef->textTypeData.focusItemDef->focusTypeData.multi;

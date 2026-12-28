@@ -24,14 +24,30 @@ struct Editor {
     Shift shift=Shift::Once;
     Layer layer=Layer::Letters;
     List list=List::None;
-    bool visible=false,stickCursor=false;
+    bool visible=false,stickCursor=false,localProfile=false;
 };
 static Editor edit;
 static Language language=Language::English;
 static bool configured=false;
 static const char *value(){return password()?typing.get():nameInput()?draft:manual;}
 static size_t length(){return password()?typing.used:std::strlen(value());}
-static size_t limit(){return password()?LanSecret::capacity:nameInput()?NexoLan::maxName:21;}
+constexpr size_t profileLimit=16;
+static_assert(profileLimit<sizeof draft);
+static bool profileCharacter(int c){return NexoLan::letterOrDigit(c) || c=='-' || c=='_';}
+static bool profileText(const char *s,bool complete){
+    size_t n=0;
+    bool hasWord=false;
+    for(;s[n];++n){
+        if(n>=profileLimit || !profileCharacter(s[n]))return false;
+        hasWord|=NexoLan::letterOrDigit(s[n]);
+    }
+    return !complete || (n>=3 && hasWord);
+}
+static const char *profileRule(){
+    return spanish()?"Usa de 3 a 16 caracteres (A-Z, a-z, 0-9, - o _). Sin espacios ni puntos.":
+                     "Use 3-16 characters (A-Z, a-z, 0-9, - or _). No spaces or periods.";
+}
+static size_t limit(){return edit.localProfile?profileLimit:password()?LanSecret::capacity:nameInput()?NexoLan::maxName:21;}
 static void reset(){
     if(!configured){language=spanish()?Language::Spanish:Language::English;configured=true;}
     edit=Editor{};
@@ -65,13 +81,14 @@ static void stepCursor(int direction,bool extend=false){
     else place(selected?(std::max)(edit.anchor,edit.cursor):following(edit.cursor),extend);
 }
 static bool nameCharacter(int c){
+    if(edit.localProfile)return profileCharacter(c);
     return NexoLan::nameChar(c) && (page!=Page::InputName || c!='.');
 }
 static bool replace(const char *s,size_t n){
     const size_t first=(std::min)(edit.cursor,edit.anchor),last=(std::max)(edit.cursor,edit.anchor);
     const size_t used=length(),maximum=limit();
     if(last>used || used>maximum || n>maximum-(used-(last-first))){
-        error(password()?(spanish()?"Maximo 1 MiB.":"Maximum 1 MiB."):
+        error(edit.localProfile?profileRule():password()?(spanish()?"Maximo 1 MiB.":"Maximum 1 MiB."):
               nameInput()?(spanish()?"Maximo 20 caracteres.":"Maximum 20 characters."):
               (spanish()?"Direccion demasiado larga.":"Address too long."));
         return false;
@@ -90,7 +107,7 @@ static bool replace(const char *s,size_t n){
         for(size_t i=0;i<n;i++){
             const int c=static_cast<unsigned char>(s[i]);
             if(name?!nameCharacter(c):!((c>='0' && c<='9') || c=='.' || c==':')){
-                error(page==Page::InputName?"A-Z    0-9    -    _":name?"A-Z    0-9    .    -    _":"0-9    .    :");
+                error(edit.localProfile?profileRule():page==Page::InputName?"A-Z    0-9    -    _":name?"A-Z    0-9    .    -    _":"0-9    .    :");
                 return false;
             }
             if(c==' ' && ((!first && !i) || (i?s[i-1]:value()[first-1])==' '))return false;
@@ -116,6 +133,7 @@ static bool appendWide(const wchar_t *s,size_t available){
     const size_t maximum=limit()-(length()-((std::max)(edit.cursor,edit.anchor)-(std::min)(edit.cursor,edit.anchor)));
     size_t chars=0;
     while(chars<available && chars<=maximum && s[chars])++chars;
+    if(edit.localProfile && chars>maximum){error(profileRule());return false;}
     if(!chars || chars>maximum || chars>=available)return false;
     int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,s,int(chars),nullptr,0,nullptr,nullptr);
     if(n<=0 || size_t(n)>maximum)return false;
@@ -222,6 +240,7 @@ static int span(int i){
 static bool available(int i){
     if(i<0 || i>=60)return false;
     if(i<40)return character(i)!=0 && (!nameInput() || nameCharacter(character(i)));
+    if(i==Space && edit.localProfile)return false;
     if(i==ShiftKey || i==Space || i==LanguageKey || i==Symbols)return !direct();
     if(i==Accents)return password();
     return i==Erase || i==EndKey || i==HomeKey || i==LeftKey || i==RightKey ||
@@ -404,8 +423,8 @@ static void finishInput(bool accepted){
     if(fn)fn(!accepted?nullptr:secret?result.get():name);
     SecureZeroMemory(name,sizeof name);
 }
-static bool openInput(bool secret,void (*result)(const char *utf8),const char *initial=nullptr){
-    if(page!=Page::Closed || !result)return false;
+static bool openInput(bool secret,void (*result)(const char *utf8),const char *initial=nullptr,bool localProfile=false){
+    if(page!=Page::Closed || !result || (secret && localProfile))return false;
     auto *m=Menu_GetFocused(&UI_GetInfo(0)->uiDC);
     if(!m)return false;
     typing.clear();
@@ -415,6 +434,10 @@ static bool openInput(bool secret,void (*result)(const char *utf8),const char *i
             const auto n=strnlen_s(initial,LanSecret::capacity+1);
             if(n>LanSecret::capacity || !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,initial,int(n),nullptr,0) ||
                !typing.append(initial,n))return false;
+        }else if(localProfile){
+            // An older LAN alias may use punctuation or be longer. Offer a
+            // blank draft instead of silently truncating a player's name.
+            if(Osk::profileText(initial,false))strcpy_s(draft,initial);
         }else{
             if(!NexoLan::validName(initial))return false;
             strcpy_s(draft,initial);
@@ -424,6 +447,7 @@ static bool openInput(bool secret,void (*result)(const char *utf8),const char *i
     inputResult=result;
     page=secret?Page::InputKey:Page::InputName;
     Osk::reset();
+    Osk::edit.localProfile=localProfile;
     if(auto *cl=CL_GetLocalClientGlobals(0)){
         std::memset(cl->mouseDx,0,sizeof cl->mouseDx);
         std::memset(cl->mouseDy,0,sizeof cl->mouseDy);

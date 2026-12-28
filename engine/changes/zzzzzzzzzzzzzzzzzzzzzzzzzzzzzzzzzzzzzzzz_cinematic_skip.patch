@@ -1,0 +1,349 @@
+--- a/src/client/cl_keys.cpp
++++ b/src/client/cl_keys.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include <ui/keycodes.h>
+ #include <client/bo1_lan.h>
+ #endif
+ #include <universal/local_client_limits.h>
+@@ -1880,6 +1881,24 @@
+ 
+ void __cdecl CL_KeyEvent(int localClientNum, int key, int down, unsigned int time)
+ {
++#ifdef BO1_LOCAL_MODULES
++    // Catch keyboard and mouse before console, pause and split-screen ownership.
++    // The matching release (and any repeats) must not reach the next menu.
++    static bool moviePress[256]{};
++    if (!localClientNum && key > K_NONE && key < K_LAST_KEY && !IsGamepadKey(key))
++    {
++        if (moviePress[key])
++        {
++            if (!down) moviePress[key] = false;
++            return;
++        }
++        if (down == 1 && !playerKeys[0].keys[key].down && UI_NexoRequestMovieSkip())
++        {
++            moviePress[key] = true;
++            return;
++        }
++    }
++#endif
+ #ifdef KISAK_NX
+     // Switch 2 also takes the Joy-Con mouse's clicks and wheel (win_input.cpp).
+     if (!IsGamepadKey(key)
+--- a/src/gfx_d3d/r_cinematic.cpp
++++ b/src/gfx_d3d/r_cinematic.cpp
+@@ -619,6 +619,44 @@
+     Sys_LeaveCriticalSection(CRITSECT_CINEMATIC);
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++// A user skip ends the whole fullscreen presentation, including the startup
++// reel queued behind the frontend load movie. Do not touch a script's TV loop.
++// Close the decoder through its normal worker so sound and I/O stop together.
++bool R_Cinematic_SkipMovie()
++{
++    if (!g_cinematicInitialized || r_cinematic_disabled || !Sys_IsMainThread())
++        return false;
++    R_Cinematic_WaitForUpdateFrame();
++    Sys_EnterCriticalSection(CRITSECT_CINEMATIC);
++    Sys_EnterCriticalSection(CRITSECT_CINEMATIC_TARGET_CHANGE);
++    const bool movie = R_Cinematic_IsStarted() || R_Cinematic_IsTargetSet();
++    bool skip = movie || R_Cinematic_IsNextReady_Internal();
++#ifdef KISAK_SP
++    skip = skip && cg_cinematicFullscreen && cg_cinematicFullscreen->current.enabled;
++#endif
++    if (skip)
++    {
++        cinematicGlob.nextCinematicName[0] = 0;
++        cinematicGlob.nextCinematicPlaybackFlags = 0;
++        cinematicGlob.targetCinematicName[0] = 0;
++        cinematicGlob.targetCinematicChanged = true;
++        if (movie)
++            cinematicGlob.lastFrameNotify = true;
++    }
++    Sys_LeaveCriticalSection(CRITSECT_CINEMATIC_TARGET_CHANGE);
++    Sys_LeaveCriticalSection(CRITSECT_CINEMATIC);
++    if (!skip)
++        return false;
++    // Same synchronization bracket used by CG_ShutdownOnceForAllClients.
++    // No Bink handle may outlive the transition into the menu or game.
++    R_Cinematic_UpdateFrame(true);
++    R_Cinematic_WaitForUpdateFrame();
++    R_Cinematic_UpdateRendererImages();
++    return true;
++}
++#endif
++
+ // SP-only additions (Ghidra 0x006d9f90 / 0x006d9fe0, researched 2026-08-22 for the
+ // pause3dcinematic/Bink-control fix). Retail bodies, decompiled verbatim:
+ //   pause(fromScript):  if (fromScript) targetPaused = SCRIPT_PAUSED;
+--- a/src/gfx_d3d/r_cinematic.h
++++ b/src/gfx_d3d/r_cinematic.h
+@@ -101,6 +101,9 @@
+ // consumers around StartNextPlayback+UpdateFrame. Descriptive name, not a confirmed retail symbol.
+ void __cdecl R_Cinematic_WaitForUpdateFrame();
+ void __cdecl R_Cinematic_StopPlayback();
++#ifdef BO1_LOCAL_MODULES
++bool R_Cinematic_SkipMovie();
++#endif
+ // SP-only additions (Ghidra 0x006d9f90 / 0x006d9fe0) -- see r_cinematic.cpp for the full
+ // evidence note. fromScript selects the stronger CINEMATIC_SCRIPT_PAUSED state, which only
+ // a fromScript resume (or an unconditional fromScript=true resume) can release.
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -3971,7 +3971,7 @@
+ #endif
+ 
+ int bypassKeyClear;
+-#if (defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)) && defined(KISAK_SP)
++#if defined(KISAK_NX) && defined(KISAK_SP)
+ void UI_NX_RequestCinematicSkip(int localClientNum, int key);   // ui_main_mp.cpp
+ #endif
+ void __cdecl UI_KeyEvent(int localClientNum, int key, int down)
+@@ -4010,8 +4010,10 @@
+         UI_NX_RequestCinematicSkip(localClientNum, key);   // ui_main_mp.cpp: load-movie skip
+ #endif
+ #endif
+-#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+-    if(down==1) UI_NX_RequestCinematicSkip(localClientNum,key);
++#ifdef BO1_LOCAL_MODULES
++    if (down == 1 && key > K_NONE && key < K_LAST_KEY
++        && (key < K_FIRSTAPAD || key > K_LASTAPAD) && UI_NexoRequestMovieSkip())
++        return;
+ #endif
+     if ( Menu_Count(&uiInfo->uiDC) )
+     {
+--- a/src/ui_mp/ui_main_mp.cpp
++++ b/src/ui_mp/ui_main_mp.cpp
+@@ -1,4 +1,11 @@
+ #include <openblops_directory/directory_engine.h>
++#ifdef BO1_LOCAL_MODULES
++#include <gfx_d3d/r_cinematic.h>
++#include <bgame/bg_misc.h>
++#include <ui/keycodes.h>
++#include <win32/bo1_local.h>
++#include <qcommon/threads.h>
++#endif
+ #include <ui/ui_splitscreen.h>
+ #include "ui_main_mp.h"
+ #include <universal/local_client_limits.h>
+@@ -258,7 +265,7 @@
+ // addresses are still bare FUN_* -- no name has landed on either since these TODOs were written,
+ // so neither is any closer to being portable. The second one is blocked on a missing subsystem
+ // regardless of naming, so a future name would not unblock it by itself.
+-#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
++#ifdef KISAK_NX
+ // Load-movie skip. Once the level has loaded, SV_Map_f's tail opens "pregame"
+ // (its "press_to_skip" item, @PLATFORM_SKIP) while the solo load movie may
+ // still be playing, and UI_Project_Refresh only dismissed it when the movie
+@@ -272,11 +279,7 @@
+ {
+     if ( localClientNum != 0 || (int)UI_GetActiveMenu(localClientNum) != UISP_PREGAME || !R_Cinematic_IsStarted() )
+         return;
+-    if (key != K_BUTTON_A && key != K_BUTTON_B && key != K_BUTTON_START
+-#ifdef BO1_LOCAL_MODULES
+-        && key!=K_ESCAPE && key!=K_ENTER && key!=K_SPACE && key!=K_MOUSE1
+-#endif
+-    )
++    if (key != K_BUTTON_A && key != K_BUTTON_B && key != K_BUTTON_START)
+         return;
+     s_nxCinematicSkipRequested[0] = true;
+ }
+@@ -303,7 +306,7 @@
+         && s_spCinematicTransitionPending[localClientNum];
+ }
+ 
+-static void UI_Sp_DismissCinematic(int localClientNum, bool closeMenus = true)
++static void UI_Sp_DismissCinematic(int localClientNum, bool closeMenus = true, bool stopped = false)
+ {
+     uiInfo_s *uiInfo = UI_GetInfo(localClientNum);
+ 
+@@ -314,11 +317,89 @@
+     CG_FadeScreen_SP(localClientNum, 0, 0, 0, 0, static_cast<int>(Sys_Milliseconds()), 3000, false);
+     if (closeMenus)
+         Menus_CloseAll(localClientNum, &uiInfo->uiDC);
+-    if ( R_Cinematic_IsNextReady_Internal() )
+-        R_Cinematic_StartNextPlayback();
+-    else
+-        R_Cinematic_StopPlayback();
++    if (!stopped)
++    {
++        if ( R_Cinematic_IsNextReady_Internal() )
++            R_Cinematic_StartNextPlayback();
++        else
++            R_Cinematic_StopPlayback();
++    }
+     Dvar_SetBool((dvar_s *)com_introPlayed, true);
++}
++#endif
++
++#ifdef BO1_LOCAL_MODULES
++static bool s_nexoSkipMovie;
++
++static bool UI_NexoHasMovie()
++{
++    if (!cls.uiStarted || !Sys_IsMainThread())
++        return false;
++#ifdef KISAK_SP
++    // Script-driven world screens (notably the TV in the main menu) share Bink.
++    if (!cg_cinematicFullscreen || !cg_cinematicFullscreen->current.enabled)
++        return false;
++#else
++    if (CL_GetLocalClientConnectionState(0) != CA_CINEMATIC)
++        return false;
++#endif
++    return (R_Cinematic_IsStarted() || R_Cinematic_IsTargetSet() || R_Cinematic_IsNextReady_Internal())
++        && !Dvar_GetString("com_errorMessage")[0];
++}
++
++static bool UI_NexoFinishMovie()
++{
++    if (!Sys_IsMainThread())
++        return false;
++    if (!UI_NexoHasMovie())
++    {
++        s_nexoSkipMovie = false;
++        return false;
++    }
++#ifdef KISAK_SP
++    const int menu = (int)UI_GetActiveMenu(0);
++    const bool pregame = menu == UISP_PREGAME;
++    const bool transition = pregame || UI_Sp_IsCinematicTransitionPending(0);
++    // A press while the map is still loading is remembered, never executed
++    // in the loading renderer. SV_Map_f enters pregame after the level is ready.
++    if (menu == UISP_BRIEFING || (!transition && CL_IsServerLoadingMap()))
++        return false;
++    if (!s_nexoSkipMovie && !Dvar_GetBool("com_skipMovies"))
++        return false;
++#else
++    if (!s_nexoSkipMovie)
++        return false;
++#endif
++    s_nexoSkipMovie = false;
++    if (!R_Cinematic_SkipMovie())
++        return false;
++#ifdef KISAK_SP
++    if (transition)
++    {
++        UI_Sp_DismissCinematic(0, pregame, true);
++        if (pregame)
++            UI_SetActiveMenuSp(0, UISP_NONE);
++    }
++#else
++    CL_StopLogoOrCinematic(0);
++#endif
++    if (com_movieIsPlaying && com_movieIsPlaying->current.enabled)
++        Dvar_SetBool((dvar_s *)com_movieIsPlaying, false);
++    BO1_Trace("cinematic skip complete");
++    return true;
++}
++
++bool UI_NexoRequestMovieSkip()
++{
++    if (!UI_NexoHasMovie())
++        return false;
++    s_nexoSkipMovie = true;
++#ifndef KISAK_SP
++    // The standalone cinematic path does not necessarily refresh menus.
++    return UI_NexoFinishMovie();
++#else
++    return true;
++#endif
+ }
+ #endif
+ 
+@@ -343,13 +424,12 @@
+     // Preserve queue promotion, but track the movie's pause independently:
+     // shared UI script popups can replace the SP menu enum before it ends.
+     const bool pregameMenu = (int)UI_GetActiveMenu(localClientNum) == UISP_PREGAME;
+-#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
+-    const bool nxSkip = localClientNum == 0 && (s_nxCinematicSkipRequested[0]
+ #ifdef BO1_LOCAL_MODULES
+-        || (Dvar_GetBool("com_skipMovies") && R_Cinematic_IsStarted())
+-#endif
+-    )
+-        && (int)UI_GetActiveMenu(localClientNum) == UISP_PREGAME && !Dvar_GetString("com_errorMessage")[0];
++    const bool movieSkipped = !localClientNum && UI_NexoFinishMovie();
++    if (!movieSkipped)
++#elif defined(KISAK_NX)
++    const bool nxSkip = localClientNum == 0 && s_nxCinematicSkipRequested[0]
++        && pregameMenu && !Dvar_GetString("com_errorMessage")[0];
+     if ( nxSkip )
+     {
+         s_nxCinematicSkipRequested[0] = false;
+@@ -415,6 +495,9 @@
+ 
+ void __cdecl UI_Project_Shutdown(int localClientNum)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (!localClientNum) s_nexoSkipMovie = false;
++#endif
+ #ifdef KISAK_SP
+     UI_Sp_SetCinematicTransitionPending(localClientNum, false);
+ #endif
+@@ -3111,7 +3194,13 @@
+         if ( Com_IsMenuLevel(0) )
+             UI_AddMenuList(localClientNum, &uiInfo->uiDC, UI_LoadMenus("ui/menus.txt", 3), 1);
+ 
+-#if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
++#ifdef BO1_LOCAL_MODULES
++        if (!localClientNum && UI_NexoFinishMovie())
++        {
++            Dvar_SetBool((dvar_s *)long_blocking_call, false);
++            return 1;
++        }
++#elif defined(KISAK_NX)
+         UI_NX_NotePregameOpened();
+ #endif
+         if ( UI_ShouldAutoContinue_SP() || onlinegame->current.enabled || Dvar_GetBool("systemlink") )
+--- a/src/ui_mp/ui_main_mp.h
++++ b/src/ui_mp/ui_main_mp.h
+@@ -4,6 +4,9 @@
+ #include <ui/ui_main.h>
+ 
+ void __cdecl UI_Project_RegisterDvars();
++#ifdef BO1_LOCAL_MODULES
++bool UI_NexoRequestMovieSkip();
++#endif
+ #ifdef KISAK_MP
+ bool UI_PrepareCustomBotMenu(UiContext *dc);
+ bool UI_IsCustomBotMenu(const menuDef_t *menu);
+--- a/src/win32/win_input.cpp
++++ b/src/win32/win_input.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include <ui_mp/ui_main_mp.h>
+ #include <client/cl_keys.h>
+ #include <ui/keycodes.h>
+ #endif
+@@ -388,6 +389,27 @@
+     gpadPresent = 0;
+     GPad_UpdateAll();
+ #ifdef BO1_LOCAL_MODULES
++    // Capture the edge before Start can vote to pause and before assigning
++    // a host port. Mask only the pressed buttons until physical release.
++    extern GamePad s_gamePads[GPAD_PORT_COUNT];
++    static unsigned movieButtons[GPAD_PORT_COUNT]{};
++    for (int p = 0; p < GPAD_PORT_COUNT; ++p)
++    {
++        auto &pad = s_gamePads[p];
++        unsigned &consumed = movieButtons[p];
++        if (!pad.enabled) { consumed = 0; continue; }
++        const unsigned buttons = static_cast<unsigned short>(pad.digitals)
++            | (pad.analogs[0] > 0 ? 0x10000u : 0) | (pad.analogs[1] > 0 ? 0x20000u : 0);
++        const unsigned previous = static_cast<unsigned short>(pad.lastDigitals)
++            | (pad.lastAnalogs[0] > 0 ? 0x10000u : 0) | (pad.lastAnalogs[1] > 0 ? 0x20000u : 0);
++        consumed &= buttons;
++        const unsigned pressed = buttons & ~(previous | consumed);
++        if (pressed && UI_NexoRequestMovieSkip())
++            consumed |= pressed;
++        pad.digitals &= static_cast<short>(~consumed);
++        if (consumed & 0x10000u) pad.analogs[0] = 0;
++        if (consumed & 0x20000u) pad.analogs[1] = 0;
++    }
+     bo1pad::poll();
+ #endif
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN

@@ -1,0 +1,128 @@
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -4892,6 +4892,12 @@
+ }
+ 
+ static void UI_NX_AddAimAssistOption(menuDef_t *menu);
++#ifdef BO1_LOCAL_MODULES
++static bool BO1_AaCycle(itemDef_s *item,float value);
++static bool BO1_AaRow(const itemDef_s *item);
++static int BO1_AaPreview();
++static void BO1_SmaaMenu(menuDef_t *menu);
++#endif
+ #ifdef KISAK_NX
+ static void UI_NX_RemoveDisplayOptions(menuDef_t *menu);
+ static void UI_NX_AddFrameRateOption(menuDef_t *menu);
+@@ -4942,6 +4948,9 @@
+     // "Redundant asset"), which drops the rows UI_AddMenu added. They are put
+     // back when the menu opens (a no-op when they are there).
+     UI_NX_AddAimAssistOption(menu);
++#ifdef BO1_LOCAL_MODULES
++    BO1_SmaaMenu(menu);
++#endif
+ #ifdef KISAK_NX
+     UI_NX_AddFrameRateOption(menu);
+     UI_NX_RemoveDisplayOptions(menu);
+@@ -7454,6 +7463,10 @@
+         return false;
+     while (!multi->dvarList[next] || !*multi->dvarList[next])
+         next = Item_List_NextEntryForKey(key, next, multi->count);
++#ifdef BO1_LOCAL_MODULES
++    if (!multi->strDef && BO1_AaCycle(item,multi->dvarValue[next]))
++        return true;
++#endif
+     if (multi->strDef) {
+         Dvar_SetFromStringByName(item->dvar, (char *)multi->dvarStr[next]);
+ #ifdef BO1_LOCAL_MODULES
+@@ -7492,8 +7505,19 @@
+         return 0;
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_smaa_ui.h"
++#endif
+ static float Item_Multi_GetFloatValue(const itemDef_s *item)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (BO1_AaRow(item))
++    {
++        const auto *list=item->typeData.textDef->textTypeData.focusItemDef->focusTypeData.multi;
++        if (list->count && list->dvarValue[list->count-1]<0)
++            if (const int mode=BO1_AaPreview()) return -float(mode);
++    }
++#endif
+ #ifdef KISAK_NX
+     if ( item->dvar && !I_stricmp(item->dvar, "nx_fpsLimit") )
+         return (float)Com_GetFrameRateLimit();
+@@ -13507,10 +13531,17 @@
+ // Item_IsVisible (ui_utils.cpp): the AIM ASSIST row's highlight items show
+ // only while its choice has the focus. The source row's highlight items test
+ // that row's ui_highlight number in their expressions instead.
++#ifdef BO1_LOCAL_MODULES
++static bool BO1_SmaaHidden(const itemDef_s *item);
++#endif
+ bool UI_NX_IsHiddenAimAssistHighlight(int contextIndex, const itemDef_s *item)
+ {
+     if ( !item->window.name || !item->parent )
+         return false;
++#ifdef BO1_LOCAL_MODULES
++    if (item->window.name[0]=='b' && !strncmp(item->window.name,"bo1_smaa_",9))
++        return BO1_SmaaHidden(item);
++#endif
+     const char *choice = nullptr;
+     if ( !I_stricmp(item->window.name, "options_gamepad_nx_aimassist_hl") )
+         choice = "options_gamepad_nx_aimassist";
+@@ -14329,12 +14360,18 @@
+ #endif
+ }
+ #endif
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_smaa.inl"
++#endif
+ 
+ void __cdecl UI_AddMenu(int localClientNum, UiContext *dc, menuDef_t *menu, int close)
+ {
+     int i; // [esp+8h] [ebp-8h]
+ 
+     UI_NX_AddAimAssistOption(menu);
++#ifdef BO1_LOCAL_MODULES
++    BO1_SmaaMenu(menu);
++#endif
+ #ifdef KISAK_NX
+     UI_NX_AddFrameRateOption(menu);
+     UI_NX_RemoveDisplayOptions(menu);
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -2887,6 +2887,9 @@
+             }
+             if(!action(nullptr,"open options_graphics ;")) return;
+         } else if(step==2) {
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_smaa_qa.inl"
++#endif
+             BO1_CaptureMenu("graphics");back();
+         } else if(step==3) {
+             if(Named(name,"main_text")){
+--- a/src/qcommon/cmd.cpp
++++ b/src/qcommon/cmd.cpp
+@@ -1391,6 +1391,20 @@
+                 v2 = Cmd_Argv(1);
+                 Com_PrintError(1, "couldn't exec %s\n", v2);
+             }
++#ifdef BO1_LOCAL_MODULES
++            // Extend only a successful stock graphics transaction. These
++            // temporary dvars are never archived on Escape or Cancel.
++            else if (!I_stricmp(filename,"ui/options_graphics.cfg"))
++            {
++                Dvar_SetIntByName("ui_smaa",Dvar_GetInt("r_aaSamples")==1 ? Dvar_GetInt("r_smaa") : 0);
++                Dvar_SetFloatByName("ui_smaaSharpness",float(Dvar_GetFloat("r_smaaSharpness")));
++            }
++            else if (!I_stricmp(filename,"ui/options_graphics_set.cfg"))
++            {
++                Dvar_SetIntByName("r_smaa",Dvar_GetInt("ui_r_aasamples")==1 ? Dvar_GetInt("ui_smaa") : 0);
++                Dvar_SetFloatByName("r_smaaSharpness",float(Dvar_GetFloat("ui_smaaSharpness")));
++            }
++#endif
+         }
+         else
+         {

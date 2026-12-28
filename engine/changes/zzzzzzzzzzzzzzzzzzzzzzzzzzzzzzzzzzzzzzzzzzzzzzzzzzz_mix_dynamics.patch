@@ -1,0 +1,185 @@
+--- a/src/sound/snd_dsp.cpp
++++ b/src/sound/snd_dsp.cpp
+@@ -1,4 +1,5 @@
+ #include "snd_dsp.h"
++#include "bo1_dynamics.h"
+ #include <universal/com_math.h>
+ #include "snd.h"
+ #include "snd_occlusion.h"
+@@ -660,29 +661,6 @@
+     }
+ }
+ 
+-float SND_DspLog(float m)
+-{
+-    float x = (m - 1.0f) / (m + 1.0f);
+-    float x3 = x * x * x;
+-
+-    return x + x3 * (1.0f / 3.0f);
+-}
+-
+-float SND_DspExp(float x)
+-{
+-    float x2 = x * x;
+-    float x3 = x2 * x;
+-    float x4 = x3 * x;
+-    float x5 = x4 * x;
+-
+-    return 1.0f
+-        + x
+-        + x2 / 2.0f
+-        + x3 / 6.0f
+-        + x4 / 24.0f
+-        + x5 / 120.0f;
+-}
+-
+ void __cdecl SND_DspDynamoDenormal(snd_dsp_dynamo_state *state)
+ {
+     if ( state->yfilter < SND_EPSILON )
+@@ -704,96 +682,9 @@
+                 float *input,
+                 float *gain)
+ {
+-    unsigned int *p_offset; // ebx
+-    unsigned int v11; // edx
+-    float *v12; // ebx
+-    float g; // xmm0_4
+-    float gfilter; // xmm3_4
+-    float v15; // xmm2_4
+-    float *v16; // ebx
+-    double v17; // st7
+-    float v18; // xmm0_4
+-    float dt_4; // [esp+14h] [ebp-2Ch]
+-    float dt_4a; // [esp+14h] [ebp-2Ch]
+-    float dt_4b; // [esp+14h] [ebp-2Ch]
+-    float *end; // [esp+24h] [ebp-1Ch]
+-    float v23; // [esp+30h] [ebp-10h]
+-    float y; // [esp+34h] [ebp-Ch]
+-    float *output; // [esp+38h] [ebp-8h]
+-    unsigned int T; // [esp+3Ch] [ebp-4h]
+-    float iR; // [esp+48h] [ebp+8h]
+-    float SA; // [esp+4Ch] [ebp+Ch]
+-    float SR; // [esp+54h] [ebp+14h]
+-    float *lookahead; // [esp+60h] [ebp+20h]
+-    float *lookaheada; // [esp+60h] [ebp+20h]
+-    float Ma; // [esp+64h] [ebp+24h]
+-    float M; // [esp+64h] [ebp+24h]
+-
+-    iassert(SND_DSP_DYNAMO_LOOKAHEAD_FRAMES % frameCount == 0);
+-
+-    T = frameCount;
+-
+-    iassert((frameCount * sizeof(float)) % 128 == 0);
+-
+-    p_offset = &state->offset;
+-    output = input;
+-    lookahead = &state->lookahead[state->offset];
+-
+-    iassert(lookahead < state->lookahead + SND_DSP_DYNAMO_LOOKAHEAD_FRAMES);
+-    iassert(lookahead >= state->lookahead);
+-
+-    memcpy((unsigned __int8 *)lookahead, (unsigned __int8 *)input, T * 4);
+-    v11 = (frameCount + *p_offset) % 0x3C0;
+-    *p_offset = v11;
+-    v12 = &state->lookahead[v11];
+-    iassert(TH != 0);
+-    Ma = 1.0 / sampleRate;
+-    iR = 1.0 / R;
+-    SR = SND_DspDecayConstant(TR, Ma, 0.0056234132);
+-    SA = SND_DspDecayConstant(TA, Ma, 0.0056234132);
+-    dt_4 = SND_DspLog(TH) * (iR - 1.0);
+-    M = SND_DspExp(dt_4);
+-
+-    iassert(!IS_NAN(iR));
+-    iassert(!IS_NAN(M));
+-    rangeassert(SA, 0.0f, 1.0f);
+-    rangeassert(SR, 0.0f, 1.0f);
+-
+-    *gain = M;
+-    for ( end = &v12[T]; v12 != end; output += 2 )
+-    {
+-        y = fabs(*lookahead);
+-        lookaheada = lookahead + 1;
+-        v23 = (float)(state->yfilter * 0.99000001) + (float)(y * 0.0099999905);
+-        state->yfilter = v23;
+-        if ( v23 <= TH )
+-        {
+-            state->g = M;
+-        }
+-        else
+-        {
+-            dt_4a = v23 * (float)(1.0 / TH);
+-            dt_4b = SND_DspLog(dt_4a) * iR;
+-            state->g = SND_DspExp(dt_4b) / state->yfilter * M * TH;
+-        }
+-        *output = state->gfilter * *v12;
+-        *gain = I_fmin(*gain, state->gfilter);
+-        g = state->g;
+-        gfilter = state->gfilter;
+-        if ( gfilter <= g )
+-            v15 = SR;
+-        else
+-            v15 = SA;
+-        state->gfilter = (float)(g * v15) + (float)((float)(1.0 - v15) * gfilter);
+-        v16 = v12 + 1;
+-        v17 = fabs(*lookaheada);
+-        v18 = state->gfilter;
+-        lookahead = lookaheada + 1;
+-        state->yfilter = state->yfilter * 0.99000001 + v17 * 0.0099999905;
+-        output[1] = v18 * *v16;
+-        v12 = v16 + 1;
+-        state->gfilter = (float)((float)(1.0 - v15) * state->gfilter) + (float)(state->g * v15);
+-    }
++    if (!frameCount || !input || !state)return;
++    const NexoMix::BusCurve profile(sampleRate,TH,R,TA,TR);
++    profile.process(*state,input,frameCount,gain);
+     SND_DspDynamoDenormal(state);
+ }
+ 
+--- a/src/sound/snd_dsp.h
++++ b/src/sound/snd_dsp.h
+@@ -51,8 +51,6 @@
+                 float *tempb);
+ void __cdecl SND_DspInterleave(unsigned int channel_count, unsigned int frame_count, float *in, float *out);
+ void __cdecl SND_DspUninterleave(unsigned int channel_count, unsigned int frame_count, float *in, float *out);
+-float SND_DspLog(float m);
+-float SND_DspExp(float x);
+ void __cdecl SND_DspDynamoDenormal(snd_dsp_dynamo_state *state);
+ void __cdecl SND_DspDynamo(
+                 unsigned int frameCount,
+--- a/src/sound/snd_globals.cpp
++++ b/src/sound/snd_globals.cpp
+@@ -11,7 +11,12 @@
+ 
+ double __cdecl SND_GroupGetAttenuation(unsigned int group)
+ {
+-    return (double)SND_GetGroupByIndex(group)->attenuationMp / 65535.0;
++    const auto *profile=SND_GetGroupByIndex(group);
++#ifdef KISAK_SP
++    return (double)profile->attenuationSp / 65535.0;
++#else
++    return (double)profile->attenuationMp / 65535.0;
++#endif
+ }
+ 
+ unsigned int __cdecl SND_GetGroupCount()
+--- a/src/sound/snd.cpp
++++ b/src/sound/snd.cpp
+@@ -1318,7 +1318,7 @@
+         return -1;
+     group = (alias->flags & 0x3F0000) >> 16;
+     if ( snd_skip_muted_sounds->current.enabled
+-        && (float)((float)SND_GetGroupByIndex(group)->attenuationMp / 65535.0) < SND_EPSILON )
++        && (float)SND_GroupGetAttenuation(group) < SND_EPSILON )
+     {
+         return -1;
+     }
+@@ -2455,7 +2455,7 @@
+     group = voice->group;
+     for (i = 0; group != -1 && i < 0x64; ++i)
+     {
+-        attenuation = (float)((float)SND_GetGroupByIndex(group)->attenuationMp / 65535.0) * attenuation;
++        attenuation = (float)SND_GroupGetAttenuation(group) * attenuation;
+         iassert(!IS_NAN(attenuation));
+ 
+         group = SND_GetGroupByIndex(group)->parentIndex;

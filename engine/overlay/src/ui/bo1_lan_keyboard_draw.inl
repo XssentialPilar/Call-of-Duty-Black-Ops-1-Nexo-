@@ -23,11 +23,10 @@ static void center(float x,float middle,float w,const char *s,float scale=.35f,b
     UI_DrawText(&scrPlaceFull,const_cast<char*>(s),128,font,x+w*.5f-cx,middle-cy,2,2,scale,col,0);
 }
 static void arrow(float x,float y,int direction,bool dark=false){
-    for(int n=0;n<5;++n){
-        float q=float(n)-2.f;
-        if(direction<2)box(x-4.f+float(n),y+(direction?1.f:-1.f)*q,9.f-2.f*n,1,1,dark?0.f:1.f);
-        else box(x+(direction==2?-1.f:1.f)*q,y-4.f+float(n),1,9.f-2.f*n,1,dark?0.f:1.f);
-    }
+    const float l=dark?0.f:1.f,col[]={l,l,l,1};
+    if(direction>=2){NexoArrows::draw(x,y,12,direction==3,col);return;}
+    if(auto *mat=sharedUiInfo.assets.dvarlistArrowRight)
+        UI_DrawHandlePicRotated(&scrPlaceFull,x-6,y-6,12,12,2,2,col,direction?90.f:-90.f,mat);
 }
 static float glyph(size_t pos,float x,bool paint){
     // Never format credentials through va(), markup, localization or dvars.
@@ -73,12 +72,12 @@ static int field(float mouse,bool paint){
     const auto lo=(std::min)(edit.cursor,edit.anchor),hi=(std::max)(edit.cursor,edit.anchor);
     float x=-166.f;
     size_t pos=start;
-    if(paint && start)text(-174,-45,"<",7,.25f);
+    if(paint && start)NexoArrows::draw(-171,-50,10,false,colorWhite);
     for(;;){
         if(paint && pos==caret && (GetTickCount()/480)%2==0)accent(x-1,-62,1.2f,21);
         if(pos==end)break;
         const float w=glyph(pos,x,false);
-        if(x+w>right){if(paint)text(right,-45,">",6,.25f);break;}
+        if(x+w>right){if(paint)NexoArrows::draw(right+3,-50,10,true,colorWhite);break;}
         if(!paint && mouse<x+w*.5f)break;
         if(paint){
             if(pos>=lo && pos<hi)accent(x,-63,w,23,.42f);
@@ -162,17 +161,13 @@ static void form(int port){
     const bool es=spanish();
     const bool player=page==Page::Name && action==Action::Guest;
     if(!IN_IsForegroundWindow())edit.visible=false;
-    const char *title=page==Page::InputName?(es?"PERFIL PUBLICO DE PLUTONIUM":"PUBLIC PLUTONIUM PROFILE"):password()?(inputOpen()?(es?"CONTRASE\xd1" "A":"PASSWORD"):(es?"CLAVE DE SALA":"MATCH PASSWORD")):
+    const char *title=edit.localProfile?(es?"PERFIL LOCAL":"LOCAL PROFILE"):
+        page==Page::InputName?(es?"PERFIL PUBLICO DE PLUTONIUM":"PUBLIC PLUTONIUM PROFILE"):password()?(inputOpen()?(es?"CONTRASE\xd1" "A":"PASSWORD"):(es?"CLAVE DE SALA":"MATCH PASSWORD")):
         direct()?(es?"UNIRSE POR IP":"JOIN BY IP"):player?va(es?"NOMBRE DEL JUGADOR %d":"PLAYER %d NAME",guest+1):
         (es?"NOMBRE DE JUGADOR":"PLAYER NAME");
-    const float shade[]={NexoLan::zombies?.19f:.112f,NexoLan::zombies?.085f:.174f,
-                         NexoLan::zombies?.071f:.225f,.95f};
-    if(auto *mat=stock("menu_mp_popup_window_small"))
-        UI_DrawHandlePic(&scrPlaceFull,-199,-157,398,330,2,2,shade,mat);
-    else UI_FillRect(&scrPlaceFull,-194,-151,388,318,2,2,shade);
-    text(-176,-116,title,352,.53f,false,6);
-    box(-176,-107,352,.7f,.22f,1);
-    const char *desc=page==Page::InputName?(es?"Nombre de perfil":"Profile name"):
+    modalFrame(-199,-157,398,330);
+    text(-176,-131,title,352,.51f,false,6);
+    const char *desc=edit.localProfile?profileRule():page==Page::InputName?(es?"Nombre de perfil":"Profile name"):
         page==Page::HostKey?(es?"Deja el campo vacio para jugar sin clave.":"Leave blank for an open match."):
         page==Page::GuestKey?(es?"Escribe la clave del anfitrion.":"Enter the host's password."):
         direct()?(es?"IPv4 y puerto opcional   192.168.1.20:3074":"IPv4 and optional port   192.168.1.20:3074"):
@@ -186,7 +181,7 @@ static void form(int port){
     box(-176,-66,1,29,.40f,1);
     box(175,-66,1,29,.40f,1);
     field(0,true);
-    if(nameInput())text(168,-45,va("%u / 20",unsigned(length())),49,.29f,false,0,true,.82f);
+    if(nameInput())text(168,-45,va("%u / %u",unsigned(length()),unsigned(limit())),49,.29f,false,0,true,.82f);
     if(password()){
         char show[12]="F2";
         if(port>=0)label(port,4,show);
@@ -207,6 +202,7 @@ static void form(int port){
         if(edit.list==List::None){
             const char *hint=direct()?(es?"Puerto predeterminado   3074":"Default port   3074"):
                 password()?(es?"Distingue mayusculas":"Case sensitive"):
+                edit.localProfile?(es?"Incluye una letra o un numero":"Include a letter or number"):
                 page==Page::InputName?(es?"Letras, numeros, espacio, - _":"Letters, numbers, space, - _"):
                 (es?"Letras, numeros, espacio, . - _":"Letters, numbers, space, . - _");
             if(port>=0)hint=edit.stickCursor?(es?"Stick   Mover cursor":"Stick   Move cursor"):
@@ -226,9 +222,9 @@ static void form(int port){
     }else{
         for(int i=0;i<60;i++){
             if(available(i))button(i,port);
-            else if(nameInput() && ((i<40 && character(i)) || i==Accents)){
+            else if(nameInput() && ((i<40 && character(i)) || i==Accents || (edit.localProfile && i==Space))){
                 button(i,port);
-                box(leftKey+(i%10)*pitch,keyY+(i/10)*step,pitch-3.f,21,.56f);
+                box(leftKey+(i%10)*pitch,keyY+(i/10)*step,pitch*span(i)-3.f,21,.56f);
             }
         }
         if(nameInput() && edit.layer==Layer::Symbols){

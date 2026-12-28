@@ -1,0 +1,17 @@
+--- a/cmake/windows.cmake
++++ b/cmake/windows.cmake
+@@ -207,10 +207,11 @@
+     target_link_options(${BIN_NAME} PRIVATE /DYNAMICBASE /NXCOMPAT)
+     if(KISAK_SP)
+         set(OPENBLOPS_PC_NAME BO1-Story)
+-        add_executable(BO1Host WIN32 "${SRC_DIR}/win32/bo1_host.cpp" "${SRC_DIR}/win32/bo1_host.rc")
+-        target_include_directories(BO1Host PRIVATE "${SRC_DIR}/win32")
++        add_executable(BO1Host WIN32 EXCLUDE_FROM_ALL "${SRC_DIR}/win32/bo1_host.cpp" "${SRC_DIR}/win32/bo1_host.rc")
++        target_include_directories(BO1Host PRIVATE "${SRC_DIR}/win32" "${CMAKE_CURRENT_BINARY_DIR}")
++        target_compile_options(BO1Host PRIVATE /guard:cf /GS)
+         set_property(TARGET BO1Host PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+-        target_link_options(BO1Host PRIVATE /LARGEADDRESSAWARE /DYNAMICBASE /NXCOMPAT)
++        target_link_options(BO1Host PRIVATE /LARGEADDRESSAWARE /DYNAMICBASE /NXCOMPAT /guard:cf)
+         set_target_properties(BO1Host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${OPENBLOPS_PC_OUTPUT_DIR}>")
+     else()
+         set(OPENBLOPS_PC_NAME BO1-Multiplayer)

@@ -1,0 +1,165 @@
+--- a/src/sound/snd_globals.cpp
++++ b/src/sound/snd_globals.cpp
+@@ -1,5 +1,6 @@
+ #include "snd_globals.h"
+ #include "snd_dvar.h"
++#include "bo1_profiles.h"
+ #include "snd_utils.h"
+ #include <qcommon/common.h>
+ 
+@@ -50,28 +51,9 @@
+ 
+ const snd_master *__cdecl SND_GetMasterByConfig()
+ {
+-    unsigned int setup; // [esp+0h] [ebp-30h]
+-    const char *snames[3][3]; // [esp+4h] [ebp-2Ch] BYREF
+-    const char *sname; // [esp+28h] [ebp-8h]
+-    int level; // [esp+2Ch] [ebp-4h]
+-
+-    setup = snd_menu_speaker_setup->current.unsignedInt;
+-    level = snd_menu_listen_level->current.integer;
+-    snames[0][0] = "tv_quiet";
+-    snames[0][1] = "tv_loud";
+-    snames[0][2] = 0;
+-    snames[1][0] = "surround_quiet";
+-    snames[1][1] = "surround_loud";
+-    snames[1][2] = 0;
+-    snames[2][0] = "headphone_quiet";
+-    snames[2][1] = "headphone_loud";
+-    snames[2][2] = 0;
+-
+-    bcassert2(setup, ARRAY_COUNT(snames));
+-    bcassert2(level, ARRAY_COUNT(snames[0]));
+-
+-    sname = snames[setup][level];
+-    return SND_GetMaster(SND_HashName(sname));
++    const char *name=NexoMix::preset(snd_menu_speaker_setup->current.integer,
++                                      snd_menu_listen_level->current.integer);
++    return SND_GetMaster(SND_HashName(name));
+ }
+ 
+ const snd_master *__cdecl SND_GetMasterCurrent()
+--- a/src/sound/snd_driver_xaudio2.cpp
++++ b/src/sound/snd_driver_xaudio2.cpp
+@@ -21,6 +21,7 @@
+ #include "snd_bank.h"
+ #include "snd_globals.h"
+ #include "bo1_output.h"
++#include "snd_dsp.h"
+ #undef small
+ #undef min
+ #undef max
+@@ -939,13 +940,6 @@
+         mask=g_sd.details.OutputFormat.dwChannelMask;
+ #endif
+     speakerOutput=NexoOutput::layout(channels,mask);
+-#ifdef BO1_LOCAL_MODULES
+-    hr=NexoMix::attach(g_sd.masterVoice,channels);
+-    if(FAILED(hr)){
+-        BO1_Trace(va("Audio protection unavailable hr=%08x",unsigned(hr)));
+-        return false;
+-    }
+-#endif
+ 
+     // DSP and source voices use the bank's 48 kHz clock. XAudio2 converts
+     // once on the final send to the system rate, including 44.1/96 kHz.
+@@ -984,7 +978,7 @@
+     }
+ #ifdef BO1_LOCAL_MODULES
+     char note[180];
+-    snprintf(note,sizeof note,"Audio master channels=%u mask=0x%08x rate=%u bed=%u positional=%u UHD=%u limiter=1",
++    snprintf(note,sizeof note,"Audio master channels=%u mask=0x%08x rate=%u bed=%u positional=%u UHD=%u mix=native",
+         channels,unsigned(mask),g_sd.masterVoiceDetails.InputSampleRate,bed,unsigned(speakerOutput.extended),
+         unsigned(speakerOutput.uhd));
+     BO1_Trace(note);
+@@ -1132,39 +1126,57 @@
+     g_sd.radverbBus->SetEffectParameters(0, &g_sd.radverbParams, 100, 0);
+     memset(&g_sd.masterParams, 0, sizeof(g_sd.masterParams));
+     master = SND_GetMasterCurrent();
+-    g_sd.masterParams.lowE = master->lowE;
+-    g_sd.masterParams.lowG = master->lowG;
+-    g_sd.masterParams.lowF = master->lowF;
+-    g_sd.masterParams.lowQ = master->lowQ;
+-    g_sd.masterParams.peak1E = master->peak1E;
+-    g_sd.masterParams.peak1G = master->peak1G;
+-    g_sd.masterParams.peak1F = master->peak1F;
+-    g_sd.masterParams.peak1Q = master->peak1Q;
+-    g_sd.masterParams.peak2E = master->peak2E;
+-    g_sd.masterParams.peak2G = master->peak2G;
+-    g_sd.masterParams.peak2F = master->peak2F;
+-    g_sd.masterParams.peak2Q = master->peak2Q;
+-    g_sd.masterParams.hiE = master->hiE;
+-    g_sd.masterParams.hiG = master->hiG;
+-    g_sd.masterParams.hiF = master->hiF;
+-    g_sd.masterParams.hiQ = master->hiQ;
+-    g_sd.masterParams.eqG = master->eqG;
+-    g_sd.masterParams.limitE = master->limitE;
+-    g_sd.masterParams.limitPG = master->limitPG;
+-    g_sd.masterParams.limitMG = master->limitMG;
+-    g_sd.masterParams.limitT = master->limitT;
+-    g_sd.masterParams.limitR = master->limitR;
+-    g_sd.masterParams.limitTA = master->limitTA;
+-    g_sd.masterParams.limitTR = master->limitTR;
+-    g_sd.masterBus->SetEffectParameters(0, &g_sd.masterParams, 96u, 0);
+-    g_sd.novoiceParams.compE = 0.0;
+-    g_sd.novoiceParams.compPG = 0.0;
+-    g_sd.novoiceParams.compMG = 0.0;
+-    g_sd.novoiceParams.compT = 0.0;
+-    g_sd.novoiceParams.compR = 0.0;
+-    g_sd.novoiceParams.compTA = 0.0;
+-    g_sd.novoiceParams.compTR = 0.0;
+-    g_sd.novoiceParams = *(snd_dsp_master_no_voice_params *)&master->compE;
++    // The listening profile belongs to the sound bank. Respect both menu
++    // dvars and the native master override. A missing bank is unity, not mute.
++    g_sd.novoiceParams={};
++    if(master){
++        static_assert(sizeof(g_sd.masterParams)==24*sizeof(float));
++        static_assert(sizeof(g_sd.novoiceParams)==7*sizeof(float));
++        static_assert(offsetof(snd_master,compE)-offsetof(snd_master,lowE)==17*sizeof(float));
++        static_assert(offsetof(snd_master,limitTR)-offsetof(snd_master,limitE)==6*sizeof(float));
++        static_assert(offsetof(snd_dsp_master_params,limitE)==17*sizeof(float));
++        static_assert(offsetof(snd_master,compTR)+sizeof(float)-offsetof(snd_master,compE)==sizeof(g_sd.novoiceParams));
++        memcpy(&g_sd.masterParams,&master->lowE,17*sizeof(float));
++        memcpy(&g_sd.masterParams.limitE,&master->limitE,7*sizeof(float));
++        memcpy(&g_sd.novoiceParams,&master->compE,sizeof g_sd.novoiceParams);
++    }else g_sd.masterParams.eqG=1.f;
++    g_sd.masterBus->SetEffectParameters(0,&g_sd.masterParams,sizeof g_sd.masterParams,0);
++#ifdef BO1_LOCAL_MODULES
++    if(N4_BackgroundTest()){
++        static unsigned lastProfile=~0u;
++        if(master && lastProfile!=master->id){
++            lastProfile=master->id;
++            BO1_Trace(va("Audio bank %.32s setup=%d listen=%d eq=%.4f comp=%d master=%d",
++                master->name,snd_menu_speaker_setup->current.integer,snd_menu_listen_level->current.integer,
++                master->eqG,int(master->compE>SND_EPSILON),int(master->limitE>SND_EPSILON)));
++        }
++    }
++    if(auto *bridge=spatial24::engine.client){
++        // Only the external renderer bypasses the XAudio2 submix effects.
++        // Send the resolved bank coefficients, never game pointers or names.
++        spatial24::NativeProfile p{};
++        if(master){
++            p.gain=master->eqG;
++            p.effects={master->compE,master->compPG,master->compMG,
++                       master->compT,master->compR,master->compTA,master->compTR};
++            p.main={master->limitE,master->limitPG,master->limitMG,
++                    master->limitT,master->limitR,master->limitTA,master->limitTR};
++            auto band=[&](unsigned index,float on,float gain,float hz,float q,auto design){
++                if(on>SND_EPSILON){
++                    snd_dsp_biquad_coef coef{};
++                    design(48000.f,gain,hz,q,&coef);
++                    memcpy(p.band[index],coef.s,sizeof(coef.s));
++                    p.bands|=1u<<index;
++                }
++            };
++            band(0,master->lowE,master->lowG,master->lowF,master->lowQ,SND_DspBiquadLShelve);
++            band(1,master->peak1E,master->peak1G,master->peak1F,master->peak1Q,SND_DspBiquadPeak);
++            band(2,master->peak2E,master->peak2G,master->peak2F,master->peak2Q,SND_DspBiquadPeak);
++            band(3,master->hiE,master->hiG,master->hiF,master->hiQ,SND_DspBiquadHShelve);
++        }
++        bridge->profile.send(p);
++    }
++#endif
+     g_sd.novoiceBus->SetEffectParameters(0, &g_sd.novoiceParams, 28u, 0);
+ #ifdef BO1_LOCAL_MODULES
+     if(BO1_Local())PlayerAudio::begin();

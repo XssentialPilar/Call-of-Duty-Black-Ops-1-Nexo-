@@ -2,9 +2,9 @@
 
 # Play across a local network
 
-Install **Nexo 1.3.2 on every PC**. Choose the same mode on all machines and make sure each installation has the selected map. In Multiplayer use **Local → LAN Party**. In Zombies select **LAN Party** on the TV.
+Install **NEXO BO1 1.3.12 on every PC**. Choose the same mode on all machines and make sure each installation has the selected map. In Multiplayer use **Local → LAN Party**. In Zombies select **LAN Party** on the TV.
 
-[![Guest lobby after returning from a match](media/v130/mp-return.png)](gallery-1.3.0.md#lan-party)
+[![A guest can join a three-player LAN match on Kino der Toten](media/v1312/lan-kino.png)](gallery.md#lan-party)
 
 ## Host a match
 
@@ -32,21 +32,35 @@ The host can end gameplay first. Leave the host game running and stay in the lob
 
 ## Enter names and passwords
 
-[![Name entry and symbol selection](media/keys129.webp)](gallery-1.2.9.md#keyboard)
 
 Use the arrow keys or controller to move between keys. Use the shift key for case, **@#** for symbols, **ABC** for letters and the accent key for accented characters where permitted. Available keys depend on the field. A name can have up to 20 allowed characters. A password is case sensitive and can use up to 1 MiB of input. Leave it blank to allow entry without a password. **Show** reveals it and **Hide** masks it again. Only reveal a password when other people cannot see your display.
 
 ## Privacy and connections
 
-Each guest connects to the host. Both protected and open rooms use DTLS 1.2 with AES-128-GCM for the established game channel. A shared password lets the parties confirm knowledge of a secret. An open room gives no identity guarantee. Use a unique password on a shared network. The host processes the game data.
+**Find Match** filters out rooms running a different [network release](../engine/overlay/src/client/bo1_network_version.h). **Join by IP** skips discovery and still requires an exact release and mode match. A version mismatch can appear as a missing room or a host that does not respond.
 
-Local discovery uses IPv4 multicast on UDP 47741. The listing includes a room label, map, mode, occupancy and game port. These are visible on the LAN. Player aliases and gameplay use the established channel. Unlisted hides the announcement, while the password controls admission. See the [LAN protocol notes in Spanish](seguridad-lan.md).
+Local discovery uses IPv4 multicast on UDP 47741. The room label, version, map, mode, occupancy and game port are visible on the LAN. **Unlisted** hides the announcement. Anyone on the same subnet who knows the address can still request access. Use a unique password to restrict entry. Open rooms provide no identity guarantee, and a shared password only proves knowledge of that secret.
+
+Each guest establishes a separate encrypted connection to the host, who processes the game data. Player aliases, Multiplayer playercards and gameplay travel over that channel. Network addresses, packet sizes and timing remain visible.
+
+<details>
+<summary>LAN protocol and limits in 1.3.12</summary>
+
+The [LAN protocol](../engine/overlay/src/client/bo1_lan_protocol.h) checks release `0x01030C00` in the 89-byte discovery announcement, the 120-byte `T5P1NXD3` handshake and every 509-byte room message. A roster reply contains a 20-byte header, the 89-byte announcement, 18 slots of 22 bytes each and the 4-byte release. Zombies uses at most four slots. Unused slots contain zeroes.
+
+After J-PAKE and HKDF-SHA384 derive a per-connection key, the [DTLS adapter](../engine/overlay/src/client/bo1_dtls.cpp) requires DTLS 1.2 with [`TLS_PSK_WITH_AES_256_GCM_SHA384` (`0x00A9`)](https://www.rfc-editor.org/rfc/rfc5487.html#section-2). A failed negotiation stops the join. There is no plaintext fallback.
+
+The initial LAN offer has a six-second deadline. Key exchange and DTLS share a separate 15-second deadline. The host allows six pending negotiations, up to three from one IP. The initial roster request can take up to 1.6 seconds. The roster refreshes every second and expires after 5.5 seconds. Established channels expire after more than 120 seconds of inactivity. Active matches have no session timer in this transport.
+
+[Full LAN protocol notes in Spanish](seguridad-lan.md) · [Release compatibility tests](../tools/tests/lan_version.cpp)
+
+</details>
 
 | Problem | Check |
 | --- | --- |
-| The list is empty | Check that the host started the match and both PCs are on the same local network. Guest Wi-Fi can isolate devices. Try Join by IP. |
+| The list is empty | Check the exact NEXO version and game mode on both PCs. Confirm the host started the match and both PCs share a subnet. Guest Wi-Fi can isolate devices. For an unlisted room, use Join by IP. |
 | The address works but discovery does not | Check the private-network firewall permission for the game and local multicast support. Keep the firewall enabled. |
 | The room rejects a join | Check the version, selected map, password, open slots and Join in Progress. Refresh the room before retrying. |
 | The host has ended the session | Return to LAN Party and ask the host to start a new room. |
 
-[View screenshots](gallery.md#lan-party) · [Controllers and local profiles](play.md) · [Guía en español](guia-1.3.2.md)
+[View screenshots](gallery.md#lan-party) · [Controllers and local profiles](play.md) · [Guía en español](guia-1.3.12.md)

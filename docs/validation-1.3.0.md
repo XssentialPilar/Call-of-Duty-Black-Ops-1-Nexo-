@@ -1,4 +1,4 @@
-[Nexo BO1](../README.md) / [Release notes](release-1.3.0.md) / Validation
+[Nexo BO1](../README.md) / [Release notes](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/release-1.3.0.md) / Validation
 
 # What was tested for 1.3.0
 
@@ -24,8 +24,8 @@ The 1.3.0 game modules ran as host and guest on one Windows PC. The [private roo
 
 | Mode | Guest admitted | Both returned to the room | Both entered the second match |
 | --- | --- | --- | --- |
-| [Multiplayer · Nuketown](media/v130/nexo-p2p-mp-lobby.png) | Passed | Passed | Passed |
-| [Zombies · Kino der Toten](media/v130/nexo-p2p-zm-lobby.png) | Passed | Passed | Passed |
+| [Multiplayer · Nuketown](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/media/v130/nexo-p2p-mp-lobby.png) | Passed | Passed | Passed |
+| [Zombies · Kino der Toten](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/media/v130/nexo-p2p-zm-lobby.png) | Passed | Passed | Passed |
 
 Both runs used direct local routes without STUN. They confirm the in-game flow on this setup. They do not establish connection times or success rates between separate Internet connections. The [retry and room closure screens](play.md#connection-status) come from separate tests with an unavailable host.
 
@@ -58,7 +58,7 @@ Separate copies of the installed modules also completed a match, lobby return an
 | Admission and cancellation | A silent route produced no verified guest during the 30 s attempt and 90 s retry. A changed invitation invalidated old requests. Altered or repeated messages failed to update the authenticated sender. |
 | Limits | The earlier two-mode in-game loopback run peaked at 320 messages per 10 seconds per connection. The [service terms](https://ittysockets.com/terms) list 500 in that interval. The transport limits batches to 48 KiB before encoding and spaces sends at least 28 ms apart. |
 
-[Player instructions](play.md#automatic-connection-with-one-room-link) · [Cómo conectarse](guia-1.3.0.md#un-solo-enlace-incluso-si-el-router-bloquea-la-entrada) · [Test commands](build.md#automatic-bridge-checks)
+[Player instructions](play.md#automatic-connection-with-one-room-link) · [Cómo conectarse](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/guia-1.3.0.md#un-solo-enlace-incluso-si-el-router-bloquea-la-entrada) · [Test commands](build.md#automatic-bridge-checks)
 
 ### Local P2P Directo build
 
@@ -109,8 +109,8 @@ Two Windows game instances ran on **one PC** with separate host and guest data. 
 
 | Mode | Host returned | Guest returned | Both entered the next match |
 | --- | --- | --- | --- |
-| [Multiplayer · Nuketown](media/v130/mp-return.png) | Passed | Passed | Passed |
-| [Zombies · Kino der Toten](media/v130/zm-return.png) | Passed | Passed | Passed |
+| [Multiplayer · Nuketown](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/media/v130/mp-return.png) | Passed | Passed | Passed |
+| [Zombies · Kino der Toten](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/media/v130/zm-return.png) | Passed | Passed | Passed |
 
 The seat limits are 18 for Multiplayer and four for Zombies. [Guest identity checks](../tools/tests/guestid.cpp) exercise slot assignment. The gameplay runs used two seats. The results do not measure a full room on separate PCs, interference on Wi-Fi, or performance on every map. Closing the host process ends the room.
 
@@ -118,4 +118,4 @@ The seat limits are 18 for Multiplayer and four for Zombies. [Guest identity che
 
 The [Win32 controller test](../tools/tests/controllers_win32.cc) used SDL virtual devices with the bundled input backend. The test covered all 17 guide layouts, up to four ports together, removal and reconnection, sticks, triggers, buttons, selected extra inputs and simulated gyroscope reports. The model checks also cover variants that share a diagram and devices that expose a virtual identity.
 
-[In-game screenshots](gallery-1.3.0.md#controllers) show the layout browser. These tests verify software handling of the supplied device reports. Physical USB, radio, adapter, firmware, rumble and motion behavior still need checks on the specific hardware. [Troubleshooting](controllers.md#if-a-controller-looks-wrong).
+[In-game screenshots](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/gallery-1.3.0.md#controllers) show the layout browser. These tests verify software handling of the supplied device reports. Physical USB, radio, adapter, firmware, rumble and motion behavior still need checks on the specific hardware. [Troubleshooting](controllers.md#if-a-controller-looks-wrong).

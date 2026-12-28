@@ -1,10 +1,103 @@
-// Reflow the MP pause footer after its animation and expression pass. The
+// Combat Record supplies horizontal tab positions relative to the left
+// edge of the inner frame, but centers its window on the screen. Adjust
+// each fresh expression result before the hit rectangle is saved. Never
+// add an offset to a previous frame or to a running animation.
+static void BO1_CombatRect(itemDef_s *it)
+{
+    const auto *menu=it->parent;
+    if(!menu || !menu->window.name || I_strnicmp(menu->window.name,"menu_cr_",8) ||
+       !it->rectExpData || !it->rectExpData->rectXExp.filename ||
+       (it->animInfo && it->animInfo->animating) || !BO1_Local())return;
+    auto &r=it->window.rect;
+    if(r.horzAlign!=2 || r.vertAlign!=2 || !(r.w>0 && r.h>0))return;
+    if(it->type==0 || it->type==3){
+        const rectDef_s *inner=nullptr;
+        for(int j=0;j<menu->itemCount;++j){
+            const auto *part=menu->items[j];
+            if(!part || part->type!=0 || !part->window.background)continue;
+            const auto *material=part->window.background->info.name;
+            if(!material)continue;
+            const auto &box=part->window.rect;
+            if(!I_stricmp(material,"menu_mp_lobby_frame_inner"))inner=&box;
+            if(inner && !I_stricmp(material,"menu_mp_tab_frame_inner") &&
+               box.y==r.y && box.h==r.h && r.y+r.h==inner->y &&
+               inner->x<0 && inner->w>0){
+                r.x+=inner->x;
+                return;
+            }
+        }
+    }
+    // Center the variable-width weapon image between its actual heading
+    // and caption. The artwork itself is resolved later by the engine.
+    if(it->type!=2 || I_stricmp(menu->window.name,"menu_cr_weapons_favorite_weapon"))return;
+    for(int j=2;j+1<menu->itemCount;++j){
+        if(menu->items[j]!=it)continue;
+        const auto *box=menu->items[j-2], *title=menu->items[j-1], *caption=menu->items[j+1];
+        if(!box || box->type!=2 || !title || title->type!=1 || !caption || caption->type!=1)return;
+        const auto &b=box->window.rect;
+        const auto &t=title->window.rect;
+        const auto &c=caption->window.rect;
+        if(b.x>0 && b.w>=r.w && b.y<t.y && t.y+t.h<=r.y && r.y+r.h<=c.y &&
+           c.y+c.h<=b.y+b.h && t.x==c.x && t.w==c.w)
+            r.x=b.x+(b.w-r.w)*.5f;
+        return;
+    }
+}
+
+// Reflow MP experience bars after their animation and expression pass. The
 // original bars, text, rank materials and score fraction still come from T5.
 static void BO1_PauseFooter(UiContext *dc,itemDef_s *it)
 {
     auto *menu=it->parent;
     if(!menu || !menu->window.name || !BO1_Local())return;
     auto &r=it->window.rect;
+    // My Playercard uses unnamed items. Its fill, arrow and rank icon are
+    // relative to the left edge of the card, but drawn from screen center.
+    if(!I_stricmp(menu->window.name,"menu_playercard_self") ||
+       !I_stricmp(menu->window.name,"menu_playercard_self_basictraining")){
+        if((it->type!=1 && it->type!=2) || r.horzAlign!=2 || r.vertAlign!=2)return;
+        for(int first=0;first+9<=menu->itemCount;++first){
+            auto **group=menu->items+first;
+            if(!group[0] || group[0]->type!=2 || group[0]->rectExpData ||
+               !group[2] || !group[2]->rectExpData || !group[3] || !group[3]->rectExpData)continue;
+            // Track, shading, fill, arrow, prefix, XP text and next rank.
+            constexpr int kinds[]={2,2,2,2,1,1,1};
+            int k=0;
+            for(;k<7 && group[k] && group[k]->type==kinds[k];++k){}
+            if(k!=7)continue;
+            const auto track=group[0]->window.rect;
+            const auto &prefix=group[4]->window.rect;
+            const auto &rank=group[6]->window.rect;
+            const float gap=rank.x-(track.x+track.w);
+            if(!(track.w>0 && track.h>0 && prefix.x<track.x && gap>=0 && gap<track.h &&
+                rank.w>0 && rank.h>0 && rank.h<=track.h))continue;
+            // Match the prefix inset at the other edge. Reserve the native
+            // rank cell, one square icon and both gutters in virtual units.
+            const float right=2.f*menu->window.rect.x-prefix.x;
+            const float width=right-track.x-rank.w-rank.h-2.f*gap;
+            if(!(width>track.h))return;
+            if(it==group[0] || it==group[1]){
+                r.w=width;
+            }else if(it==group[2] || it==group[3]){
+                const float raw=group[2]->window.rect.w;
+                const float fill=raw>0?(raw<track.w?width*(raw/track.w):width):0.f;
+                if(it==group[2]){
+                    r=track;r.w=fill;
+                }else if(r.w>0 && r.w<=width){
+                    const float offset=fill-r.w*.5f;
+                    r.x=track.x+(offset<=0?0:offset>width-r.w?width-r.w:offset);
+                    r.y=track.y+track.h-2.f;
+                }
+            }else if((it==group[6] || it==group[7]) && it->type==1){
+                r.x=track.x+width+gap;
+            }else if((it==group[8] || (first+9<menu->itemCount && it==group[9])) &&
+                     it->type==2 && it->rectExpData && r.w>0 && r.w<=track.h && r.h>0 && r.h<=track.h){
+                r.x=right-r.w;r.y=track.y+(track.h-r.h)*.5f;
+            }
+            return;
+        }
+        return;
+    }
     // After Action Report uses a centered, fixed track. Its two animated
     // xp_bar items inherit a different origin in the PC fastfiles. Preserve
     // the live width in virtual units; the arrow follows the clamped fill.

@@ -1,0 +1,57 @@
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -10107,9 +10107,9 @@
+                 continue;
+ #endif
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
+-            if(!localClientNum && NexoLan::panel() && menu->window.name && !I_stricmp(menu->window.name,"live_flyout"))
++            if(!localClientNum && !bo1pad::nativeBackdrop && NexoLan::panel() && menu->window.name && !I_stricmp(menu->window.name,"live_flyout"))
+                 continue;
+-            if(!localClientNum && NexoLan::panel() && menu->window.name && !I_stricmp(menu->window.name,"main_text")){
++            if(!localClientNum && !bo1pad::nativeBackdrop && NexoLan::panel() && menu->window.name && !I_stricmp(menu->window.name,"main_text")){
+                 const auto &bounds=item->window.rectClient;
+                 if(item->type!=0 || bounds.w<400 || bounds.h<280)continue;
+             }
+@@ -13133,6 +13133,28 @@
+     {
+         PROF_SCOPED("blurMenu");
+         blurMenu = Menus_FindByName(dc, "UIBlur");
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        // The overlay is drawn after the stack. Route its real parents to the
++        // native blur surface just like a stock menu above the last entry.
++        // Leave the blur stack, its menu names and its animation state alone.
++        if (!localClientNum && dc->contextIndex == 0 && !CL_SplitGuestDrawingMenu())
++        {
++            const bool previous = bo1pad::nativeBackdrop;
++            bo1pad::nativeBackdrop = dc->openMenuCount > 0 && bo1pad::wantsBackdrop()
++                && blurMenu && sharedUiInfo.assets.blur && !CL_AnyLocalClientStateActive();
++            if (previous && !bo1pad::nativeBackdrop)
++                R_UI3D_SetBlurRadius(0.0f);
++        }
++        const bool overlay = !localClientNum && dc->contextIndex == 0 &&
++                            !CL_SplitGuestDrawingMenu() && bo1pad::nativeBackdrop;
++        if (overlay)
++        {
++            rectDef_s rect{0,0,640,480,4,4};
++            float color[]={1,1,1,1};
++            UI_DrawBlurMaterial(dc->contextIndex, &rect, color);
++        }
++        else
++#endif
+         if (blurMenu)
+         {
+             if ((Window_GetDynamicFlags(dc->contextIndex, &blurMenu->window) & 4) == 0)
+@@ -13165,7 +13187,12 @@
+     {
+         PROF_SCOPED("UI3DOverride");
+ 
+-        blurFocus = GetBlurFocus(localClientNum, dc);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        if (!localClientNum && dc->contextIndex == 0 && !CL_SplitGuestDrawingMenu() && bo1pad::nativeBackdrop)
++            blurFocus = dc->openMenuCount;
++        else
++#endif
++            blurFocus = GetBlurFocus(localClientNum, dc);
+         if (blurFocus != -1)
+         {
+             windowIdStack = R_GetUI3DStack();

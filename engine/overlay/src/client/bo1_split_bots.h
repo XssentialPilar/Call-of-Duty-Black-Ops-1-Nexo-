@@ -1,7 +1,7 @@
 #pragma once
 
-// The private lobby and Combat Training own their own settings. Only a
-// confirmed local split lobby can create one of these match plans.
+// Private Match, Combat Training, local split and network rooms each own
+// their settings. A network plan is frozen only when the host starts a map.
 namespace SplitBots
 {
     struct Plan
@@ -40,8 +40,39 @@ namespace SplitBots
         return {clamp(friendly, cap.friendly), opponents, 0, together && opponents > 0};
     }
 
+    // Even a LAN host playing alone must leave a place for a remote guest.
+    // A player in the lobby and the same player's route are one reservation.
+    inline int reservedPeople(int locals, int visitors, int routes, int requested)
+    {
+        if (locals < 1 || locals > 4 || visitors < 0 || routes < 0 ||
+            visitors > 18 - locals || routes > 18 - locals) return 18;
+        const int remote = visitors > routes ? visitors : routes;
+        const int present = locals + (remote ? remote : 1);
+        return requested > present ? clamp(requested, 18) : present;
+    }
+
+    inline Limits roomLimits(int humans)
+    {
+        if (humans < 2 || humans > 18) return {};
+        // Allow people to play alongside P1. Never allocate more than nine
+        // slots on either side, even after a late change to the lobby size.
+        return {clamp(9 - humans, 8), clamp(18 - humans, 9), 18 - humans};
+    }
+
+    inline Plan resolveRoom(bool teams, int locals, int humans, int friendly,
+                            int enemy, int total, bool together)
+    {
+        if (locals < 1 || locals > 4 || humans <= locals) return {};
+        const auto cap = roomLimits(humans);
+        if (!teams) return {0, 0, clamp(total, cap.total), false};
+        const int opponents = clamp(enemy, cap.enemy);
+        return {clamp(friendly, cap.friendly), opponents, 0, locals > 1 && together && opponents > 0};
+    }
+
     bool teamMode(const char *gametype);
     int lobbySeats();
+    int roomHumans();
+    void prepareRoom(int locals, int humans, const char *gametype);
     Plan selection(int seats, const char *gametype);
     Plan match();
 }

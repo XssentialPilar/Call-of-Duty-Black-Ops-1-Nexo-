@@ -1,0 +1,70 @@
+diff --git a/src/ui_mp/ui_custom_bots_mp.cpp b/src/ui_mp/ui_custom_bots_mp.cpp
+--- a/src/ui_mp/ui_custom_bots_mp.cpp
++++ b/src/ui_mp/ui_custom_bots_mp.cpp
+@@ -204,21 +204,21 @@
+     const int humans = SplitBots::roomHumans();
+     const bool teams = SplitBots::teamMode(gametype);
+     // The dialog is reused by Private Match. Reset its range on every open.
+-    auto cap = humans ? SplitBots::roomLimits(humans)
++    auto cap = humans ? SplitBots::roomLimits(2)
+                      : seats ? SplitBots::limits(seats, Dvar_GetInt("sv_maxclients"))
+                      : SplitBots::Limits{8,9,17};
+     friendlyCount.count = cap.friendly + 1;
+     enemyCount.count = cap.enemy + 1;
+     botCount.count = cap.total + 1;
+-    if (seats)
++    if (seats && !humans)
+     {
+         auto normalize = [](const char *key, int limit) {
+             int value = Dvar_GetInt(key);
+             if (value > limit) Dvar_SetIntByName(key, limit);
+         };
+-        normalize(humans ? "nexo_room_bots_friendly" : "nexo_bots_friendly", cap.friendly);
+-        normalize(humans ? "nexo_room_bots_enemy" : "nexo_bots_enemy", cap.enemy);
+-        normalize(humans ? "nexo_room_bots_total" : "nexo_bots_total", cap.total);
++        normalize("nexo_bots_friendly", cap.friendly);
++        normalize("nexo_bots_enemy", cap.enemy);
++        normalize("nexo_bots_total", cap.total);
+     }
+ #else
+     constexpr int seats = 0;
+@@ -345,12 +345,12 @@
+     _Dvar_RegisterInt("nexo_bots_total", 0, 0, 17, 1u, "Bots in split-screen free-for-all");
+     _Dvar_RegisterInt("nexo_bots_together", 1, 0, 1, 1u, "Guests join P1 against enemy bots");
+     _Dvar_RegisterString("nexo_bots_difficulty", (char *)"normal", 1u, "Split-screen bot difficulty");
+-    // Ephemeral settings of a NEXO host. Do not write them to player profiles.
+-    _Dvar_RegisterInt("nexo_room_bots_friendly", 0, 0, 8, 0, "Friendly bots on the host's team");
+-    _Dvar_RegisterInt("nexo_room_bots_enemy", 0, 0, 9, 0, "Enemy bots in a network room");
+-    _Dvar_RegisterInt("nexo_room_bots_total", 0, 0, 17, 0, "Free-for-all bots in a network room");
+-    _Dvar_RegisterInt("nexo_room_bots_together", 1, 0, 1, 0, "Local guests join P1 against bots");
+-    _Dvar_RegisterString("nexo_room_bots_difficulty", (char *)"normal", 0, "Network room bot difficulty");
++    // Keep the host's choices separate from local and training bots.
++    _Dvar_RegisterInt("nexo_room_bots_friendly", 0, 0, 8, 1u, "Friendly bots on the host's team");
++    _Dvar_RegisterInt("nexo_room_bots_enemy", 0, 0, 9, 1u, "Enemy bots in a network room");
++    _Dvar_RegisterInt("nexo_room_bots_total", 0, 0, 17, 1u, "Free-for-all bots in a network room");
++    _Dvar_RegisterInt("nexo_room_bots_together", 1, 0, 1, 1u, "Local guests join P1 against bots");
++    _Dvar_RegisterString("nexo_room_bots_difficulty", (char *)"normal", 1u, "Network room bot difficulty");
+ #endif
+     if (Menu_FindItemByName(menu, "openblops_bot_settings_button"))
+     {
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -6100,6 +6100,7 @@
+ 
+ #ifdef BO1_LOCAL_MODULES
+ #include "bo1_action_boxes.inl"
++#include "bo1_bot_input.inl"
+ #endif
+ void    Menu_HandleKey(int localClientNum, UiContext *dc, menuDef_t *menu, int key, int down, int controllerKey)
+ {
+@@ -6150,6 +6151,9 @@
+         return;
+     }
+ #ifdef BO1_LOCAL_MODULES
++#ifdef KISAK_MP
++    if (!g_editingField && !itemCapture && NexoBotKey(localClientNum,dc,menu,key,down))return;
++#endif
+     if (down==1 && !g_editingField && !itemCapture && bo1action::dispatch(localClientNum,dc,menu,key))
+         return;
+     // The wheel, a new menu and a display reset all invalidate focus without

@@ -25,6 +25,7 @@ bool roomPending(Endpoint peer);
 bool roomClosed(Endpoint peer);
 void cancelRoom();
 bool roomPacket(const unsigned char *ip,unsigned port,const unsigned char *data,int size);
+bool roomWorkPending();
 const char *status();
 bool nearby(uint32_t address);
 bool hosting();

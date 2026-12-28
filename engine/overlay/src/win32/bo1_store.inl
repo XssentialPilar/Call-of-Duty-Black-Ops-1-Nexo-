@@ -1,4 +1,9 @@
 // Included once in the native PC module. The shell never parses game config.
+#include "bo1_campaign_info.h"
+#ifdef KISAK_SP
+#include <universal/dvar.h>
+#endif
+#include <string_view>
 #include <io.h>
 #include <string>
 #include <cstring>
@@ -100,6 +105,85 @@ namespace BO1Store {
     }
 }
 const char *BO1_Home() { return BO1Store::home; }
+
+namespace BO1Store {
+    static int intelCount(std::string_view flags) {
+        if(flags.size()!=49)return -1;
+        int count=0;
+        for(char c:flags){
+            if(c!='0' && c!='1')return -1;
+            count+=c=='1';
+        }
+        return count;
+    }
+    static BO1CampaignInfo savedCampaign() {
+        BO1CampaignInfo info;
+        if(!home[0])return info;
+        // Parse the exact bytes that passed seal(). Never execute the profile,
+        // recover it onto disk, or read the MP process's similarly named dvars.
+        const auto path=std::string(home)+"\\players\\config.cfg";
+        std::string snapshot;
+        if(!seal(path,false,&snapshot) && !seal(path+".bak",false,&snapshot))return info;
+        if(snapshot.find('\0')!=std::string::npos)return info;
+        std::string_view rows(snapshot);
+        while(!rows.empty()){
+            const auto end=rows.find('\n');
+            auto row=rows.substr(0,end);
+            rows.remove_prefix(end==rows.npos?rows.size():end+1);
+            if(!row.empty() && row.back()=='\r')row.remove_suffix(1);
+            if(row.substr(0,5)!="seta ")continue;
+            row.remove_prefix(5);
+            const auto split=row.find(' ');
+            if(split==row.npos)continue;
+            const auto key=row.substr(0,split);
+            row.remove_prefix(split+1);
+            const bool quoted=row.size()>=2 && row.front()=='"' && row.back()=='"';
+            const auto val=quoted?row.substr(1,row.size()-2):std::string_view{};
+            if(key=="mis_01"){
+                // Same dvar domain and resume rule as CL_UpdateCampaignResume_SP.
+                int index=-1;
+                if(!val.empty() && val.size()<=2 && val.find_first_not_of("0123456789")==val.npos)
+                    index=val.size()==1?val[0]-'0':10*(val[0]-'0')+val[1]-'0';
+                info.resume=index>=0 && index<=50?int(index>0):-1;
+            }else if(key=="bg_collectibles")info.intel=intelCount(val);
+            else if(key=="zombiefive_discovered" || key=="zombietron_discovered"){
+                auto& field=key=="zombiefive_discovered"?info.five:info.arcade;
+                field=val=="1"?1:val=="0"?0:-1;
+            }
+        }
+        return info;
+    }
+}
+BO1CampaignInfo BO1_CampaignInfo() {
+#ifdef KISAK_SP
+    // Call from the active SP/ZM menu. Registered state can be ahead of disk.
+    BO1CampaignInfo info;
+    const auto *mission=Dvar_FindVar("mis_01");
+    if(mission && mission->type==DVAR_TYPE_INT &&
+       unsigned(mission->current.integer)<=50u)info.resume=mission->current.integer>0;
+    const auto *flags=Dvar_FindVar("bg_collectibles");
+    if(flags && flags->type==DVAR_TYPE_STRING && flags->current.string){
+        const auto *text=flags->current.string;
+        info.intel=BO1Store::intelCount({text,strnlen_s(text,50)});
+    }
+    const auto discovery=[](const char *key){
+        const auto *d=Dvar_FindVar(key);
+        return d && d->type==DVAR_TYPE_BOOL?int(d->current.enabled):-1;
+    };
+    info.five=discovery("zombiefive_discovered");
+    info.arcade=discovery("zombietron_discovered");
+    if(info.resume<0 || info.intel<0 || info.five<0 || info.arcade<0){
+        const auto saved=BO1Store::savedCampaign();
+        if(info.resume<0)info.resume=saved.resume;
+        if(info.intel<0)info.intel=saved.intel;
+        if(info.five<0)info.five=saved.five;
+        if(info.arcade<0)info.arcade=saved.arcade;
+    }
+    return info;
+#else
+    return BO1Store::savedCampaign();
+#endif
+}
 #ifdef KISAK_SP
 void BO1_ImportProgress() {
     using namespace BO1Store;

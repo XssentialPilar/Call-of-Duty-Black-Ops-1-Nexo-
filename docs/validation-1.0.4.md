@@ -1,4 +1,4 @@
-[Nexo BO1](../README.md) / [Release 1.0.4](release-1.0.4.md) / Verification
+[Nexo BO1](../README.md) / [Release 1.0.4](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/release-1.0.4.md) / Verification
 
 # Nexo BO1 1.0.4 · Test coverage
 
@@ -113,4 +113,4 @@ Compare the world separately from the colored HUD. For each view the local CSV r
 
 The standalone test in `tools/tests/zm_end.cpp` covers 10,000 reset cycles, unrelated notifications, repeated end events and intermission. All nine native test programs and all 34 installer checks passed. Capturing frames affects timing, so these runs do not establish a frame-rate improvement or cover every map.
 
-[Download and verify the published build](install.md#verify-the-download) · [View the screenshots](gallery-1.0.4.md)
+[Download and verify the published build](install.md#verify-the-download) · [View the screenshots](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/gallery-1.0.4.md)

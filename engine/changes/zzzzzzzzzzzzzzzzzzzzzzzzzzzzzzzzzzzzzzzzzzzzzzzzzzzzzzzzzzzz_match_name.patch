@@ -1,0 +1,294 @@
+--- a/src/universal/dvar.cpp
++++ b/src/universal/dvar.cpp
+@@ -21,6 +21,20 @@
+ #include "com_memory.h"
+ #include "q_parse.h"
+ #include <qcommon/dvar_cmds.h>
++#ifdef BO1_LOCAL_MODULES
++#include <client/cl_main.h>
++#include <client/bo1_match_name.h>
++extern const dvar_t *name;
++extern const dvar_t *sv_mapname;
++static bool BO1_NameInMatch(const dvar_s *candidate) {
++    // Check only the actual name dvar. Do not look up dvars recursively
++    // here: registration and resets can already hold the dvar write lock.
++    if(!candidate || candidate!=::name)return false;
++    const bool local=com_sv_running && com_sv_running->current.enabled;
++    return BO1Match::lockLocalName(clientUIActives[0].connectionState>=CA_CONNECTED,
++        local,local && sv_mapname && sv_mapname->current.string && Com_IsMenuLevel(sv_mapname->current.string));
++}
++#endif
+ #ifdef KISAK_NX
+ #include <algorithm>
+ using std::min;
+@@ -2116,6 +2130,9 @@
+ 
+ void __cdecl Dvar_SetVariant(dvar_s *dvar, DvarValue value, DvarSetSource source)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if(BO1_NameInMatch(dvar))return;
++#endif
+     const char *v3; // eax
+     const char *v4; // eax
+     const char *name; // [esp-4h] [ebp-44Ch]
+@@ -2258,6 +2275,9 @@
+ 
+ void __cdecl Dvar_SetLatchedValue(dvar_s *dvar, DvarValue value)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if(BO1_NameInMatch(dvar))return;
++#endif
+     DvarValue latchedString; // [esp+10h] [ebp-28h] BYREF
+     DvarValue oldString; // [esp+20h] [ebp-18h] BYREF
+     bool shouldFree; // [esp+33h] [ebp-5h]
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -56,6 +56,20 @@
+ #include <game_mp/g_active_mp.h>
+ #include <universal/base64.h>
+ #include <win32/win_steam.h>
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_match_name.h>
++#include <server_mp/bo1_match_identity.h>
++#include <qcommon/common.h>
++#include <bcrypt.h>
++#pragma comment(lib,"bcrypt.lib")
++
++bool BO1Match::admitPlayer(unsigned slot) noexcept {
++    return admissions.admit(slot,[](Id &bytes) noexcept {
++        return BCryptGenRandom(nullptr,bytes.data(),static_cast<ULONG>(bytes.size()),
++                               BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0;
++    });
++}
++#endif
+ 
+ struct ucmd_t // sizeof=0xC
+ {                                       // XREF: .data:ucmds/r
+@@ -801,6 +815,9 @@
+     SV_CloseDownload(cl);
+     if ( SV_Loaded() )
+         ClientDisconnect(cl - svs.clients);
++#ifdef BO1_LOCAL_MODULES
++    BO1Match::admissions.forget(unsigned(cl-svs.clients));
++#endif
+     SV_SetUserinfo(cl - svs.clients, (char *)"");
+     SV_FreeClientScriptId(cl);
+ #if defined(KISAK_MP) && defined(OPENBLOPS_NO_STEAM_AUTH) && !defined(KISAK_DEDICATED)
+@@ -1146,6 +1163,7 @@
+         Demo_ClientConnected(clients - svs.clients);
+     gotnewcl:
+ #ifdef BO1_LOCAL_MODULES
++        BO1Match::admissions.forget(unsigned(newcl-svs.clients));
+         // Resolve against the actual server seat, including local split players.
+         if (NexoLan::hosting() && (from.type == NA_LOOPBACK || from.type == NA_IP)
+             && !SV_ApplyLanGuestId(userinfo, static_cast<int>(newcl - svs.clients)))
+@@ -1233,9 +1251,18 @@
+         I_strncpyz(newcl->userinfo, userinfo, 1024);
+         if (Demo_IsEnabled())
+             newcl->bIsDemoClient = isDemoClient;
+-        denied = ClientConnect(clientNum, newcl->scriptId);
++#ifdef BO1_LOCAL_MODULES
++        // Also covers test clients, whose bot flag is set after DirectConnect.
++        if(!newcl->bIsDemoClient && !Com_IsMenuLevel(nullptr) && !BO1Match::admitPlayer(clientNum))
++            denied="Could not create the match identity.";
++        else
++#endif
++            denied = ClientConnect(clientNum, newcl->scriptId);
+         if (denied)
+         {
++#ifdef BO1_LOCAL_MODULES
++            BO1Match::admissions.forget(clientNum);
++#endif
+             NET_OutOfBandPrint(NS_SERVER, from, va("error\n%s", denied));
+             Com_DPrintf(15, "Game rejected a connection: %s.\n", denied);
+             SV_FreeClientScriptId(newcl);
+@@ -1313,6 +1340,9 @@
+     for (int clientNum = 0; clientNum < allocatedClients; ++clientNum)
+     {
+         client_t &client = svs.clients[clientNum];
++#ifdef BO1_LOCAL_MODULES
++        BO1Match::admissions.forget(clientNum);
++#endif
+         if (client.scriptId)
+         {
+             sv_detachedClientScriptPers_SP.push_back(client.scriptId);
+@@ -2670,7 +2700,7 @@
+ }
+ #endif
+ 
+-void __cdecl SV_UserinfoChanged(client_t *cl)
++static void SV_ApplyUserinfo(client_t *cl,bool keepAcceptedName)
+ {
+     char *v1; // eax
+     const char *v2; // eax
+@@ -2696,40 +2726,45 @@
+     int clientNum; // [esp+B0h] [ebp-8h]
+     bool validCharCount; // [esp+B7h] [ebp-1h]
+ 
+-    memset(cleanName, 0, sizeof(cleanName));
+-    v1 = Info_ValueForKey(cl->userinfo, "name");
++    // A later update must not rerun name allocation. A collision suffix
++    // such as "(1)" is a server decision, not a new profile name.
++    if(!keepAcceptedName)
++    {
++        memset(cleanName, 0, sizeof(cleanName));
++        v1 = Info_ValueForKey(cl->userinfo, "name");
+ #ifdef BO1_LOCAL_MODULES
+-    if(NexoLan::hosting() && !cl->bIsTestClient && !cl->bIsDemoClient){
+-        validCharCount=NexoLan::validName(v1);
+-        if(validCharCount)I_strncpyz(cleanName,v1,NexoLan::maxName+1);
+-    }else
+-#endif
+-    validCharCount = SV_SanitizeName(v1, cleanName, 32);
++        if(NexoLan::hosting() && !cl->bIsTestClient && !cl->bIsDemoClient){
++            validCharCount=NexoLan::validName(v1);
++            if(validCharCount)I_strncpyz(cleanName,v1,NexoLan::maxName+1);
++        }else
++#endif
++        validCharCount = SV_SanitizeName(v1, cleanName, 32);
+ #ifdef OPENBLOPS_NO_STEAM_AUTH
+-    const bool acceptedName = validCharCount
+-        && (cl->bIsTestClient || cl->bIsDemoClient
+-            || SV_ChooseDirectPlayerName(cl, cleanName, sizeof(cleanName)));
++        const bool acceptedName = validCharCount
++            && (cl->bIsTestClient || cl->bIsDemoClient
++                || SV_ChooseDirectPlayerName(cl, cleanName, sizeof(cleanName)));
+ #else
+-    const bool acceptedName = validCharCount && SV_ValidateName(cl, cleanName);
+-#endif
+-    if (cl->bIsTestClient || cl->bIsDemoClient || acceptedName)
+-    {
+-        v2 = va("%s", cleanName);
+-        Info_SetValueForKey(cl->userinfo, "name", v2);
+-    }
+-    else
+-    {
+-        String = Dvar_GetString("sv_noname");
+-        validCharCount = SV_SanitizeName(String, cleanName, 32);
+-        if ( validCharCount )
+-            v4 = va("%s %d", cleanName, cl - svs.clients);
++        const bool acceptedName = validCharCount && SV_ValidateName(cl, cleanName);
++#endif
++        if (cl->bIsTestClient || cl->bIsDemoClient || acceptedName)
++        {
++            v2 = va("%s", cleanName);
++            Info_SetValueForKey(cl->userinfo, "name", v2);
++        }
+         else
+-            v4 = va("%s %d", "Unknown Soldier", cl - svs.clients);
+-        Info_SetValueForKey(cl->userinfo, "name", v4);
+-        SV_SendServerCommand(cl, SV_CMD_CAN_IGNORE, "%c \"EXE_CANNOTUSENAME\"", 101);
+-    }
+-    v5 = Info_ValueForKey(cl->userinfo, "name");
+-    I_strncpyz(cl->name, v5, 32);
++        {
++            String = Dvar_GetString("sv_noname");
++            validCharCount = SV_SanitizeName(String, cleanName, 32);
++            if ( validCharCount )
++                v4 = va("%s %d", cleanName, cl - svs.clients);
++            else
++                v4 = va("%s %d", "Unknown Soldier", cl - svs.clients);
++            Info_SetValueForKey(cl->userinfo, "name", v4);
++            SV_SendServerCommand(cl, SV_CMD_CAN_IGNORE, "%c \"EXE_CANNOTUSENAME\"", 101);
++        }
++        v5 = Info_ValueForKey(cl->userinfo, "name");
++        I_strncpyz(cl->name, v5, 32);
++    }
+     v6 = Info_ValueForKey(cl->userinfo, "clanAbbrev");
+     I_strncpyz(cl->clanAbbrev, v6, 5);
+ 
+@@ -2865,6 +2900,11 @@
+     }
+ }
+ 
++void __cdecl SV_UserinfoChanged(client_t *cl)
++{
++    SV_ApplyUserinfo(cl,false);
++}
++
+ void __cdecl SV_UpdateUserinfo_f(client_t *cl)
+ {
+     const char *v1; // eax
+@@ -2881,20 +2921,24 @@
+         __debugbreak();
+     }
+     v1 = SV_Cmd_Argv(1);
++    bool keepAcceptedName=false;
+ #ifdef BO1_LOCAL_MODULES
+     char staged[sizeof(cl->userinfo)];
+-    if (NexoLan::hosting() && !cl->bIsTestClient && !cl->bIsDemoClient)
+-    {
+-        // The client may resend its original profile alias after a settings
+-        // change. Use the same seat and keep the old record if it cannot fit.
+-        I_strncpyz(staged, v1, sizeof(staged));
+-        if (!SV_ApplyLanGuestId(staged, static_cast<int>(cl - svs.clients)))
+-            return;
+-        v1 = staged;
+-    }
+-#endif
+-    I_strncpyz(cl->userinfo, v1, 1024);
+-    SV_UserinfoChanged(cl);
++    if(!cl->bIsTestClient && !cl->bIsDemoClient && !Com_IsMenuLevel(nullptr)){
++        const auto slot=unsigned(cl-svs.clients);
++        if(cl->header.state<CS_CONNECTED || BO1Match::admissions.current(slot)==BO1Match::Id{} ||
++           !BO1Match::keepName(staged,v1,cl->name))return;
++        v1=staged;
++        keepAcceptedName=true;
++    }
++    else if(NexoLan::hosting() && !cl->bIsTestClient && !cl->bIsDemoClient){
++        I_strncpyz(staged,v1,sizeof(staged));
++        if(!SV_ApplyLanGuestId(staged,static_cast<int>(cl-svs.clients)))return;
++        v1=staged;
++    }
++#endif
++    I_strncpyz(cl->userinfo,v1,sizeof(cl->userinfo));
++    SV_ApplyUserinfo(cl,keepAcceptedName);
+     ClientUserinfoChanged(cl - svs.clients);
+ }
+ 
+--- a/src/server_mp/sv_init_mp.cpp
++++ b/src/server_mp/sv_init_mp.cpp
+@@ -3,6 +3,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_lan.h>
+ #include <client/bo1_guestid.h>
++#include <server_mp/bo1_match_identity.h>
+ #endif
+ 
+ #include <client/splitscreen.h>
+@@ -904,6 +905,11 @@
+     }
+ 
+     iassert(SV_GetServerThreadOwnsGame() == 0);
++#ifdef BO1_LOCAL_MODULES
++    // A full map load starts a new match. A round restart preserves the
++    // same admissions through SV_ReconnectClients.
++    BO1Match::admissions.reset();
++#endif
+ 
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+     // Zombies carries the frontend's local client into the new level.
+@@ -968,6 +974,13 @@
+                 continue;
+             }
+ 
++#ifdef BO1_LOCAL_MODULES
++            // Includes the local Zombies host carried over from frontend.
++            if(!Com_IsMenuLevel(server) && !BO1Match::admitPlayer(i)){
++                SV_DropClient(cl,"Could not create the match identity.",true,false);
++                continue;
++            }
++#endif
+             const char *denied = ClientConnect(i, cl->scriptId);
+ 
+             if (denied)
+@@ -1585,6 +1598,9 @@
+         SV_DropAllClients();
+         LiveSteam_Server_Shutdown();
+         SV_FreeClients();
++#ifdef BO1_LOCAL_MODULES
++        BO1Match::admissions.reset();
++#endif
+         SV_ClearServer();
+         Dvar_SetBool((dvar_s *)com_sv_running, 0);
+ #ifdef BO1_LOCAL_MODULES

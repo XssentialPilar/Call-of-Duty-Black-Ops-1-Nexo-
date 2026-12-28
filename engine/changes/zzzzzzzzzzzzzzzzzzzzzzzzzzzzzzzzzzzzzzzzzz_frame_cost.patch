@@ -1,0 +1,207 @@
+--- a/src/gfx_d3d/r_stream.cpp
++++ b/src/gfx_d3d/r_stream.cpp
+@@ -1,4 +1,5 @@
+ #include "r_stream.h"
++#include "bo1_stream_walk.h"
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/splitscreen.h>
+ #include "bo1_stream_window.h"
+@@ -1482,13 +1483,9 @@
+ 
+ void __cdecl R_StreamUpdate_AddInitialImages(float importance)
+ {
+-    int imagePartIndex; // [esp+4h] [ebp-4h]
+-
+-    for (imagePartIndex = 0; imagePartIndex < STREAM_IMAGES; ++imagePartIndex)
+-    {
+-        if ((streamFrontendGlob.imageInitialBits[imagePartIndex >> 5] & (1 << (imagePartIndex & 0x1F))) != 0)
+-            R_Stream_AddImagePartImportance(imagePartIndex, importance);
+-    }
++    BO1StreamWalk::marked<STREAM_IMAGES>(streamFrontendGlob.imageInitialBits, [&](unsigned index) {
++        R_Stream_AddImagePartImportance(index, importance);
++    });
+ }
+ 
+ // aislop to remove bitscan
+@@ -1680,22 +1677,12 @@
+ 
+ void R_StreamUpdateTouchedModels()
+ {
+-    XAssetPoolEntry<XModel> *model; // [esp+0h] [ebp-8h]
+-    signed int modelIndex; // [esp+4h] [ebp-4h]
+-
+-    for (modelIndex = 0; (unsigned int)modelIndex < STREAM_MODELS; ++modelIndex)
+-    {
+-        if ((streamFrontendGlob.modelTouchBits[modelIndex >> 5] & (1 << (modelIndex & 0x1F))) != 0)
+-        {
+-            model = DB_GetXModelAtIndex(modelIndex);
+-            if (!model
+-                && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_stream.cpp", 3570, 0, "%s", "model"))
+-            {
+-                __debugbreak();
+-            }
+-            R_StreamUpdateForXModelTouched(&model->entry);
+-        }
+-    }
++    BO1StreamWalk::marked<STREAM_MODELS>(streamFrontendGlob.modelTouchBits, [](unsigned index) {
++        auto *model = DB_GetXModelAtIndex(index);
++        if (!model && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_stream.cpp", 3570, 0, "%s", "model"))
++            __debugbreak();
++        R_StreamUpdateForXModelTouched(&model->entry);
++    });
+ }
+ 
+ void __cdecl R_StreamUpdateForXModelTouched(const XModel *model)
+@@ -2387,11 +2374,9 @@
+ void R_StreamUpdate_CombineImportance()
+ {
+     float distSq; // [esp+4h] [ebp-104h]
+-    XAssetPoolEntry<Material> *material; // [esp+E8h] [ebp-20h]
+     XAssetPoolEntry<XModel> *model; // [esp+ECh] [ebp-1Ch]
+     XAssetPoolEntry<XModel> *modela; // [esp+ECh] [ebp-1Ch]
+     XAssetPoolEntry<XModel> *modelb; // [esp+ECh] [ebp-1Ch]
+-    unsigned int materialIndex; // [esp+F0h] [ebp-18h]
+     unsigned int staticBit; // [esp+F4h] [ebp-14h]
+     unsigned int dynamicBit; // [esp+F8h] [ebp-10h]
+     unsigned int mask; // [esp+100h] [ebp-8h]
+@@ -2444,20 +2429,14 @@
+     {
+         PROF_SCOPED("R_Stream combine materials");
+ 
+-        for (materialIndex = 0; materialIndex < 0x1000; ++materialIndex)
+-        {
+-            if (streamFrontendGlob.materialImportance[materialIndex] != 0.0
+-                && (streamFrontendGlob.materialPreventBits[materialIndex >> 5] & (1 << (materialIndex & 0x1F))) == 0)
+-            {
+-                material = DB_GetMaterialAtIndex(materialIndex);
++        BO1StreamWalk::materials(streamFrontendGlob.materialImportance, streamFrontendGlob.materialPreventBits,
++            [](unsigned index) {
++                auto *material = DB_GetMaterialAtIndex(index);
+                 if (!material
+                     && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_stream.cpp", 3937, 0, "%s", "material"))
+-                {
+                     __debugbreak();
+-                }
+-                R_StreamTouchImagesFromMaterial(&material->entry, streamFrontendGlob.materialImportance[materialIndex]);
+-            }
+-        }
++                R_StreamTouchImagesFromMaterial(&material->entry, streamFrontendGlob.materialImportance[index]);
++            });
+     }
+ }
+ 
+--- a/src/cgame_mp/cg_sp_anim_snapshot.inl
++++ b/src/cgame_mp/cg_sp_anim_snapshot.inl
+@@ -94,18 +94,24 @@
+     return CG_RemoteAnimFrame_SP(localClientNum) != nullptr;
+ }
+ #endif
++static const SpAnimSnapshot::Entity *CG_FindRemoteAnimEntity_SP(const SpAnimSnapshot::Frame *frame, int entNum)
++{
++    if (!frame || entNum < 0 || entNum >= 1023) return nullptr;
++    // SpAnimSnapshot::Decode requires strictly increasing entity numbers.
++    const auto &list = frame->entities;
++    const unsigned target = static_cast<unsigned>(entNum);
++    const auto found = std::lower_bound(list.begin(), list.end(), target,
++        [](const SpAnimSnapshot::Entity &entry, unsigned id) { return entry.number < id; });
++    return found != list.end() && found->number == target ? &*found : nullptr;
++}
++
+ const SpAnimSnapshot::Entity *CG_GetRemoteAnimEntity_SP(int localClientNum, int entNum)
+ {
+-    const SpAnimSnapshot::Frame *frame = CG_RemoteAnimFrame_SP(localClientNum);
+-    if (!frame) return nullptr;
+-    for (const SpAnimSnapshot::Entity &entity : frame->entities)
+-        if (static_cast<int>(entity.number) == entNum) return &entity;
+-    return nullptr;
+-}
+-
+-XAnim_s *CG_GetRemoteAnimations_SP(int localClientNum, int entNum)
+-{
+-    const SpAnimSnapshot::Entity *entity = CG_GetRemoteAnimEntity_SP(localClientNum, entNum);
++    return CG_FindRemoteAnimEntity_SP(CG_RemoteAnimFrame_SP(localClientNum), entNum);
++}
++
++static XAnim_s *CG_ResolveRemoteTree_SP(const SpAnimSnapshot::Entity *entity)
++{
+     if (!entity) return nullptr;
+     // Server table indices are process-local. Resolve the named tree that the
+     // remote client's script load compiled, then verify the animation layout.
+@@ -116,19 +122,22 @@
+     return nullptr;
+ }
+ 
+-bool CG_ApplyRemoteAnimSnapshot_SP(int localClientNum, int entNum, DObj *obj, bool force)
+-{
+-    if (com_sv_running->current.enabled) return false;
+-
+-    const SpAnimSnapshot::Frame *frame = CG_RemoteAnimFrame_SP(localClientNum);
++XAnim_s *CG_GetRemoteAnimations_SP(int localClientNum, int entNum)
++{
++    return CG_ResolveRemoteTree_SP(CG_GetRemoteAnimEntity_SP(localClientNum, entNum));
++}
++
++static bool CG_ApplyRemoteAnimFrame_SP(int localClientNum, int entNum, DObj *obj, bool force,
++    const SpAnimSnapshot::Frame *frame)
++{
+     if (!frame || entNum < 0 || entNum >= 1023 || !obj || !obj->localTree) return true;
+-    if (CG_UsesSelectedAnimCommands_SP(CG_GetEntity(localClientNum, entNum)->nextState.eType))
+-        return false;
+-    if (!CG_UsesAnimSnapshot_SP(CG_GetEntity(localClientNum, entNum)->nextState.eType)) return true;
++    const auto type = CG_GetEntity(localClientNum, entNum)->nextState.eType;
++    if (CG_UsesSelectedAnimCommands_SP(type)) return false;
++    if (!CG_UsesAnimSnapshot_SP(type)) return true;
+     if (!force && s_remoteAnimAppliedTime[entNum] == frame->serverTime && s_remoteAnimAppliedObj[entNum] == obj) return true;
+-    const SpAnimSnapshot::Entity *entity = CG_GetRemoteAnimEntity_SP(localClientNum, entNum);
++    const SpAnimSnapshot::Entity *entity = CG_FindRemoteAnimEntity_SP(frame, entNum);
+     XAnimTree_s *tree = obj->localTree;
+-    if (entity && tree->anims != CG_GetRemoteAnimations_SP(localClientNum, entNum)) return true;
++    if (entity && tree->anims != CG_ResolveRemoteTree_SP(entity)) return true;
+     if (entity)
+         for (const SpAnimSnapshot::Node &node : entity->nodes)
+         {
+@@ -145,7 +154,12 @@
+     // Each payload is a complete current baseline. This removes animations
+     // stopped since the previous snapshot, including node/entity reuse.
+     XAnimClearTree(tree);
+-    std::vector<unsigned> instances(1, 0);
++    std::vector<unsigned> instances;
++    if (entity && !entity->nodes.empty())
++    {
++        instances.reserve(entity->nodes.size() + 1);
++        instances.push_back(0);
++    }
+     XModelNameMap modelMap[512];
+     if (entity) XAnimInitModelMap(obj->localModels, obj->numModels, modelMap);
+     unsigned previousRoot = 0;
+@@ -187,6 +201,12 @@
+     return true;
+ }
+ 
++bool CG_ApplyRemoteAnimSnapshot_SP(int localClientNum, int entNum, DObj *obj, bool force)
++{
++    if (com_sv_running->current.enabled) return false;
++    return CG_ApplyRemoteAnimFrame_SP(localClientNum, entNum, obj, force, CG_RemoteAnimFrame_SP(localClientNum));
++}
++
+ static bool SV_CopyActorStates_SP(SpAnimSnapshot::Frame &frame)
+ {
+     std::vector<SpAnimSnapshot::Actor> actors;
+--- a/src/cgame_mp/cg_animscripted_mp.cpp
++++ b/src/cgame_mp/cg_animscripted_mp.cpp
+@@ -324,10 +324,12 @@
+ {
+     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+     CG_ProcessSnapshotAnimCommands_SP(localClientNum, cg->snap, cg->nextSnap);
+-    if (!com_sv_running->current.enabled)
++    // One lookup per view. Keep visiting all local models, including models
++    // omitted from the new baseline whose previous animation must be cleared.
++    if (const auto *frame = CG_RemoteAnimFrame_SP(localClientNum))
+         for (int entNum = 0; entNum < 1023; ++entNum)
+-            CG_ApplyRemoteAnimSnapshot_SP(localClientNum, entNum,
+-                Com_GetClientDObj(entNum, localClientNum), false);
++            if (DObj *obj = Com_GetClientDObj(entNum, localClientNum))
++                CG_ApplyRemoteAnimFrame_SP(localClientNum, entNum, obj, false, frame);
+ }
+ #endif
+ 

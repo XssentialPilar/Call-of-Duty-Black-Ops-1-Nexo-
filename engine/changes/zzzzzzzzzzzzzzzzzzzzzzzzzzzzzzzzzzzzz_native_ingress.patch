@@ -1,0 +1,136 @@
+--- a/src/qcommon/common.cpp
++++ b/src/qcommon/common.cpp
+@@ -3,6 +3,8 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include "bo1_save_schedule.h"
+ #include "bo1_frame_clock.h"
++#include <client/bo1_dispatch.h>
++#include <client/bo1_secure.h>
+ #include <gfx_d3d/bo1_flow.h>
+ #include <stdio.h>
+ // Main-thread only. No per-frame allocations or file I/O. Save work is a
+@@ -1292,6 +1294,9 @@
+ #else
+     if ( com_sv_running->current.enabled )
+     {
++#ifdef BO1_LOCAL_MODULES
++        NexoLan::Ingress::beginDispatch(true);
++#endif
+         while ( NET_GetClientPacket(&adr, &netmsg) )
+             SV_PacketEvent(adr, &netmsg);
+     }
+@@ -1356,15 +1361,27 @@
+     for (int client = 0; client < MAX_LOCAL_CLIENTS; ++client)
+         Com_PacketEventLoop(client, &netmsg);
+ 
++#ifdef BO1_LOCAL_MODULES
++    for (int n = 0; n < 16 && NET_GetDeferredClientPacket(&adr, &netmsg); ++n)
++#else
+     while ( NET_GetDeferredClientPacket(&adr, &netmsg) )
++#endif
+         Com_DispatchClientPacketEvent(adr, &netmsg);
+ 
+     if ( !com_sv_running->current.enabled )
+     {
++#ifdef BO1_LOCAL_MODULES
++        NexoLan::Ingress::beginDispatch(false);
++#endif
+         while ( NET_GetClientPacket(&adr, &netmsg) )
+             Com_DispatchClientPacketEvent(adr, &netmsg);
+ 
++#ifdef BO1_LOCAL_MODULES
++        // The legacy socket pool does not pass through secureReceive.
++        for (int n = 0; n < 16 && !NexoLan::secureActive() && Sys_SocketPool_GetPacket(&adr, &netmsg); ++n)
++#else
+         while ( Sys_SocketPool_GetPacket(&adr, &netmsg) )
++#endif
+             Com_DispatchClientPacketEvent(adr, &netmsg);
+ 
+         Sys_CheckForNATOverflow();
+--- a/src/qcommon/net_chan_mp.cpp
++++ b/src/qcommon/net_chan_mp.cpp
+@@ -1,5 +1,8 @@
+ #include <openblops_directory/directory_engine.h>
+ #include "net_chan_mp.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_ingress.h>
++#endif
+ #include "cmd.h"
+ #include <client/cl_main.h>
+ #include "common.h"
+@@ -860,6 +863,13 @@
+ 
+     iassert(Sys_IsServerThread());
+ 
++#ifdef BO1_LOCAL_MODULES
++    // Single writer, single reader. Never overwrite a slot the main thread
++    // may be reading. The interlocked increments publish/release each slot.
++    if (deferredQueue.send - deferredQueue.get >= 16u || !net_message->data ||
++        !NexoLan::Ingress::fits(net_message->cursize, net_message->maxsize, sizeof msg->data))
++        return;
++#endif
+     msg = &deferredQueue.msgs[deferredQueue.send & 0xF];
+     memcpy(msg->data, net_message->data, net_message->cursize);
+     msg->datalen = net_message->cursize;
+@@ -876,13 +886,25 @@
+     iassert(net_from);
+     iassert(net_message);
+ 
++#ifdef BO1_LOCAL_MODULES
++    if (deferredQueue.get == deferredQueue.send)
++        return false;
++#else
+     if ( deferredQueue.send - deferredQueue.get > 16 )
+         deferredQueue.get = deferredQueue.send - 16;
+ 
+     if ( deferredQueue.get >= deferredQueue.send )
+         return false;
+ 
++#endif
+     msg = &deferredQueue.msgs[deferredQueue.get & 0xF];
++#ifdef BO1_LOCAL_MODULES
++    if (!net_message->data || !NexoLan::Ingress::fits(msg->datalen, net_message->maxsize, sizeof msg->data))
++    {
++        _InterlockedExchangeAdd(&deferredQueue.get, 1u);
++        return false;
++    }
++#endif
+     memcpy(net_message->data, msg->data, msg->datalen);
+ 
+     net_message->cursize = msg->datalen;
+--- a/src/win32/win_net.cpp
++++ b/src/win32/win_net.cpp
+@@ -2,6 +2,7 @@
+ #include "win_net.h"
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_secure.h>
++#include <client/bo1_dispatch.h>
+ #include <client/bo1_p2p.h>
+ #endif
+ #include <universal/q_shared.h>
+@@ -490,11 +491,13 @@
+             // socket waits nor DTLS negotiations block the simulation.
+             for (int consumed = 0; consumed < 32; ++consumed)
+             {
++                if (!NexoLan::Ingress::mayRead()) return 0;
+                 fromlen = sizeof from;
+                 NexoLan::Endpoint route{};
+                 auto &peer = *reinterpret_cast<sockaddr_in *>(&from);
+                 ret = NexoLan::Ice::receive(route, net_message->data, net_message->maxsize);
+                 if (ret > 0) {
++                    if (!NexoLan::Ingress::account(static_cast<unsigned>(ret))) return 0;
+                     peer = {};
+                     peer.sin_family = AF_INET;
+                     peer.sin_addr.s_addr = htonl(route.ip);
+@@ -502,7 +505,11 @@
+                 } else {
+                     ret = recvfrom(net_socket, (char *)net_message->data, net_message->maxsize, 0, &from, &fromlen);
+                     if (ret == SOCKET_ERROR) break;
++                    // Charge discarded packets as well. Only the ICE queue
++                    // can provide a virtual address or enter an Online room.
++                    if (!NexoLan::Ingress::account(static_cast<unsigned>(ret))) return 0;
+                     if (fromlen != sizeof(sockaddr_in) || from.sa_family != AF_INET ||
++                        (NexoLan::Ice::active() && NexoLan::secureActive()) ||
+                         NexoLan::virtualPeer(ntohl(peer.sin_addr.s_addr))) { ret = 0; continue; }
+                 }
+                 ret = NexoLan::secureReceive({ntohl(peer.sin_addr.s_addr), ntohs(peer.sin_port)},

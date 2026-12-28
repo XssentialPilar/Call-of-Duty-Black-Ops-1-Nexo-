@@ -1,4 +1,4 @@
-[Nexo BO1](../README.md) / [1.2.9 release](release-1.2.9.md) / Validation
+[Nexo BO1](../README.md) / [1.2.9 release](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/release-1.2.9.md) / Validation
 
 # What we tested in 1.2.9
 
@@ -19,7 +19,7 @@ Each of those pairs entered gameplay and completed both lobby-return checks. An 
 
 ## Individual views
 
-The camera traces below came from the 1.2.9 game at 1920 × 1200 with 8× MSAA. The [projection check](../tools/tests/check_ads.py) passed for each local seat. The [gallery](gallery-1.2.9.md#individual-cameras) lets you compare full frames.
+The camera traces below came from the 1.2.9 game at 1920 × 1200 with 8× MSAA. The [projection check](../tools/tests/check_ads.py) passed for each local seat. The [gallery](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/blob/dcb97008b2ac2b5acf617ad2dd907bbdcbd69f72/docs/gallery-1.2.9.md#individual-cameras) lets you compare full frames.
 
 | Scene | Camera | Field of view at rest | Field of view while aiming |
 | --- | --- | ---: | ---: |

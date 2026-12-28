@@ -1,0 +1,201 @@
+--- a/src/cgame/cg_weapons.cpp
++++ b/src/cgame/cg_weapons.cpp
+@@ -6020,8 +6020,13 @@
+                 first && *first?SND_FindAliasId(first):0,world && *world?SND_FindAliasId(world):0);
+             return;
+         }
++        // Carry the actual firing event, not a language-dependent alias
++        // substring. Keep the game's choice of weapon and perspective.
++        SND_PlayInternal(firesound,0,1.f,shot->shooter,shot->origin,shot->direction,false,nullptr,
++            shot->shooterIsLocalPlayer?firesound:0,shot->shooterIsLocalPlayer?0:firesound);
++#else
++        SND_Play(firesound, 0, 1.0, shot->shooter, shot->origin, shot->direction, 0);
+ #endif
+-        SND_Play(firesound, 0, 1.0, shot->shooter, shot->origin, shot->direction, 0);
+     }
+ }
+ 
+--- a/src/sound/snd.cpp
++++ b/src/sound/snd.cpp
+@@ -2548,9 +2548,8 @@
+         v4 = v6;
+     else
+         v4 = 0.0f;
+-    attenuation = (float)((float)((float)(1.0 - (float)(1.0 - voice->losOcclusion.value)) * 1.0)
+-        + (float)(v4 * (float)(1.0 - voice->losOcclusion.value)))
+-        * attenuation;
++    // The native tracer returns zero for an unobstructed ray.
++    attenuation *= 1.f - (1.f - v4) * voice->losOcclusion.value;
+     iassert(!IS_NAN(attenuation));
+ 
+     attenuation = attenuation * g_snd.effect->drylevel;
+--- a/src/sound/snd_dsp.cpp
++++ b/src/sound/snd_dsp.cpp
+@@ -188,7 +188,7 @@
+         v6 = sqrtf(maxb);
+         v7 = b0;
+         v8 = a1;
+-        v9 = (sampleRatea - v6) / (1.0 - ya);
++        v9 = (1.0 - ya) / (sampleRatea + v6);
+         *b0 = (1.0 - v9) * k;
+         *a1 = -v9;
+     }
+@@ -703,12 +703,15 @@
+ 
+     v6 = state;
+     v7 = (const snd_dsp_source_params *)params;
+-    if ( params->bpfF < -SND_EPSILON )
++    if (v7->lpfAttenuation < -SND_EPSILON && frameCount)
+     {
+         PROF_SCOPED("lpf");
+-        SND_OcclusionLpfCoef(v7->lpfAttenuation, v7->lpfRatio, v7->frameRate, &b0, (float *)&params);
+-        SND_DspOnePoleFilterMono(frameCount, frames, b0, *(float *)&params, &v6->lpfy);
+-    }
++        float a1;
++        SND_OcclusionLpfCoef(v7->lpfAttenuation, v7->lpfRatio, v7->frameRate, &b0, &a1);
++        SND_DspOnePoleFilterMono(frameCount, frames, b0, a1, &v6->lpfy);
++    }
++    else if (frameCount)
++        v6->lpfy=frames[frameCount-1];
+     blend = v7->futz.blend;
+     params = &v7->futz;
+     if ( blend > SND_EPSILON )
+--- a/src/sound/snd_driver_xaudio2_dsp.cpp
++++ b/src/sound/snd_driver_xaudio2_dsp.cpp
+@@ -4,7 +4,7 @@
+ #include <mjpeg/mjpeg.h>
+ #include <mjpeg/avi.h>
+ #include "snd_radverb.h"
+-extern void NexoSpatialCapture(SDXA2SourceEffect*,unsigned,unsigned,const float*);
++extern void NexoSpatialCapture(SDXA2SourceEffect*,unsigned,unsigned,float*);
+ extern void NexoSpatialSum(bool,unsigned,unsigned,float*);
+ extern void NexoSpatialFinish(unsigned,unsigned,float*);
+ 
+--- a/src/sound/snd_driver_xaudio2.cpp
++++ b/src/sound/snd_driver_xaudio2.cpp
+@@ -35,7 +35,10 @@
+ const dvar_t *sd_xa2_device_name;
+ 
+ SoundState g_sd;
+-void NexoSpatialCapture(SDXA2SourceEffect* dsp,unsigned n,unsigned frames,const float* data){
++#include "bo1_weapon_eq.h"
++static NexoShots::Filter shotEQ[ARRAY_COUNT(g_sd.voiceDsp)];
++void NexoSpatialCapture(SDXA2SourceEffect* dsp,unsigned n,unsigned frames,float* data){
++    shotEQ[dsp-g_sd.voiceDsp].process(data,n,frames,dsp->frameRate);
+     spatial24::engine.source(unsigned(dsp-g_sd.voiceDsp),n,frames,data);
+ }
+ void NexoSpatialSum(bool master,unsigned n,unsigned frames,float* data){
+@@ -573,6 +576,10 @@
+     fxChain.pEffectDescriptors = &effect;
+ 
+     voiceInfo->sourceDsp->Clear();
++#ifdef BO1_LOCAL_MODULES
++    const auto shot=PlayerAudio::shotRole[voiceIndex];
++    shotEQ[voiceInfo->sourceDsp-g_sd.voiceDsp].reset(shot);
++#endif
+ 
+     hr = g_sd.xa2->CreateSourceVoice(&g_sd.voices[voiceIndex],
+         isADPCM ? &AWFT.wfx : &WFXE.Format,
+@@ -1280,12 +1287,11 @@
+     params->params.futz.preclip = snd_futz_clip_pre->current.value;
+     params->params.futz.postclip = snd_futz_clip_post->current.value;
+ 
+-    xvoice->SetEffectParameters(0, params, 64u, 0);
+-
+ #ifdef BO1_LOCAL_MODULES
+     snd_voice_t localMix;
+-    PlayerAudio::route(voiceIndex,voice,localMix);
+-#endif
++    PlayerAudio::route(voiceIndex,voice,localMix,params->params.lpfAttenuation);
++#endif
++    xvoice->SetEffectParameters(0, &params->params, sizeof(params->params), 0);
+     inputChannels = voice->pan.input_channel_count;
+     outputChannels = voice->pan.output_channel_count;
+     if(!inputChannels || inputChannels>2 || !speakerOutput.count ||
+@@ -1415,6 +1421,17 @@
+ int __cdecl SD_StartAlias(SndStartAliasInfo *startAliasInfo, unsigned int voice)
+ {
+     bcassert(voice, SND_MAX_VOICES);
++#ifdef BO1_LOCAL_MODULES
++    // RAM voices are created before SND_SetVoiceStartInfo, streams after.
++    // Bind this event before either path. Reopening a voice keeps its role.
++    PlayerAudio::assignShot(voice);
++    if(PlayerAudio::shotRole[voice]!=NexoShots::Role::none && N4_BackgroundTest() && std::getenv("NEXO_QA_MOTION")){
++        static unsigned reported[4]{};
++        const unsigned role=unsigned(PlayerAudio::shotRole[voice]);
++        if(reported[role]++<5)
++            BO1_Trace(va("Shot EQ role=%u seat=%d alias=%s",role,PlayerAudio::shotTarget,startAliasInfo->alias->name));
++    }
++#endif
+     
+     if ( SND_IsStream(voice) )
+         return SND_StartAliasStream(startAliasInfo, voice);
+--- a/src/sound/snd_occlusion.cpp
++++ b/src/sound/snd_occlusion.cpp
+@@ -1,4 +1,7 @@
+ #include "snd_occlusion.h"
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_audio.h"
++#endif
+ #include <universal/profile.h>
+ #include <qcommon/cm_trace.h>
+ #include <cgame/cg_world.h>
+@@ -513,6 +516,9 @@
+     Sys_EnterCriticalSection(CRITSEC_SOUND_OCCLUSION);
+     if ( g_snd.occlusionRunning )
+     {
++#ifdef BO1_LOCAL_MODULES
++        PlayerAudio::traceListeners();
++#endif
+         for ( i = 0; i < SND_MAX_VOICES; ++i )
+         {
+             if ( g_snd.occlusionTraces[i].id != -1 )
+@@ -548,6 +554,25 @@
+     unsigned int i; // [esp+30h] [ebp-8h]
+     unsigned int updated; // [esp+34h] [ebp-4h]
+ 
++    // A disable between queuing a trace and waking the worker used to
++    // leave its sequence permanently pending after re-enabling the option.
++    if (!snd_losOcclusion->current.enabled)
++    {
++        for (i=0;i<SND_MAX_VOICES;++i)
++            if(g_snd.voiceAliasHash[i]){
++                auto &los=g_snd.voice[i].losOcclusion;
++                los.goal=los.value=0.f;
++            }
++        if(Sys_TryEnterCriticalSection(CRITSEC_SOUND_OCCLUSION)){
++            for(auto &entry:g_snd.occlusionTraces){entry.id=-1;entry.cache=0;}
++            g_snd.lastTraceSequence=g_snd.traceSequence;
++#ifdef BO1_LOCAL_MODULES
++            PlayerAudio::resetListeners();
++#endif
++            Sys_LeaveCriticalSection(CRITSEC_SOUND_OCCLUSION);
++        }
++        return;
++    }
+     if (g_snd.lastTraceSequence == g_snd.traceSequence && Sys_TryEnterCriticalSection(CRITSEC_SOUND_OCCLUSION))
+     {
+         SND_UpdateProximity();
+@@ -555,6 +580,9 @@
+         for (i = 0; i < SND_MAX_VOICES; ++i)
+         {
+             voice = &g_snd.voice[i];
++#ifdef BO1_LOCAL_MODULES
++            PlayerAudio::prepareListeners(i,g_snd.voiceAliasHash[i] && (voice->alias->flags&2));
++#endif
+             if (g_snd.voiceAliasHash[(int)(472 * i) / 472] && (voice->alias->flags & 2) >> 1)
+             {
+                 if (voice->firstPlaybackId == g_snd.occlusionTraces[i].id)
+@@ -614,6 +642,12 @@
+                 PROF_SCOPED("SND_LosOcclusionCmd");
+                 SND_LosOcclusionCmd();
+             }
++            else
++            {
++                Sys_EnterCriticalSection(CRITSEC_SOUND_OCCLUSION);
++                g_snd.lastTraceSequence=g_snd.traceSequence;
++                Sys_LeaveCriticalSection(CRITSEC_SOUND_OCCLUSION);
++            }
+         }
+         NET_Sleep(0xAu);
+     }

@@ -1,0 +1,189 @@
+--- a/src/ui_mp/ui_main_mp.cpp
++++ b/src/ui_mp/ui_main_mp.cpp
+@@ -1110,12 +1110,12 @@
+     float param[4]; // [esp+4Ch] [ebp-74h] BYREF
+     float lineColor[4]; // [esp+5Ch] [ebp-64h] BYREF
+     int totalItemTypes; // [esp+6Ch] [ebp-54h]
+-    int totalItems; // [esp+70h] [ebp-50h]
++    double totalItems;
+     int pieChartType; // [esp+74h] [ebp-4Ch]
+     float pt2[2]; // [esp+78h] [ebp-48h] BYREF
+     int i; // [esp+80h] [ebp-40h]
+     float pieColors[3][4]; // [esp+84h] [ebp-3Ch] BYREF
+-    int numItems[3]; // [esp+B4h] [ebp-Ch]
++    double numItems[3]{};
+ 
+     pieChartType = Dvar_GetInt(dvarName);
+     currIndex = 0;
+@@ -1141,13 +1141,16 @@
+     {
+         Bool = Dvar_GetBool("ui_showFriendsCombatRecord");
+         numItems[currIndex] = LiveCombatRecord_GetSortedItemData(startIndex, Bool, SORT_KEY);
+-        if (!numItems[currIndex])
++        if (!(numItems[currIndex] > 0 && numItems[currIndex] <= 4294967296.0))
+             break;
+         ++totalItemTypes;
+         totalItems += numItems[currIndex];
+         ++startIndex;
+         ++currIndex;
+     }
++    // A new profile has no pie slices. Avoid integer division by zero or
++    // painting a full pie for an empty history. Ratios below stay fractional.
++    if (!totalItemTypes) return;
+     pt1[0] = 0.0f;
+     pt1[1] = 0.0f;
+     pt2[0] = 0.0f;
+@@ -1360,23 +1363,24 @@
+                 dotColor[2] = red[2];
+                 dotColor[3] = red[3];
+             }
+-            if ( recentKDRatioValues[currIndex - 1] >= 1.0 )
++            // The final point has no next segment or preceding sample.
++            if (currIndex > 0)
+             {
+-                if ( maxKDRatioValue > 2.0 )
+-                    v9 = (float)(startpoint + halfHeight)
+-                         - (recentKDRatioValues[currIndex - 1] - 1.0) / (maxKDRatioValue - 1.0) * halfHeight;
++                if ( recentKDRatioValues[currIndex - 1] >= 1.0 )
++                {
++                    if ( maxKDRatioValue > 2.0 )
++                        v9 = (float)(startpoint + halfHeight)
++                             - (recentKDRatioValues[currIndex - 1] - 1.0) / (maxKDRatioValue - 1.0) * halfHeight;
++                    else
++                        v9 = startpoint + (2.0 - recentKDRatioValues[currIndex - 1]) * halfHeight;
++                    v10 = v9;
++                    nextY = v10;
++                }
+                 else
+-                    v9 = startpoint + (2.0 - recentKDRatioValues[currIndex - 1]) * halfHeight;
+-                v10 = v9;
+-                nextY = v10;
+-            }
+-            else
+-            {
+-                v8 = midpoint + (1.0 - recentKDRatioValues[currIndex - 1]) * halfHeight;
+-                nextY = v8;
+-            }
+-            if ( startIndex < numRecentValues - 1 )
+-            {
++                {
++                    v8 = midpoint + (1.0 - recentKDRatioValues[currIndex - 1]) * halfHeight;
++                    nextY = v8;
++                }
+                 pt1[0] = (float)((float)startIndex * separation) + rect->x;
+                 pt1[1] = currY;
+                 pt2[0] = (float)((float)(startIndex + 1) * separation) + rect->x;
+@@ -1437,7 +1441,7 @@
+     double SortedItemData; // st7
+     Material *v3; // eax
+     float barColorRed[4]; // [esp+28h] [ebp-74h] BYREF
+-    int maxEarnings; // [esp+38h] [ebp-64h]
++    double maxEarnings;
+     int recentEarnings[10]; // [esp+3Ch] [ebp-60h]
+     int numRecentValues; // [esp+64h] [ebp-38h]
+     float separation; // [esp+68h] [ebp-34h]
+@@ -1462,8 +1466,8 @@
+         SortedItemData = LiveCombatRecord_GetSortedItemData(currIndex, forFriend, PARAM1);
+         recentEarnings[currIndex] = (int)SortedItemData;
+         ++numRecentValues;
+-        if ( (int)abs(recentEarnings[currIndex]) > maxEarnings )
+-            maxEarnings = abs(recentEarnings[currIndex]);
++        const double magnitude = fabs(SortedItemData);
++        if (magnitude > maxEarnings) maxEarnings = magnitude;
+     }
+     if ( maxEarnings )
+     {
+@@ -1581,8 +1585,11 @@
+             LiveStats_GetIntPlayerStatByKey(controllerIndex, &redBarValue, MP_PLAYERSTATSKEY_CONTRACTS_PURCHASED);
+         }
+         NumContractsInProgress = LiveContracts_GetNumContractsInProgress(controllerIndex);
+-        redBarValue -= greenBarValue + NumContractsInProgress;
+-    }
++        const long long unfulfilled = static_cast<long long>(redBarValue) - greenBarValue - NumContractsInProgress;
++        redBarValue = unfulfilled <= 0 ? 0 : unfulfilled > 2147483647 ? 2147483647 : static_cast<int>(unfulfilled);
++    }
++    if (greenBarValue < 0) greenBarValue = 0;
++    if (redBarValue < 0) redBarValue = 0;
+     if ( greenBarValue < redBarValue )
+         v10 = redBarValue;
+     else
+@@ -1593,7 +1600,7 @@
+         firstDigit /= 10;
+         power *= 10;
+     }
+-    maxValue = (float)(power * (firstDigit + 1));
++    maxValue = static_cast<float>(power) * (firstDigit + 1);
+     greenBarWidth = (float)((float)((float)greenBarValue / maxValue) * rect->w) / 2.0;
+     redBarWidth = (float)((float)((float)redBarValue / maxValue) * rect->w) / 2.0;
+     green[0] = 0.42f;
+--- a/src/live/live_combatrecord.cpp
++++ b/src/live/live_combatrecord.cpp
+@@ -217,7 +217,7 @@
+ const char *gameTypeNames[16];
+ const char *__cdecl LiveCombatRecord_GetGameTypeName(unsigned int index)
+ {
+-    if ( index < 0x10 )
++    if (index < 16 && gameTypeNames[index])
+         return gameTypeNames[index];
+     else
+         return "";
+@@ -226,7 +226,7 @@
+ int gameTypeLbIndex[16];
+ int __cdecl LiveCombatRecord_GetGameTypeLbIndex(unsigned int index)
+ {
+-    if ( index < 0x10 )
++    if (index < 16 && gameTypeNames[index])
+         return gameTypeLbIndex[index];
+     else
+         return 0;
+@@ -268,25 +268,16 @@
+     const char *currGameTypeName; // [esp+Ch] [ebp-4h]
+ 
+     StringTable_GetAsset("mp/gametypesTable.csv", (XAssetHeader *)&gameTypesTable);
+-    if ( !gameTypesTable
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\live\\live_combatrecord.cpp",
+-                    1038,
+-                    0,
+-                    "%s",
+-                    "gameTypesTable") )
+-    {
+-        __debugbreak();
+-    }
++    memset(gameTypeNames, 0, sizeof gameTypeNames);
+     totalGametypeCount = 0;
+     currGameTypeLbIndex = 0;
+-    for ( currGameType = 0; currGameType < 16; ++currGameType )
++    for ( currGameType = 0; gameTypesTable && currGameType < 16; ++currGameType )
+     {
+         v0 = va("%d", currGameType);
+         currGameTypeName = StringTable_Lookup(gameTypesTable, 0, v0, 3);
+         v1 = va("%d", currGameType);
+         v2 = StringTable_Lookup(gameTypesTable, 0, v1, 5);
+-        currGameTypeLbIndex = atoi(v2);
++        currGameTypeLbIndex = v2 ? atoi(v2) : 0;
+         if ( currGameTypeName )
+         {
+             if ( *currGameTypeName )
+@@ -767,7 +758,9 @@
+         else
+             return *((unsigned int *)arg1 + 2) - *((unsigned int *)arg0 + 2);
+     }
+-    else if ( arg1[1] <= (float)(arg0[1] - 0.0000099999997) || (float)(arg0[1] + 0.0000099999997) <= arg1[1] )
++    // At large values the old epsilon rounded away, returning -1 for
++    // identical keys in both directions and violating qsort's contract.
++    else if (arg1[1] != arg0[1])
+     {
+         if ( arg1[1] <= arg0[1] )
+             return -1;
+@@ -827,7 +820,9 @@
+         else
+             return *((unsigned int *)arg1 + 2) - *((unsigned int *)arg0 + 2);
+     }
+-    else if ( arg1[1] <= (float)(arg0[1] - 0.0000099999997) || (float)(arg0[1] + 0.0000099999997) <= arg1[1] )
++    // At large values the old epsilon rounded away, returning -1 for
++    // identical keys in both directions and violating qsort's contract.
++    else if (arg1[1] != arg0[1])
+     {
+         if ( arg1[1] <= arg0[1] )
+             return -1;

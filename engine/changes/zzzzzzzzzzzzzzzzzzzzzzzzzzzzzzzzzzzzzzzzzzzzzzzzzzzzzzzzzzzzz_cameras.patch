@@ -1,0 +1,215 @@
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -448,8 +448,6 @@
+ #endif
+     AnglesToAxis(angles, view.viewaxis);
+     view.yaw = angles[1];
+-    SND_SetListener(N4_Slot(), player.clientNum, host->bgs.clientinfo[player.clientNum].team,
+-        view.vieworg, view.viewaxis);
+     std::memcpy(CG_GetLocalClientGlobals(N4_Slot())->predictedPlayerState.viewangles,
+         angles, sizeof(angles));
+     view.useScissorViewport = false;
+@@ -472,6 +470,9 @@
+     std::memset(&view.doubleVision, 0, sizeof(view.doubleVision));
+     std::memset(&view.saveScreenFx, 0, sizeof(view.saveScreenFx));
+     CL_SplitGuestApplyVision(&view);
++    const auto team = unsigned(player.clientNum)<ARRAY_COUNT(host->bgs.clientinfo)
++        ? host->bgs.clientinfo[player.clientNum].team : TEAM_FREE;
++    SND_SetListener(N4_Slot(), player.clientNum, team, view.vieworg, view.viewaxis);
+     const float adsFraction = CG_GetLocalClientGlobals(N4_Slot())->predictedPlayerState.fWeaponPosFrac;
+     CG_GetLocalClientGlobals(N4_Slot())->refdef = view;
+     if (!CG_SplitGuestDrawHud(&view))
+--- a/src/client/splitscreen_input.cpp
++++ b/src/client/splitscreen_input.cpp
+@@ -50,6 +50,13 @@
+ };
+ static SplitGuestInputState s_guestInputSlots[MAX_LOCAL_CLIENTS]{};
+ #define s_guestInput (s_guestInputSlots[N4_Slot()])
++#ifdef BO1_LOCAL_MODULES
++void CL_TestGuestPan(int slot,float degrees) {
++    if(N4_BackgroundTest() && slot>0 && slot<MAX_LOCAL_CLIENTS &&
++       s_guestInputSlots[slot].initialized)
++        s_guestInputSlots[slot].rawAngles[1]+=degrees;
++}
++#endif
+ struct SplitGuestWeaponRequest { bool valid = false; unsigned int weapon = 0; int time = 0; };
+ static SplitGuestWeaponRequest s_guestWeaponRequestSlots[MAX_LOCAL_CLIENTS]{};
+ #define s_guestWeaponRequest (s_guestWeaponRequestSlots[N4_Slot()])
+--- a/src/client/splitscreen_presentation.cpp
++++ b/src/client/splitscreen_presentation.cpp
+@@ -14,6 +14,7 @@
+ #include <cgame/cg_visionsets.h>
+ #include <cgame/cg_camera.h>
+ #include <bgame/bg_weapons.h>
++#include <bgame/bg_weapons_view.h>
+ #include <bgame/bg_weapons_def.h>
+ #include <EffectsCore/fx_update.h>
+ #include <EffectsCore/fx_shared_guest.h>
+@@ -306,6 +307,42 @@
+     game->frametime = host->frametime;
+     SplitGuestPrepareFx(game, view);
+     game->refdef = *view;
++#ifdef BO1_LOCAL_MODULES
++    // The shared renderer bypasses CG_CalcViewValues. Its first-person stage
++    // owns idle, ADS sway, walking bob and lean; never feed the result back to
++    // the command or prediction. Both input cameras already added eye height.
++    auto &ps=game->predictedPlayerState;
++    if (snapshot.ps.pm_type==0 && ps.pm_type==0 && !(ps.otherFlags&2) &&
++        !(ps.eFlags & (0x300|0x4000)) && !BG_UsingVehicleWeapon(&ps)
++#ifdef KISAK_SP
++        && !game->cameraData.useTagCamera
++#endif
++        ) {
++        const int weapon=BG_GetViewmodelWeaponIndex(&ps);
++        if (weapon>0 && unsigned(weapon)<BG_GetNumWeapons()) {
++            if (view->playerTeleported) {
++                game->weapIdleTime=0;
++                game->playerEntity.fLastIdleFactor=0;
++            }
++            game->fBobCycle=float(BG_GetBobCycle(&ps));
++            game->xyspeed=(ps.pm_flags&8) ?
++                (game->time-ps.jumpTime>=500?ps.velocity[2]:0.f) :
++                std::sqrt(ps.velocity[0]*ps.velocity[0]+ps.velocity[1]*ps.velocity[1]);
++            // Preserve guest shake and snapshot interpolation already applied.
++            AxisToAngles(view->viewaxis,game->refdefViewAngles);
++            game->refdef.vieworg[2]-=ps.viewHeightCurrent;
++#ifdef KISAK_SP
++            CG_OffsetFirstPersonView(N4_Slot(),game);
++#else
++            CG_OffsetFirstPersonView(game);
++#endif
++            std::memcpy(view->vieworg,game->refdef.vieworg,sizeof(view->vieworg));
++            AnglesToAxis(game->refdefViewAngles,view->viewaxis);
++            view->yaw=game->refdefViewAngles[1];
++            game->refdef=*view;
++        }
++    }
++#endif
+     SplitGuestProjection(game, view);
+     // These copy only vision values, never the host's ownership-bearing cg_s.
+     // The processed host refdef may already be monochrome/damaged; use the
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -1105,7 +1105,7 @@
+ }
+ 
+ #ifdef BO1_LOCAL_MODULES
+-namespace NexoSmaa { void tag(const GfxBackEndData *, int, int); }
++namespace NexoSmaa { void tag(const GfxBackEndData *, int, int, int); }
+ namespace NexoMotion {
+     bool enabled();
+     void tag(const GfxBackEndData *,int,unsigned);
+@@ -3903,18 +3903,22 @@
+     viewInfo = &frontEndDataOut->viewInfo[viewInfoIndex];
+     viewInfo->hasCmdBuf = viewInfoIndex == 0;
+ #ifdef BO1_LOCAL_MODULES
+-    NexoSmaa::tag(frontEndDataOut,viewInfoIndex,sharedGuestView?N4_Slot():0);
+-    unsigned motionCamera=unsigned(refdef->localClientNum);
+-    if (NexoMotion::enabled()) {
+-        if (R_Cinematic_IsStarted()) motionCamera|=0x80000000u;
++    // World geometry is owned by client 0. Temporal state belongs to the
++    // viewing seat and its current subject, including follow/killcam changes.
++    const int cameraSlot=sharedGuestView?N4_Slot():refdef->localClientNum;
++    unsigned motionCamera=unsigned(cameraSlot);
++    if (rgp.world && unsigned(cameraSlot)<MAX_LOCAL_CLIENTS) {
++        const auto *cgMotion=CG_GetLocalClientGlobals(cameraSlot);
++        if (cgMotion) {
++            const auto &ps=cgMotion->predictedPlayerState;
++            motionCamera|=((unsigned(ps.clientNum)&255u)<<4)|((unsigned(ps.stats[4])&65535u)<<12);
+ #ifdef KISAK_MP
+-        if (refdef->localClientNum>=0 && refdef->localClientNum<MAX_LOCAL_CLIENTS && rgp.world) {
+-            const auto *cgMotion=CG_GetLocalClientGlobals(refdef->localClientNum);
+-            if (cgMotion)
+-                motionCamera|=(unsigned(cgMotion->predictedPlayerState.clientNum)<<4)|(cgMotion->inKillCam?8u:0u);
+-        }
++            if(cgMotion->inKillCam)motionCamera|=8u;
+ #endif
+-    }
++        }
++    }
++    if (R_Cinematic_IsStarted())motionCamera|=0x40000000u;
++    NexoSmaa::tag(frontEndDataOut,viewInfoIndex,cameraSlot,int(motionCamera));
+     NexoMotion::tag(frontEndDataOut,viewInfoIndex,motionCamera);
+ #endif
+ 
+--- a/src/gfx_d3d/rb_draw3d.cpp
++++ b/src/gfx_d3d/rb_draw3d.cpp
+@@ -30,6 +30,21 @@
+ #include "filmic/pass.inl"
+ #endif
+ 
++static unsigned RB_SunSeat(const GfxViewInfo *v) {
++#ifdef BO1_LOCAL_MODULES
++    const auto *d=backEndData;
++    if (d && d->splitscreen && !v->isMissileCamera) {
++        const auto &opts=NexoSmaa::options[d==&s_backEndData[1]];
++        for (unsigned i=0;i<d->viewInfoCount && i<4;++i) if (v==&d->viewInfo[i]) {
++            const int seat=opts.slotAt(d->frameCount,i);
++            if (unsigned(seat)<4 && unsigned(seat)<gfxCfg.maxClientViews) return unsigned(seat);
++            break;
++        }
++    }
++#endif
++    return v->localClientNum;
++}
++
+ float r_cloudArea[4] = { 0.0, 0.0, 1.0e7, 0.0 };
+ 
+ const float (*__cdecl R_GetCloudArea())[4]
+@@ -258,7 +273,7 @@
+     R_SetRenderTarget(gfxCmdBufContext, viewInfo->sceneComposition.mainSceneMSAA);
+     R_BeginView(gfxCmdBufContext.source, &viewInfo->sceneDef, &viewInfo->cullViewInfo.viewParms);
+     R_SetViewportStruct(gfxCmdBufContext.source, &viewInfo->cullViewInfo.sceneViewport);
+-    RB_DrawSun(viewInfo->localClientNum);
++    RB_DrawSun(RB_SunSeat(viewInfo));
+     memcpy(gfxCmdBufState.refSamplerState, gfxCmdBufContext.state->refSamplerState, sizeof(gfxCmdBufState));
+     RB_EndSceneRendering(gfxCmdBufContext, &viewInfo->input, viewInfo);
+ }
+@@ -786,8 +801,11 @@
+     R_DrawDecal(viewInfo, &cmdBuf, 0);
+   }
+ #ifdef BO1_LOCAL_MODULES
+-    if (smaa.v && tess.indexCount) RB_EndTessSurface();
+-    smaa.complete(sample);
++    // Resolve the two geometry samples before once-only lighting and FX.
++    if (smaa.count==2) {
++      if (tess.indexCount) RB_EndTessSurface();
++      smaa.complete(sample,false);
++    }
+   }
+ #endif
+   if ( viewInfo->isRenderingFullScreen != isRenderingFullScreen
+@@ -806,9 +824,9 @@
+   R_SetRenderTarget(gfxCmdBufContext, viewInfo->sceneComposition.mainSceneMSAA);
+   R_BeginView(&gfxCmdBufSourceState, &viewInfo->sceneDef, &viewInfo->cullViewInfo.viewParms);
+   R_SetViewportStruct(&gfxCmdBufSourceState, &viewInfo->cullViewInfo.sceneViewport);
+-  RB_DrawSun(viewInfo->localClientNum);
++  RB_DrawSun(RB_SunSeat(viewInfo));
+   if ( RB_ShouldDrawCoronas() )
+-    RB_DrawCoronas(viewInfo->localClientNum);
++    RB_DrawCoronas(RB_SunSeat(viewInfo));
+   if ( !isMissileCam )
+     RB_DrawSuperFlareOccluders(viewInfo);
+   if ( dx.supportsIntZ && !viewInfo->isMissileCamera )
+@@ -890,6 +908,12 @@
+   if ( applyPostFX )
+     RB_StandardPostEffects(viewInfo);
+ #ifdef BO1_LOCAL_MODULES
++  // Include late lights, particles, alpha-tested geometry and color grading.
++  // This is the last scene write for this view. All HUD commands follow it.
++  if (smaa.v) {
++    if (tess.indexCount) RB_EndTessSurface();
++    smaa.complete(0,true);
++  }
+   if (smaa.restore) viewInfo->cullViewInfo.viewParms=smaa.original;
+ #endif
+   if ( !isRenderingFullScreen && !isMissileCam )
+@@ -1178,7 +1202,7 @@
+   RB_ApplyLatePostEffects(viewInfo);
+   R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_SCENE);
+   R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_SCENE);
+-  RB_DrawSunPostEffects(viewInfo->localClientNum, viewInfo->sunVisibility);
++  RB_DrawSunPostEffects(RB_SunSeat(viewInfo), viewInfo->sunVisibility);
+   memcpy(gfxCmdBufState.refSamplerState, gfxCmdBufState.refSamplerState, sizeof(gfxCmdBufState));
+ }
+ 

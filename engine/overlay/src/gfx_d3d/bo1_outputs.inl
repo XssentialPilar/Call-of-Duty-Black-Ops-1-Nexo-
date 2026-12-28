@@ -10,6 +10,7 @@
 #include <string>
 #include <cstdio>
 extern void BO1_RefreshOutput();
+extern void N4_Capture(IDirect3DSwapChain9 *, int);
 namespace PlayerDisplay {
 struct Display : Screen {
     HMONITOR monitor{};
@@ -437,6 +438,9 @@ static void capture(IDirect3DSurface9 *surface,int g,LONG id){
     snprintf(path,sizeof path,"output-%lu-%ld-%d.png",GetCurrentProcessId(),id,g);
     D3DXSaveSurfaceToFileA(path,D3DXIFF_PNG,surface,nullptr,nullptr);
 }
+// The raw back buffer can include unused pixels when the monitor aspect
+// differs. QA must read the same scaled primary surface the player sees.
+static bool capturePrimary(){return N4_BackgroundTest() && hostWidth && primary.chain;}
 static HRESULT present(){
     applyMove();
     HRESULT mainResult=D3D_OK;
@@ -477,6 +481,7 @@ static HRESULT present(){
                 if(FAILED(hr))hr=dx.device->StretchRect(source,src,dest,&fit,D3DTEXF_NONE);
             }
             if(SUCCEEDED(hr))capture(dest,g,id);
+            if(!g && SUCCEEDED(hr) && capturePrimary()) N4_Capture(o.chain,0);
             dest->Release();
             if(SUCCEEDED(hr))hr=o.chain->Present(nullptr,nullptr,nullptr,nullptr,0);
             if(id && simulation()){

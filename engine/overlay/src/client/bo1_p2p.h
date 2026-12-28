@@ -46,6 +46,10 @@ enum class Phase { Idle, Gathering, Code, Checking, Connected, Failed, Pass, Rec
 enum class AddressMode { Local, RouterOnly, Internet };
 enum class BridgeState { Off, Connecting, Unavailable, Listening, Relayed };
 BridgeState bridgeState();
+// Local privacy preference for future rooms. An active invitation pins its
+// route on both PCs until disconnect. A private guest inherits the host policy.
+void setBridgeOnly(bool enabled);
+bool bridgeOnly();
 unsigned relayCount();
 struct Routes {
     unsigned direct=0,turn=0,web=0,checking=0;
@@ -64,10 +68,11 @@ bool waitingForHost();
 bool pollGuestLink();
 bool contactGuest(const char *link,int capacity);
 bool pasteGuestLink(int capacity);
-enum class LinkIssue { None, Clipboard, Invalid, Multiple, WrongMode, NeedRoom, NeedGuest, Busy, Capacity, Duplicate, Transport };
+enum class LinkIssue { None, Clipboard, Version, Invalid, Multiple, WrongMode, NeedRoom, NeedGuest, Busy, Capacity, Duplicate, Transport, Privacy, BridgeUnavailable };
 LinkIssue linkIssue();
 const char *linkMessage(bool spanish);
 #ifdef NEXO_TEST_KEY
+bool testOtherRecipient(const char *text,char (&out)[maxCode]);
 bool testClipboard(const wchar_t *text,size_t length,char (&code)[maxCode]);
 #endif
 enum class Contact { Idle, Checking, Verifying, Failed, Previous };
@@ -90,6 +95,9 @@ bool unlimited();
 unsigned remaining();
 const char *roomCode();
 bool joinRoom(const char *link,bool stun);
+// Menu thread, shared guest only. A returned challenge is contact evidence,
+// never confirmation of a seat, session, or password.
+bool hostChallengeReceived();
 bool retryRoomRoute(unsigned remainingMs);
 bool pasteRoom(bool stun);
 bool copyRoom(unsigned expectedSequence=0);
@@ -119,6 +127,8 @@ void servicePaths(Endpoint remote, Dtls &tls);
 enum class Delivery { Payload, Discard, Heartbeat };
 Delivery verifiedRecord(Endpoint remote, const unsigned char *wire, unsigned size,
                         const unsigned char *plain, unsigned length, Dtls &tls);
+// Proof for the fixed-width pre-DTLS admission exchange only.
+bool admissionTag(Endpoint remote,const unsigned char *header,unsigned char *out);
 bool bindKey(Endpoint remote,unsigned char *key,size_t length);
 bool send(Endpoint remote,const unsigned char *data,size_t length);
 int receive(Endpoint &from,unsigned char *buffer,int capacity);
