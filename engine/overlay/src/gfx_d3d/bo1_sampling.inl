@@ -68,7 +68,8 @@ static constexpr int badgeSource=256;
 // Keep the source mip chain as a fallback for devices that cannot create
 // or lock a non-power-of-two texture. No device readback or frame passes.
 static IDirect3DTexture9 *bakeBadge(IDirect3DTexture9 *base,int side,int &changed) {
-    if(side<2 || side>badgeSource) return nullptr;
+    BadgeAA::Pass pass;
+    if(side<2 || side>badgeSource || !pass.prepare(side)) return nullptr;
     IDirect3DTexture9 *target=nullptr;
     if(FAILED(dx.device->CreateTexture(side,side,1,0,D3DFMT_A8R8G8B8,
             D3DPOOL_MANAGED,&target,nullptr)) || !target) return nullptr;
@@ -76,8 +77,8 @@ static IDirect3DTexture9 *bakeBadge(IDirect3DTexture9 *base,int side,int &change
     bool ok=false;
     if(SUCCEEDED(base->LockRect(0,&src,nullptr,D3DLOCK_READONLY))) {
         if(SUCCEEDED(target->LockRect(0,&dst,nullptr,0))) {
-            changed=BadgeAA::render(static_cast<const BadgeAA::Pixel*>(src.pBits),src.Pitch,
-                          badgeSource,static_cast<BadgeAA::Pixel*>(dst.pBits),dst.Pitch,side);
+            changed=pass.apply(static_cast<const BadgeAA::Pixel*>(src.pBits),src.Pitch,
+                          badgeSource,static_cast<BadgeAA::Pixel*>(dst.pBits),dst.Pitch);
             ok=SUCCEEDED(target->UnlockRect(0)) && changed>=0;
         }
         if(FAILED(base->UnlockRect(0))) ok=false;
@@ -248,7 +249,7 @@ static void halfSize(Pixel *src,int side,int height) {
             static_cast<unsigned char>((a+2)/4)};
     }
 }
-static Material *filtered(Filtered &entry,IDirect3DTexture9 *source,RECT sub,int side,int face) {
+static Material *filtered(Filtered &entry,IDirect3DTexture9 *source,RECT sub,int side,int face) try {
     if(!source || !dx.device || !rgp.whiteMaterial || !rgp.whiteMaterial->textureTable ||
        !rgp.whiteMaterial->textureTable[0].u.image) return nullptr;
     auto &i=entry.icon;
@@ -262,6 +263,7 @@ static Material *filtered(Filtered &entry,IDirect3DTexture9 *source,RECT sub,int
     entry.source=source;entry.section=sub;
     D3DSURFACE_DESC desc{};
     if(FAILED(source->GetLevelDesc(0,&desc)) || unsigned(sub.right)>desc.Width || unsigned(sub.bottom)>desc.Height) return nullptr;
+    std::vector<Pixel> pixels(w*h);
     IDirect3DSurface9 *s=nullptr,*tmp=nullptr;
     if(FAILED(source->GetSurfaceLevel(0,&s))) return nullptr;
     // Align the source for block-compressed surfaces. Only read the small
@@ -274,13 +276,12 @@ static Material *filtered(Filtered &entry,IDirect3DTexture9 *source,RECT sub,int
     OffsetRect(&sub,-crop.left,-crop.top);
     s->Release();
     if(FAILED(hr)) {if(tmp)tmp->Release();return nullptr;}
-    std::vector<Pixel> pixels(w*h);
     D3DLOCKED_RECT box{};
     hr=tmp->LockRect(&box,&sub,D3DLOCK_READONLY);
     if(SUCCEEDED(hr)) {
         for(int y=0;y<h;++y)
             memcpy(pixels.data()+y*w,static_cast<unsigned char*>(box.pBits)+box.Pitch*y,w*sizeof(Pixel));
-        tmp->UnlockRect();
+        hr=tmp->UnlockRect();
     }
     tmp->Release();
     if(FAILED(hr)) return nullptr;
@@ -317,6 +318,10 @@ static Material *filtered(Filtered &entry,IDirect3DTexture9 *source,RECT sub,int
         BO1_Trace(report);
     }
     return &i.material;
+} catch(const std::bad_alloc &) {
+    // No GPU references or locks span a scratch allocation. Keep the
+    // source key so later draws use the original without retrying.
+    return nullptr;
 }
 static bool padLetter(unsigned n) {return (n>=1 && n<=6) || (n>=14 && n<=23);}
 static Material *glyphHD(Font_s *font,const Glyph *g,unsigned letter) {

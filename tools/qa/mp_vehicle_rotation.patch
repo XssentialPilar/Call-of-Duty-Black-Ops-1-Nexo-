@@ -1,0 +1,100 @@
+diff --git a/src/physics/phys_main.cpp b/src/physics/phys_main.cpp
+--- a/src/physics/phys_main.cpp
++++ b/src/physics/phys_main.cpp
+@@ -3916,8 +3916,11 @@
+         G_BPM->g_phys_gjk_cache_system.shutdown();
+         G_BPM->g_bpei_database.purge_database();
+     }
++    extern bool MP_TestVehicleLifetime();
++    const bool vehicleQA = MP_TestVehicleLifetime();
+     Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
+     Sys_LeaveCriticalSection(CRITSECT_PHYSICS_UPDATE);
++    Com_Printf(15, "MP vehicle lifetime QA %s\n", vehicleQA ? "PASS" : "FAIL");
+     Com_Printf(15, "MP map physics retired bodies=%d brushes=%d vehicles=%d detached=%d\n",
+         released, brushes, vehicles, detached);
+ }
+diff --git a/src/vehicle/nitrous_vehicle.cpp b/src/vehicle/nitrous_vehicle.cpp
+--- a/src/vehicle/nitrous_vehicle.cpp
++++ b/src/vehicle/nitrous_vehicle.cpp
+@@ -3913,3 +3913,51 @@
+ //    }
+ //}
+
++
++#ifdef KISAK_MP
++// QA build only. Called after both peers have shut down under both physics locks.
++bool MP_TestVehicleLifetime()
++{
++    if (!g_rb_vehicle_list.empty()) return false;
++    constexpr int id = 41;
++    int bad = -1, detached = 0;
++    auto *vehicle = NitrousVehicle::add_vehicle(id);
++    if (!vehicle || vehicle->refcount != 1 || !MP_CheckVehicleBodies(bad)) return false;
++    for (int refs = 2; refs <= 5; ++refs)
++        if (NitrousVehicle::add_vehicle(id) != vehicle || vehicle->refcount != refs) return false;
++    for (int refs = 4; refs; --refs)
++    {
++        NitrousVehicle::remove_vehicle(vehicle);
++        if (g_rb_vehicle_list.m_list_count != 1 || vehicle->refcount != refs) return false;
++    }
++    NitrousVehicle::remove_vehicle(vehicle);
++    if (!g_rb_vehicle_list.empty()) return false;
++
++    auto *v = NitrousVehicle::add_vehicle(id);
++    auto *other = NitrousVehicle::add_vehicle(id + 1);
++    auto *user = Phys_CreateUserData(0);
++    auto *body = phys_sys::create_rigid_body(1);
++    if (!v || !other || !body || !user) return false;
++    v->m_flags &= ~1u;
++    v->m_phys_user_data = user;
++    user->vehicle = v;
++    user->body = body;
++    user->refcount = 1;
++    bool valid = MP_CheckVehicleBodies(bad);
++    user->vehicle = other;
++    valid = valid && !MP_CheckVehicleBodies(bad) && bad == id;
++    user->vehicle = v;
++    user->body = nullptr;
++    valid = valid && !MP_CheckVehicleBodies(bad);
++    phys_sys::destroy(body);
++    Phys_DestroyUserData(0, user);
++    // This handle used to point to a live node, now world zero is empty.
++    valid = valid && !MP_CheckVehicleBodies(bad);
++    const auto total = MP_RetireVehicles(detached);
++    valid = valid && total == 2 && detached == 1 && g_rb_vehicle_list.empty();
++    auto *fresh = NitrousVehicle::add_vehicle(id);
++    valid = valid && fresh && fresh->refcount == 1 && !fresh->m_phys_user_data;
++    NitrousVehicle::remove_vehicle(fresh);
++    return valid && g_rb_vehicle_list.empty() && MP_CheckVehicleBodies(bad);
++}
++#endif
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1736,7 +1736,7 @@
+             if(entered && !firstSpawn){
+                 firstSpawn=entered;
+                 if(rotate && std::getenv("NEXO_QA_RADIATION"))
+-                    Dvar_SetStringByName("sv_mapRotationCurrent",const_cast<char*>("map mp_radiation"));
++                    Dvar_SetStringByName("sv_mapRotationCurrent",const_cast<char*>("map mp_radiation map mp_mountain map mp_villa map mp_russianbase"));
+             }
+             static bool teamFrame=false, deathFrame=false;
+             if(!firstSpawn && !teamFrame && Named(name,"team_marinesopfor")) {
+@@ -1773,7 +1773,7 @@
+                 if(!rotate){step=101;when=now;return;}
+             }
+             if(rotate && results && !table && clients && clients[0].snap.valid &&
+-               clients[0].snap.ps.pm_type==0 && !Named(initial,Dvar_GetString("mapname"))) {
++               clients[0].snap.ps.pm_type==0 && Named("mp_russianbase",Dvar_GetString("mapname"))) {
+                 if(!secondSpawn)secondSpawn=now;
+                 static bool countdown=false;
+                 if(!countdown && now-secondSpawn>4500) {
+@@ -1786,7 +1786,7 @@
+                     step=101;when=now;return;
+                 }
+             }
+-            if(firstSpawn && now-firstSpawn>(rotate?185000u:115000u)) {
++            if(firstSpawn && now-firstSpawn>(rotate?550000u:115000u)) {
+                 BO1_CaptureMenu("mptimeout");
+                 N4_TestFailure("MP intermission timeout");
+                 step=101;when=now;return;

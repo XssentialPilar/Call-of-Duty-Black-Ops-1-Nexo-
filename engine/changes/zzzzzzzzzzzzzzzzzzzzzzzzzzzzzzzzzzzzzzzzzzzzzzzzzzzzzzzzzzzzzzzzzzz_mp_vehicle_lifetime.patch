@@ -1,0 +1,259 @@
+diff --git a/src/vehicle/nitrous_vehicle.cpp b/src/vehicle/nitrous_vehicle.cpp
+--- a/src/vehicle/nitrous_vehicle.cpp
++++ b/src/vehicle/nitrous_vehicle.cpp
+@@ -12,6 +12,9 @@
+ #include <physics/physpreset_load_obj.h>
+ #include <physics/phys_broad_phase.h>
+ #include <physics/physics_system.h>
++#ifdef KISAK_MP
++#include <physics/physics_system_internal.h>
++#endif
+ #include <bgame/bg_slidemove.h>
+ #include <physics/phys_util.h>
+ #include <clientscript/cscr_stringlist.h>
+@@ -2099,8 +2102,7 @@
+
+     if (id != -1)
+     {
+-#if defined(KISAK_SP) || defined(KISAK_64BIT)
+-        // Walk native nodes and fields; x86 pointer-word indices truncate on LP64.
++        // A client view adds one owner, not sizeof(NitrousVehicle) owners.
+         for (NitrousVehicle *existing : g_rb_vehicle_list)
+         {
+             if (existing->id == id)
+@@ -2109,19 +2111,6 @@
+                 return existing;
+             }
+         }
+-#else
+-        phys_free_list<NitrousVehicle> *i;
+-        for (i = (phys_free_list<NitrousVehicle> *)g_rb_vehicle_list.m_dummy_head.m_next_T_internal;
+-            &g_rb_vehicle_list != i;
+-            i = (phys_free_list<NitrousVehicle> *)i->m_dummy_head.m_next_T_internal)
+-        {
+-            if (i->m_ptr_list[244] == (NitrousVehicle *)id)
+-            {
+-                ++i->m_ptr_list[245];
+-                return (NitrousVehicle*)i->m_ptr_list;
+-            }
+-        }
+-#endif
+     }
+     //vehicle = phys_free_list<NitrousVehicle>::add(&g_rb_vehicle_list, 1, "phys_free_list error: out of memory.");
+     vehicle = g_rb_vehicle_list.add(1, "phys_free_list error: out of memory.");
+@@ -2213,15 +2202,120 @@
+     //}
+ }
+
++#ifdef KISAK_MP
++namespace
++{
++    // Compare handles with live nodes before following them. A released slot
++    // may already belong to another vehicle, even at the same address.
++    template<class T>
++    bool containsNode(phys_free_list<T> &list, const T *candidate)
++    {
++        for (const T *live : list)
++            if (live == candidate)
++                return true;
++        return false;
++    }
++
++    bool ownsChassis(const NitrousVehicle *vehicle)
++    {
++        if (!vehicle->m_phys_user_data || !g_physics_system)
++            return false;
++        for (auto *owner = physGlob.objects_by_world[0].m_first; owner; owner = owner->m_next_link)
++        {
++            if (owner == vehicle->m_phys_user_data)
++                return owner->vehicle == vehicle && owner->body &&
++                    containsNode(g_physics_system->m_list_rigid_body, owner->body);
++        }
++        return false;
++    }
++
++    bool validPath(const NitrousVehicle *vehicle)
++    {
++        const auto *path = vehicle->m_vpc;
++        return !path || (containsNode(g_physics_system->m_list_rbc_custom_path, path) &&
++            path->b1 == vehicle->m_phys_user_data->body &&
++            path->m_urb && path->m_urb == path->b2 &&
++            containsNode(g_physics_system->m_list_user_rigid_body, path->m_urb));
++    }
++
++    // At final release all client/server references have expired. Never
++    // destroy a body by a stale or recycled handle. The world owns its
++    // remaining objects and will retire them in Phys_EndMPMap.
++    bool releaseMPVehicle(NitrousVehicle *vehicle)
++    {
++        bool detached = false;
++        if (ownsChassis(vehicle))
++        {
++            if (!validPath(vehicle))
++            {
++                vehicle->m_vpc = nullptr;
++                detached = true;
++            }
++            vehicle->m_flags &= ~1u;
++            vehicle->pause_physics(true);
++        }
++        else
++        {
++            detached = vehicle->m_phys_user_data || vehicle->m_vpc || !(vehicle->m_flags & 1);
++        }
++        g_rb_vehicle_list.remove(vehicle);
++        return detached;
++    }
++}
++
++// Called under PHYSICS_UPDATE before any callbacks for this simulation step.
++// A newly created or intentionally paused vehicle has no chassis yet.
++bool MP_CheckVehicleBodies(int &badId)
++{
++    if (g_rb_vehicle_list.empty())
++        return true;
++    Sys_EnterCriticalSection(CRITSECT_PHYSICS);
++    bool ok = true;
++    for (const NitrousVehicle *vehicle : g_rb_vehicle_list)
++    {
++        if ((vehicle->m_flags & 1) && !vehicle->m_phys_user_data)
++            continue;
++        if (!ownsChassis(vehicle))
++        {
++            badId = vehicle->id;
++            ok = false;
++            break;
++        }
++    }
++    Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
++    return ok;
++}
++
++// Only for a full MP map teardown. Never release a shared vehicle when
++// just one local view disconnects. Both physics locks are held here.
++int MP_RetireVehicles(int &detached)
++{
++    int count = 0;
++    while (!g_rb_vehicle_list.empty())
++    {
++        auto *vehicle = *g_rb_vehicle_list.begin();
++        if (releaseMPVehicle(vehicle))
++            ++detached;
++        ++count;
++    }
++    return count;
++}
++#endif
++
+ void __cdecl NitrousVehicle::remove_vehicle(NitrousVehicle *const v)
+ {
+-    if ( !--v->refcount )
+-    {
+-        //NitrousVehicle::pause_physics(v, 1);
++#ifdef KISAK_MP
++    if (!v || !containsNode(g_rb_vehicle_list, v) || v->refcount <= 0)
++        return;
++    if (--v->refcount == 0)
++        releaseMPVehicle(v);
++#else
++    if (!--v->refcount)
++    {
+         v->pause_physics(true);
+-        //phys_free_list<NitrousVehicle>::remove(&g_rb_vehicle_list, v);
+         g_rb_vehicle_list.remove(v);
+     }
++#endif
+ }
+
+ void __cdecl NitrousVehicle::debug_render_all()
+@@ -3618,7 +3712,6 @@
+
+ void __cdecl G_ClearVehicleInputs()
+ {
+-#if defined(KISAK_SP) || defined(KISAK_64BIT)
+     if (g_rb_vehicle_list.m_list_count > 0)
+     {
+         PROF_SCOPED("G_ClearVehicleInputs");
+@@ -3636,30 +3729,6 @@
+         Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
+         Sys_LeaveCriticalSection(CRITSECT_PHYSICS_UPDATE);
+     }
+-#else
+-    phys_free_list<NitrousVehicle>::T_internal_base *i; // [esp+24h] [ebp-8h]
+-
+-    if ( g_rb_vehicle_list.m_list_count > 0 )
+-    {
+-        PROF_SCOPED("G_ClearVehicleInputs");
+-
+-        Sys_EnterCriticalSection(CRITSECT_PHYSICS_UPDATE);
+-        Sys_EnterCriticalSection(CRITSECT_PHYSICS);
+-        for ( i = g_rb_vehicle_list.m_dummy_head.m_next_T_internal;
+-                    &g_rb_vehicle_list != (phys_free_list<NitrousVehicle> *)i;
+-                    i = i->m_next_T_internal )
+-        {
+-            if ( i[70].m_next_T_internal
+-                && i[70].m_next_T_internal[43].m_prev_T_internal
+-                && VEH_GetSeatOccupantEntNum((gentity_s *)i[70].m_next_T_internal, 0) == 1023 )
+-            {
+-                memset(&i[100], 0, 0x34u);
+-            }
+-        }
+-        Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
+-        Sys_LeaveCriticalSection(CRITSECT_PHYSICS_UPDATE);
+-    }
+-#endif
+ }
+
+ void __cdecl CG_SetVehDriverInputs(int localClientNum, int vehEntNum, usercmd_s *cmd)
+diff --git a/src/physics/phys_main.cpp b/src/physics/phys_main.cpp
+--- a/src/physics/phys_main.cpp
++++ b/src/physics/phys_main.cpp
+@@ -3881,13 +3881,19 @@
+ int num_dynent_hits;
+
+ #ifdef KISAK_MP
++extern int MP_RetireVehicles(int &detached);
++extern bool MP_CheckVehicleBodies(int &badId);
++
+ // Once per full map teardown, after the client and server have both
+ // released their handles. A brush borrows its vertex array from the zone.
+ // A surviving body or warm start must not follow that array into a new map.
+ void Phys_EndMPMap()
+ {
+-    if(!physInited)return;
++    if (!physInited) return;
++    Sys_EnterCriticalSection(CRITSECT_PHYSICS_UPDATE);
+     Sys_EnterCriticalSection(CRITSECT_PHYSICS);
++    int detached = 0;
++    const int vehicles = MP_RetireVehicles(detached);
+     gImpulseCacheNum=0;
+     num_dynent_hits=0;
+     num_destructible_hits=0;
+@@ -3911,7 +3917,9 @@
+         G_BPM->g_bpei_database.purge_database();
+     }
+     Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
+-    Com_Printf(15,"MP map physics retired bodies=%d brushes=%d\n",released,brushes);
++    Sys_LeaveCriticalSection(CRITSECT_PHYSICS_UPDATE);
++    Com_Printf(15, "MP map physics retired bodies=%d brushes=%d vehicles=%d detached=%d\n",
++        released, brushes, vehicles, detached);
+ }
+ #endif
+ void __cdecl process_dynent_hits()
+@@ -3997,6 +4005,16 @@
+         debug_loop();
+         free_chull_lists();
+         Sys_EnterCriticalSection(CRITSECT_PHYSICS_UPDATE);
++#ifdef KISAK_MP
++        int badVehicle = -1;
++        if (!MP_CheckVehicleBodies(badVehicle))
++        {
++            // Do not continue a partial step or unwind with a lock held.
++            Sys_LeaveCriticalSection(CRITSECT_PHYSICS_UPDATE);
++            Com_Error(ERR_DROP, "Invalid vehicle physics state (entity %d)", badVehicle);
++            return;
++        }
++#endif
+         if (gravityChange)
+         {
+             Phys_Vec3ToNitrousVec(phys_gravity_dir->current.vector, &gravity_dir);

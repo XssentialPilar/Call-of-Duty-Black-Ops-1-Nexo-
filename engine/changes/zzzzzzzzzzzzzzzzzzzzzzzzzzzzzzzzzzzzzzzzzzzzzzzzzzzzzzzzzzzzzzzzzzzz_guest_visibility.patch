@@ -1,0 +1,102 @@
+diff --git a/src/gfx_d3d/r_scene.cpp b/src/gfx_d3d/r_scene.cpp
+--- a/src/gfx_d3d/r_scene.cpp
++++ b/src/gfx_d3d/r_scene.cpp
+@@ -9,6 +9,7 @@
+ #include <EffectsCore/fx_shared_guest.h>
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+ #include <vector>
++#include <new>
+ #include <client/splitscreen.h>
+ #include <algorithm>
+ #include <cgame/cg_weapons.h>
+@@ -3415,7 +3416,8 @@
+     NX_STALL_SCOPED("P2 world rendering");
+ #endif
+
+-    if (!rg.registered || r_norefresh->current.enabled || !rgp.world
++    if (!refdef || !frontEndDataOut || !rg.registered || !r_norefresh || r_norefresh->current.enabled
++        || !rgp.world || !rgp.world->models
+         || frontEndDataOut->viewInfoCount < 1 || frontEndDataOut->viewInfoCount >= 4)
+         return;
+     // All first-view workers must finish before their shared culling scratch
+@@ -3426,6 +3428,44 @@
+     const int guestSlot = N4_Slot();
+     if (guestSlot < 1 || guestSlot >= 4) return;
+     const unsigned output = frontEndDataOut->viewInfoCount;
++    // R_ClearScene saves the current visibility as the next frame's history.
++    // Restore the host's current and saved bytes after drawing the guest so
++    // neither camera inherits the other's occlusion/visibility decisions.
++    struct VisibilityHistory
++    {
++        const void *world = nullptr;
++        int serverId = 0, lastTime = 0, subject = -1;
++        float exposure = 0.0f;
++        GfxLodParms lod{};
++        std::vector<unsigned char> hostModels, hostSurfaces, hostPreviousModels, hostPreviousSurfaces;
++        std::vector<unsigned char> guestModels, guestSurfaces;
++    };
++    static VisibilityHistory histories[MAX_LOCAL_CLIENTS];
++    VisibilityHistory &history = histories[guestSlot];
++    const unsigned int modelCount = rgp.world->dpvs.smodelCount;
++    const unsigned int surfaceCount = rgp.world->models->surfaceCount;
++    const auto &vis = rgp.world->dpvs;
++    if ((modelCount && (!vis.smodelVisData[0] || !vis.smodelVisDataCameraSaved)) ||
++        (surfaceCount && (!vis.surfaceVisData[0] || !vis.surfaceVisDataCameraSaved)) ||
++        modelCount > history.hostModels.max_size() || surfaceCount > history.hostSurfaces.max_size())
++        return;
++    const bool reset = history.world != rgp.world || history.guestModels.size() != modelCount
++        || history.guestSurfaces.size() != surfaceCount || history.serverId != cls.serverId
++        || history.subject != guestEntity || refdef->playerTeleported || refdef->time < history.lastTime
++        || static_cast<long long>(refdef->time) - history.lastTime > 250;
++    // Prepare scratch before binding the guest camera, weapon or visibility
++    // data. An allocation failure must leave the host and other seats intact.
++    try
++    {
++        history.hostModels.resize(modelCount); history.hostPreviousModels.resize(modelCount);
++        history.hostSurfaces.resize(surfaceCount); history.hostPreviousSurfaces.resize(surfaceCount);
++        history.guestModels.resize(modelCount); history.guestSurfaces.resize(surfaceCount);
++    }
++    catch (const std::bad_alloc &)
++    {
++        history.world = nullptr;
++        return;
++    }
+     const auto hostLod = rg.lodParms;
+     const auto hostCorrected = rg.correctedLodParms[0];
+     float hostOrigin[3], hostDirection[3];
+@@ -3437,25 +3477,6 @@
+     // occluders, projection pointers and shadow planes after each pass.
+     static DpvsGlob hostDpvs;
+     hostDpvs = dpvsGlob;
+-    // R_ClearScene saves the current visibility as the next frame's history.
+-    // Restore the host's current and saved bytes after drawing the guest so
+-    // neither camera inherits the other's occlusion/visibility decisions.
+-    struct VisibilityHistory
+-    {
+-        const void *world = nullptr;
+-        int serverId = 0, lastTime = 0, subject = -1;
+-        float exposure = 0.0f;
+-        GfxLodParms lod{};
+-        std::vector<unsigned char> hostModels, hostSurfaces, hostPreviousModels, hostPreviousSurfaces;
+-        std::vector<unsigned char> guestModels, guestSurfaces;
+-    };
+-    static VisibilityHistory histories[MAX_LOCAL_CLIENTS];
+-    VisibilityHistory &history = histories[N4_Slot()];
+-    const unsigned int modelCount = rgp.world->dpvs.smodelCount;
+-    const unsigned int surfaceCount = rgp.world->models->surfaceCount;
+-    const bool reset = history.world != rgp.world || history.serverId != cls.serverId
+-        || history.subject != guestEntity || refdef->playerTeleported || refdef->time < history.lastTime
+-        || refdef->time - history.lastTime > 250;
+     history.world = rgp.world;
+     history.serverId = cls.serverId;
+     history.lastTime = refdef->time;
+@@ -3484,9 +3505,6 @@
+     refdef->exposure = history.exposure;
+     R_UpdateCameraExposure(refdef, reset);
+     history.exposure = refdef->exposure;
+-    history.hostModels.resize(modelCount); history.hostPreviousModels.resize(modelCount);
+-    history.hostSurfaces.resize(surfaceCount); history.hostPreviousSurfaces.resize(surfaceCount);
+-    history.guestModels.resize(modelCount); history.guestSurfaces.resize(surfaceCount);
+     if (reset)
+     {
+         std::fill(history.guestModels.begin(), history.guestModels.end(), 0);

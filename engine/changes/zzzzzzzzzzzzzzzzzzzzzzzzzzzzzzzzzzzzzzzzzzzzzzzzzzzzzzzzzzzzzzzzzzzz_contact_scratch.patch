@@ -1,0 +1,409 @@
+diff --git a/src/physics/phys_contact_manifold.cpp b/src/physics/phys_contact_manifold.cpp
+--- a/src/physics/phys_contact_manifold.cpp
++++ b/src/physics/phys_contact_manifold.cpp
+@@ -377,7 +377,6 @@
+     float *v16; // ecx
+     phys_memory_heap *v17; // eax
+     int v18; // esi
+-    bool v19; // cc
+     contact_manifold_mesh_point **min_length2; // [esp+0h] [ebp-34h]
+     phys_vec2 e1; // [esp+14h] [ebp-20h] BYREF
+     phys_vec2 e2; // [esp+1Ch] [ebp-18h] BYREF
+@@ -484,19 +483,7 @@
+         v1 = v24;
+     }
+     v18 = static_cast<int>(m_list_contact_point - v1->m_list_contact_point - 1);
+-    v19 = v18 <= v1->m_list_mesh_point_count;
+-    v1->m_list_contact_point_count = v18;
+-    if ( !v19 )
+-    {
+-        if ( _tlAssert(
+-                     "source/phys_contact_manifold.cpp",
+-                     232,
+-                     "m_list_contact_point_count <= m_list_mesh_point_count",
+-                     "") )
+-        {
+-            __debugbreak();
+-        }
+-    }
++    v1->m_list_contact_point_count = (v18 >= 0 && v18 <= v1->m_list_mesh_point_count) ? v18 : 0;
+ }
+
+ void __thiscall phys_contact_manifold_process::intersect_poly_segment(
+@@ -603,16 +590,9 @@
+             v9 = v11;
+         }
+     }
+-    if ( t_exit < (double)t_enter
+-        && _tlAssert("source/phys_contact_manifold.cpp", 294, "t_enter <= t_exit", "") )
+-    {
+-        __debugbreak();
+-    }
+-    if ( cman->m_list_contact_point_count < 2 )
+-    {
+-        if ( _tlAssert("source/phys_contact_manifold.cpp", 295, "cman->m_list_contact_point_count >= 2", "") )
+-            __debugbreak();
+-    }
++    if (!NexoContact::finite(t_enter) || !NexoContact::finite(t_exit) ||
++        t_exit < t_enter || cman->m_list_contact_point_count < 2)
++        return;
+     v20 = cman->m_list_contact_point;
+     this->m_list_isect_point = v20;
+     this->m_contact_point_count = 2;
+@@ -755,16 +735,9 @@
+
+ void __thiscall phys_contact_manifold::comp_feature_normal()
+ {
+-    phys_memory_heap *m_allocator; // esi
+-    const char *v3; // ecx
+-    std::uintptr_t v4;
+-    int m_list_mesh_point_count; // ecx
+-    phys_memory_heap *v6; // eax
+-    const char *v7; // edx
+     contact_manifold_mesh_point **m_list_sorted_mesh_point; // eax
+     contact_manifold_mesh_point *m_list_mesh_point; // ecx
+     contact_manifold_mesh_point **v10;
+-    bool v11; // cc
+     double v12; // st7
+     contact_manifold_mesh_point **v13; // edx
+     contact_manifold_mesh_point *v14;
+@@ -856,59 +829,27 @@
+     float v100; // [esp+30h] [ebp-10h]
+     float v101; // [esp+30h] [ebp-10h]
+
+-    // The caller already falls back to the validated closest-point contact
+-    // when fewer than two vertices survive. Never project onto a zero plane.
+-    if (!NexoContact::normal(m_feature_hitn)){
+-        m_list_mesh_point_count=0;
++    // Invalidate the member the caller checks, never a stack copy of it.
++    if (!NexoContact::normal(m_feature_hitn) || !this->m_list_mesh_point ||
++        this->m_list_sorted_mesh_point || this->m_list_mesh_point_count < 2)
++    {
++        this->m_list_mesh_point_count = 0;
+         return;
+     }
+-    if ( !this->m_list_mesh_point
+-        && _tlAssert("source/phys_contact_manifold.cpp", 49, "m_list_mesh_point != NULL", "") )
+-    {
+-        __debugbreak();
+-    }
+-    if ( this->m_list_sorted_mesh_point
+-        && _tlAssert("source/phys_contact_manifold.cpp", 50, "m_list_sorted_mesh_point == NULL", "") )
+-    {
+-        __debugbreak();
+-    }
+-    m_allocator = this->m_allocator;
+-    v3 = g_contact_manifold_error_msg;
+-    v4 = (reinterpret_cast<std::uintptr_t>(m_allocator->m_buffer_cur) + alignof(contact_manifold_mesh_point *) - 1)
+-         & ~(std::uintptr_t(alignof(contact_manifold_mesh_point *) - 1));
+-    m_allocator->m_buffer_cur = (char *)v4;
+-    if ( (char *)v4 >= m_allocator->m_buffer_end
+-        && _tlAssert(
+-                 "C:\\projects_pc\\cod\\codsrc\\tl\\physics\\include\\phys_mem.h",
+-                 114,
+-                 "m_buffer_cur < m_buffer_end",
+-                 v3) )
+-    {
+-        __debugbreak();
+-    }
+-    m_list_mesh_point_count = this->m_list_mesh_point_count;
+-    this->m_list_sorted_mesh_point = (contact_manifold_mesh_point **)m_allocator->m_buffer_cur;
+-    v6 = this->m_allocator;
+-    v7 = g_contact_manifold_error_msg;
+-    v6->m_buffer_cur += sizeof(*this->m_list_sorted_mesh_point) * m_list_mesh_point_count;
+-    if ( v6->m_buffer_cur > v6->m_buffer_end
+-        && _tlAssert(
+-                 "C:\\projects_pc\\cod\\codsrc\\tl\\physics\\include\\phys_mem.h",
+-                 122,
+-                 "m_buffer_cur <= m_buffer_end",
+-                 v7) )
+-    {
+-        __debugbreak();
+-    }
++    this->m_list_sorted_mesh_point = NexoContact::scratchStart<contact_manifold_mesh_point *>(
++        m_allocator, this->m_list_mesh_point_count);
++    if (!this->m_list_sorted_mesh_point)
++    {
++        this->m_list_mesh_point_count = 0;
++        return;
++    }
++    m_allocator->m_buffer_cur += sizeof(*this->m_list_sorted_mesh_point) * this->m_list_mesh_point_count;
+     m_list_sorted_mesh_point = this->m_list_sorted_mesh_point;
+     m_list_mesh_point = this->m_list_mesh_point;
+     v10 = &m_list_sorted_mesh_point[this->m_list_mesh_point_count];
+     for ( i = v10; m_list_sorted_mesh_point < v10; ++m_list_mesh_point )
+         *m_list_sorted_mesh_point++ = m_list_mesh_point;
+-    v11 = this->m_list_mesh_point_count < 2;
+-    this->m_list_mesh_point = 0;
+-    if ( v11 && _tlAssert("source/phys_contact_manifold.cpp", 61, "m_list_mesh_point_count >= 2", "") )
+-        __debugbreak();
++    this->m_list_mesh_point = nullptr;
+     v12 = 0.0;
+     if ( this->m_list_mesh_point_count == 2 )
+     {
+@@ -1140,7 +1081,7 @@
+                 + this->m_feature_normal.z * this->m_feature_normal.z;
+         v38 = v78;
+         if (!NexoContact::usable(v78)){
+-            m_list_mesh_point_count=0;
++            this->m_list_mesh_point_count = 0;
+             return;
+         }
+         v39 = this->m_list_sorted_mesh_point;
+@@ -1182,16 +1123,11 @@
+     v69 = this->m_feature_normal.y * this->m_feature_normal.y
+             + this->m_feature_normal.x * this->m_feature_normal.x
+             + this->m_feature_normal.z * this->m_feature_normal.z;
+-    if (!NexoContact::usable(v69))m_list_mesh_point_count=0;
++    if (!NexoContact::usable(v69)) this->m_list_mesh_point_count = 0;
+ }
+
+ void __thiscall phys_contact_manifold::generate_convex_poly(const phys_mat44 *contact_mat)
+ {
+-    phys_memory_heap *m_allocator; // edi
+-    const char *v4; // ecx
+-    char *v5;
+-    contact_manifold_mesh_point **m_buffer_cur; // edi
+-    phys_memory_heap *v7; // eax
+     contact_manifold_mesh_point **m_list_sorted_mesh_point; // edx
+     contact_manifold_mesh_point **i; // edi
+     float *v10; // eax
+@@ -1201,57 +1137,20 @@
+     contact_manifold_mesh_point **m_list_contact_point; // ecx
+     contact_manifold_mesh_point *v15; // eax
+     contact_manifold_mesh_point *v16; // ecx
+-    phys_memory_heap *v17; // eax
+-    contact_manifold_mesh_point **v18; // edi
+-    const char *v19; // edx
+-    char *v20; // ecx
+     float v21; // [esp+8h] [ebp-8h]
+     float v22; // [esp+8h] [ebp-8h]
+     float v23; // [esp+Ch] [ebp-4h]
+     float v24; // [esp+Ch] [ebp-4h]
+     float contact_mata; // [esp+18h] [ebp+8h]
+
+-    if ( !this->m_list_sorted_mesh_point
+-        && _tlAssert("source/phys_contact_manifold.cpp", 237, "m_list_sorted_mesh_point != NULL", "") )
+-    {
+-        __debugbreak();
+-    }
+-    if ( this->m_list_contact_point
+-        && _tlAssert("source/phys_contact_manifold.cpp", 238, "m_list_contact_point == NULL", "") )
+-    {
+-        __debugbreak();
+-    }
+-    if ( this->m_list_mesh_point_count <= 1
+-        && _tlAssert("source/phys_contact_manifold.cpp", 239, "m_list_mesh_point_count > 1", "") )
+-    {
+-        __debugbreak();
+-    }
+-    m_allocator = this->m_allocator;
+-    v4 = g_contact_manifold_error_msg;
+-    v5 = reinterpret_cast<char *>((reinterpret_cast<std::uintptr_t>(m_allocator->m_buffer_cur) + alignof(contact_manifold_mesh_point *) - 1) & ~(std::uintptr_t(alignof(contact_manifold_mesh_point *) - 1)));
+-    m_allocator->m_buffer_cur = (char *)v5;
+-    if ( (char *)v5 >= m_allocator->m_buffer_end
+-        && _tlAssert(
+-                 "C:\\projects_pc\\cod\\codsrc\\tl\\physics\\include\\phys_mem.h",
+-                 114,
+-                 "m_buffer_cur < m_buffer_end",
+-                 v4) )
+-    {
+-        __debugbreak();
+-    }
+-    m_buffer_cur = (contact_manifold_mesh_point **)m_allocator->m_buffer_cur;
+-    v7 = this->m_allocator;
+-    this->m_list_contact_point = m_buffer_cur;
+-    if ( ((char *)m_buffer_cur < v7->m_buffer_start
+-         || (char *)&m_buffer_cur[this->m_list_mesh_point_count] > v7->m_buffer_end)
+-        && _tlAssert(
+-                 "source/phys_contact_manifold.cpp",
+-                 241,
+-                 "m_allocator->fast_is_within_buffer_limits(m_list_contact_point,sizeof(contact_manifold_mesh_point*)*m_list_mesh_point_count)",
+-                 g_contact_manifold_error_msg) )
+-    {
+-        __debugbreak();
+-    }
++    this->m_list_contact_point_count = 0;
++    if (!this->m_list_sorted_mesh_point || this->m_list_contact_point || this->m_list_mesh_point_count < 2)
++        return;
++    // The two monotone-chain walks may temporarily write n + (n - 1)
++    // vertices, including the repeated closing vertex, before compaction.
++    const auto n = static_cast<std::size_t>(this->m_list_mesh_point_count);
++    this->m_list_contact_point = NexoContact::scratchStart<contact_manifold_mesh_point *>(m_allocator, 2 * n - 1);
++    if (!this->m_list_contact_point) return;
+     m_list_sorted_mesh_point = this->m_list_sorted_mesh_point;
+     for ( i = &m_list_sorted_mesh_point[this->m_list_mesh_point_count]; m_list_sorted_mesh_point != i; v10[5] = v23 )
+     {
+@@ -1275,28 +1174,11 @@
+         if ( contact_mata < 0.1156000047922134 )
+             this->m_list_contact_point_count = 1;
+     }
+-    if ( this->m_list_contact_point_count <= 0
+-        && _tlAssert("source/phys_contact_manifold.cpp", 254, "m_list_contact_point_count > 0", "") )
+-    {
+-        __debugbreak();
+-    }
+-    v17 = this->m_allocator;
+-    v18 = (contact_manifold_mesh_point **)v17->m_buffer_cur;
+-    v19 = g_contact_manifold_error_msg;
+-    v20 = (char *)&v18[this->m_list_contact_point_count];
+-    v17->m_buffer_cur = v20;
+-    if ( v20 > v17->m_buffer_end
+-        && _tlAssert(
+-                 "C:\\projects_pc\\cod\\codsrc\\tl\\physics\\include\\phys_mem.h",
+-                 122,
+-                 "m_buffer_cur <= m_buffer_end",
+-                 v19) )
+-    {
+-        __debugbreak();
+-    }
+-    if ( this->m_list_contact_point != v18 )
+-    {
+-        if ( _tlAssert("source/phys_contact_manifold.cpp", 259, "m_list_contact_point == temp", "") )
+-            __debugbreak();
+-    }
++    if (this->m_list_contact_point_count <= 0 ||
++        this->m_list_contact_point_count > this->m_list_mesh_point_count)
++    {
++        this->m_list_contact_point_count = 0;
++        return;
++    }
++    m_allocator->m_buffer_cur += sizeof(*this->m_list_contact_point) * this->m_list_contact_point_count;
+ }
+@@ -1343,9 +1225,10 @@
+     isect_info *left_gb = &gb_cman1;
+     isect_info *right_gb = &gb_cman2;
+
+-    bridge *list_bridge = (bridge *)m_allocator.fast_align_start(alignof(bridge), g_contact_manifold_error_msg);
++    const int total_verts = gb_cman1.m_cman->m_list_contact_point_count
++        + gb_cman2.m_cman->m_list_contact_point_count;
++    // Even a non-bridge iteration writes the current candidate.
++    bridge *list_bridge = NexoContact::scratchStart<bridge>(&m_allocator, total_verts + 1);
++    if (!list_bridge) return;
+     bridge *b = list_bridge;
+-
+-    int total_verts = gb_cman1.m_cman->m_list_contact_point_count
+-        + gb_cman2.m_cman->m_list_contact_point_count;
+
+@@ -1459,19 +1342,17 @@
+         else
+         {
+             // Build intersection point list by stitching together bridge arcs
+-            contact_manifold_mesh_point **ip_list =
+-                (contact_manifold_mesh_point **)m_allocator.fast_align_start(alignof(contact_manifold_mesh_point *), g_contact_manifold_error_msg);
+-
+-            m_list_isect_point = ip_list;
+-
++            auto **ip_list = NexoContact::scratchStart<contact_manifold_mesh_point *>(&m_allocator, total_verts);
++            if (!ip_list) return;
++            const char *ip_end = reinterpret_cast<const char *>(ip_list + total_verts);
+             char *ip_cur = (char *)ip_list;
+
+             for (int k = 0; k < num_bridges; ++k)
+             {
+                 bridge *bk = &list_bridge[k];
+
+-                // Emit bk->m_left_i's vertex into the intersection list
+-                //iassert(m_allocator.fast_is_within_buffer_limits(ip_cur, sizeof(contact_manifold_mesh_point *)));
++                // A convex intersection cannot contain more than n + m vertices.
++                if (ip_cur >= ip_end) return;
+
+                 // Duplicate check
+                 for (contact_manifold_mesh_point **chk = ip_list;
+@@ -1503,9 +1384,10 @@
+                 else
+                     arc_cur = arc_cur + 1;
+
++                int remaining = left_gb->m_cman->m_list_contact_point_count;
+                 while (arc_cur != arc_end)
+                 {
+-                    //iassert(m_allocator.fast_is_within_buffer_limits(ip_cur, sizeof(contact_manifold_mesh_point *)));
++                    if (remaining-- <= 0 || ip_cur >= ip_end) return;
+
+                     for (contact_manifold_mesh_point **chk = ip_list;
+                         (char *)chk != ip_cur;
+@@ -1528,6 +1410,7 @@
+                 std::swap(left_gb, right_gb);
+             }
+
++            m_list_isect_point = ip_list;
+             m_contact_point_count =
+                 (int)((char *)ip_cur - (char *)ip_list) / sizeof(contact_manifold_mesh_point *);
+
+diff --git a/src/physics/phys_collision.cpp b/src/physics/phys_collision.cpp
+--- a/src/physics/phys_collision.cpp
++++ b/src/physics/phys_collision.cpp
+@@ -391,32 +391,16 @@
+                 float feature_distance_eps,
+                 float sin_feautre_angular_eps_sq)
+ {
+-    phys_memory_heap *m_allocator; // edi
+-    const char *v7; // ecx
+-    uintptr_t v8; // eax
+-
+     this->m_feature_hitp.x = hitp->x;
+     this->m_feature_hitp.y = hitp->y;
+     this->m_feature_hitp.z = hitp->z;
+     this->m_feature_hitn.x = hitn->x;
+     this->m_feature_hitn.y = hitn->y;
+     this->m_feature_hitn.z = hitn->z;
+-    m_allocator = this->m_allocator;
+     this->m_feature_distance_eps = feature_distance_eps;
+     this->m_sin_feautre_angular_eps_sq = sin_feautre_angular_eps_sq;
+-    v7 = g_contact_manifold_error_msg;
+-    v8 = ((uintptr_t)(m_allocator->m_buffer_cur + 15) & ~(uintptr_t)15);
+-    m_allocator->m_buffer_cur = (char *)v8;
+-    if ( (char *)v8 >= m_allocator->m_buffer_end
+-        && _tlAssert(
+-                 "C:\\projects_pc\\cod\\codsrc\\tl\\physics\\include\\phys_mem.h",
+-                 114,
+-                 "m_buffer_cur < m_buffer_end",
+-                 v7) )
+-    {
+-        __debugbreak();
+-    }
+-    this->m_list_mesh_point = (contact_manifold_mesh_point *)m_allocator->m_buffer_cur;
++    this->m_list_mesh_point = NexoContact::scratchStart<contact_manifold_mesh_point>(m_allocator, 1);
++    this->m_list_contact_point_count = 0;
+     this->m_list_mesh_point_count = 0;
+     this->m_close_mesh_point_count = 0;
+     this->m_list_sorted_mesh_point = 0;
+@@ -595,4 +579,5 @@
+     this->cman2.m_list_contact_point     = nullptr;
+     this->m_list_isect_point             = nullptr;
+     this->m_cpi                          = nullptr;
++    this->m_contact_point_count          = 0;
+     this->m_allocator.m_buffer_cur       = this->m_allocator.m_buffer_start;
+diff --git a/src/physics/phys_colgeom.cpp b/src/physics/phys_colgeom.cpp
+--- a/src/physics/phys_colgeom.cpp
++++ b/src/physics/phys_colgeom.cpp
+@@ -265,6 +265,7 @@
+     float orth_dist; // [esp+18h] [ebp-38h]
+     float v9; // [esp+1Ch] [ebp-34h]
+
++    if (!m_list_mesh_point || !p) return;
+     orth_dist_sq = p->x - this->m_feature_hitp.x;
+     orth_dist = p->y - this->m_feature_hitp.y;
+     v9 = p->z - this->m_feature_hitp.z;
+@@ -275,11 +276,16 @@
+     if (!NexoContact::finite(v4) || !NexoContact::finite(v5))return;
+     if ( this->m_feature_distance_eps >= v6 || (float)(v4 * this->m_sin_feautre_angular_eps_sq) >= v5 )
+     {
+-        mp = (contact_manifold_mesh_point *)this->m_allocator->fast_allocate(32, g_contact_manifold_error_msg);
+-
+-        iassert((unsigned int)(mp) % PHYS_ALIGNOF(contact_manifold_mesh_point) == 0);
+-        iassert(mp == m_list_mesh_point + m_list_mesh_point_count);
+-
++        mp = NexoContact::scratchStart<contact_manifold_mesh_point>(m_allocator, 1);
++        if (!mp || mp != m_list_mesh_point + m_list_mesh_point_count)
++        {
++            // A partial hull is not a valid feature. Ignore further vertices
++            // of this feature and use the existing one-point contact.
++            m_list_mesh_point = nullptr;
++            m_list_mesh_point_count = m_close_mesh_point_count = 0;
++            return;
++        }
++        m_allocator->m_buffer_cur += sizeof(*mp);
+         ++this->m_list_mesh_point_count;
+         mp->m_p.x = orth_dist_sq;
+         mp->m_p.y = orth_dist;

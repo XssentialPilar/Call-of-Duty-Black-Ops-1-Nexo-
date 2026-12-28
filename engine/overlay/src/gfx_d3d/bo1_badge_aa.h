@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
+#include <new>
 
 // CPU filter for the small, static player badges only. All colours used
 // during reconstruction and edge blending are premultiplied BGRA, 0..255.
@@ -58,9 +59,7 @@ inline float area(float a,float b) {
     const float positive=(std::max)(a,b);
     return .5f*positive*positive/std::fabs(a-b);
 }
-inline int smooth(const Sample *in,int n,Pixel *dst,int pitch) {
-    std::vector<Edge> edges(n*n);
-    std::vector<Blend> blends(n*n);
+inline int smooth(const Sample *in,int n,Pixel *dst,int pitch,Edge *edges,Blend *blends) {
     const int stride[2]={1,n};
     // 1. Compare both the silhouette and luminance inside the badge.
     // The sign distinguishes opposite sides of narrow strokes.
@@ -127,12 +126,37 @@ inline int smooth(const Sample *in,int n,Pixel *dst,int pitch) {
     }
     return changed;
 }
+// Allocate once per badge before locking any D3D surface. Each pass
+// accumulates into freshly zeroed samples and edge weights.
+class Pass {
+    std::vector<Sample> samples;
+    std::vector<Edge> edges;
+    std::vector<Blend> blends;
+    int side=0;
+public:
+    bool prepare(int n) try {
+        if(n<2 || n>1024) return false;
+        samples.assign(n*n,Sample{});
+        edges.assign(n*n,Edge{});
+        blends.assign(n*n,Blend{});
+        side=n;
+        return true;
+    } catch(const std::bad_alloc &) {
+        side=0;
+        return false;
+    }
+    int apply(const Pixel *src,int srcPitch,int source,Pixel *dst,int dstPitch) {
+        const int n=side;
+        side=0;
+        if(!src || !dst || source<2 || source>1024 || n<2 || n>source ||
+           srcPitch<4*source || dstPitch<4*n) return -1;
+        integrate(src,srcPitch,source,n,samples.data());
+        return smooth(samples.data(),n,dst,dstPitch,edges.data(),blends.data());
+    }
+};
 inline int render(const Pixel *src,int srcPitch,int source,Pixel *dst,int dstPitch,int n) {
-    if(!src || !dst || source<2 || source>1024 || n<2 || n>source ||
-       srcPitch<4*source || dstPitch<4*n) return -1;
-    std::vector<Sample> samples(n*n);
-    integrate(src,srcPitch,source,n,samples.data());
-    return smooth(samples.data(),n,dst,dstPitch);
+    Pass pass;
+    return n<=source && pass.prepare(n) ? pass.apply(src,srcPitch,source,dst,dstPitch) : -1;
 }
 
 // Work in real framebuffer pixels after the game's aspect/viewport transform.

@@ -1,0 +1,207 @@
+diff --git a/src/vehicle/nitrous_vehicle.cpp b/src/vehicle/nitrous_vehicle.cpp
+--- a/src/vehicle/nitrous_vehicle.cpp
++++ b/src/vehicle/nitrous_vehicle.cpp
+@@ -426,7 +426,6 @@
+     float vel[3]; // [esp+34h] [ebp-7Ch] BYREF
+     const VehicleParameter *m_parameter; // [esp+40h] [ebp-70h]
+     PhysPreset physPreset; // [esp+44h] [ebp-6Ch] BYREF
+-    int m_flags; // [esp+9Ch] [ebp-14h]
+     NitrousVehicle *thisa; // [esp+A0h] [ebp-10h]
+     //_UNKNOWN *v22[2]; // [esp+A4h] [ebp-Ch] BYREF
+     //int vars0; // [esp+B0h] [ebp+0h]
+@@ -436,8 +435,10 @@
+     thisa = this;
+     if ((this->m_flags & 1) != 0)
+     {
+-        thisa->m_flags &= ~1u;
+-        m_flags = thisa->m_flags;
++        // Keep the vehicle paused until the chassis exists. An exhausted
++        // physics pool can recover on a later simulation step.
++        if (!thisa->m_parameter || !thisa->m_vehicle_info || !thisa->m_xmodel)
++            return;
+         physPreset.bounce = 0.3f;
+         physPreset.bulletForceScale = 1.0f;
+         physPreset.explosiveForceScale = 1.0f;
+@@ -466,6 +467,8 @@
+             1,
+             0,
+             0);
++        if (!gjk_geom_list.m_first_geom)
++            return;
+         v2 = Phys_ObjCreateNitrousVehicle(
+             thisa->m_origin,
+             thisa->m_angles,
+@@ -473,8 +476,11 @@
+             thisa->m_parameter->m_mass_center_offset,
+             &physPreset,
+             &gjk_geom_list);
++        if (!v2)
++            return;
+         thisa->m_phys_user_data = v2;
+-        thisa->m_phys_user_data->vehicle = thisa;
++        v2->vehicle = thisa;
++        thisa->m_flags &= ~1u;
+         if ( thisa->m_phys_user_data->m_bpb->is_bpi() )
+         {
+             //bpi = broad_phase_base::get_bpi(thisa->m_phys_user_data->m_bpb);
+@@ -1540,6 +1546,8 @@
+     //v33[1] = retaddr;
+     NitrousVehicle::_update_pause();
+     this->m_notify_flags = 0;
++    if (!this->m_phys_user_data)
++        return;
+     //NitrousVehicleController::UpdateControls(&this->mVehicleController, COERCE_FLOAT(v33), this, delta_t);
+     this->mVehicleController.UpdateControls(this, delta_t);
+ #ifndef KISAK_SP
+@@ -2114,7 +2122,9 @@
+     }
+     //vehicle = phys_free_list<NitrousVehicle>::add(&g_rb_vehicle_list, 1, "phys_free_list error: out of memory.");
+     vehicle = g_rb_vehicle_list.add(1, "phys_free_list error: out of memory.");
+-    if ((!vehicle || vehicle->refcount)
++    if (!vehicle)
++        return nullptr;
++    if (vehicle->refcount
+         && _tlAssert(
+             "C:\\projects_pc\\cod\\codsrc\\src\\vehicle\\nitrous_vehicle.cpp",
+             1553,
+@@ -2202,7 +2212,6 @@
+     //}
+ }
+
+-#ifdef KISAK_MP
+ namespace
+ {
+     // Compare handles with live nodes before following them. A released slot
+@@ -2215,7 +2224,11 @@
+                 return true;
+         return false;
+     }
+-
++}
++
++#ifdef KISAK_MP
++namespace
++{
+     bool ownsChassis(const NitrousVehicle *vehicle)
+     {
+         if (!vehicle->m_phys_user_data || !g_physics_system)
+@@ -2304,17 +2317,15 @@
+
+ void __cdecl NitrousVehicle::remove_vehicle(NitrousVehicle *const v)
+ {
+-#ifdef KISAK_MP
+     if (!v || !containsNode(g_rb_vehicle_list, v) || v->refcount <= 0)
+         return;
+-    if (--v->refcount == 0)
+-        releaseMPVehicle(v);
++    if (--v->refcount != 0)
++        return;
++#ifdef KISAK_MP
++    releaseMPVehicle(v);
+ #else
+-    if (!--v->refcount)
+-    {
+-        v->pause_physics(true);
+-        g_rb_vehicle_list.remove(v);
+-    }
++    v->pause_physics(true);
++    g_rb_vehicle_list.remove(v);
+ #endif
+ }
+
+@@ -3671,9 +3682,16 @@
+                 if ( svs.clients[ent->s.clientNum].header.vehicle.inVehicle )
+                 {
+                     Sys_EnterCriticalSection(CRITSECT_PHYSICS);
+-                    mat = &self->scr_vehicle->nitrousVehicle->m_phys_user_data->body->m_mat;
+-                    velocity = &self->scr_vehicle->nitrousVehicle->m_phys_user_data->body->m_t_vel;
+-                    aVelocity = &self->scr_vehicle->nitrousVehicle->m_phys_user_data->body->m_a_vel;
++                    // Driver input may arrive before the first physics tick.
++                    auto *data = nitrousVehicle->m_phys_user_data;
++                    if (!data || !data->body)
++                    {
++                        Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
++                        return;
++                    }
++                    mat = &data->body->m_mat;
++                    velocity = &data->body->m_t_vel;
++                    aVelocity = &data->body->m_a_vel;
+                     Phys_NitrousVecToVec3(&mat->w, localPos);
+                     origin = svs.clients[ent->s.clientNum].header.vehicle.origin;
+                     currentOriginError[0] = localPos[0] - *origin;
+diff --git a/src/game_mp/g_checkpoint_stage_sp.cpp b/src/game_mp/g_checkpoint_stage_sp.cpp
+--- a/src/game_mp/g_checkpoint_stage_sp.cpp
++++ b/src/game_mp/g_checkpoint_stage_sp.cpp
+@@ -10,6 +10,7 @@
+ #include <xanim/xanim.h>
+ #include <memory>
+ #include <algorithm>
++#include <iterator>
+ #include <vehicle/nitrous_vehicle.h>
+ #include "g_utils_mp.h"
+ #include "g_anim_commands_sp.h"
+@@ -114,6 +115,28 @@
+             if(entity.actor&&entity.actor->ent!=&entity)throw std::runtime_error("staged actor/entity ownership mismatch");
+             if(entity.sentient&&entity.sentient->ent!=&entity)throw std::runtime_error("staged sentient/entity ownership mismatch");
+         }
++        // Reject incomplete ownership graphs before touching the live world.
++        // Only vehicles with a native physics handle have a group 10 record.
++        std::vector<bool> restored(catalog.size(),false);
++        for(const auto& record:worldRecords)if(record.group==10){
++            if(!record.resource || record.resource>catalog.size())
++                throw std::runtime_error("checkpoint vehicle physics resource missing");
++            const auto& desc=catalog[record.resource-1];
++            if(desc.owner!=ResourceOwner::NitrousVehicle || desc.slot!=record.slot)
++                throw std::runtime_error("checkpoint vehicle physics slot mismatch");
++            const auto* vehicle=static_cast<const scr_vehicle_s*>(stage->world->Pool(ResourceOwner::Vehicle,record.slot));
++            if(vehicle->nitrousVehicle!=stage->refs.Resolve(ResourceKind::NitrousVehicle,record.resource)
++                || static_cast<unsigned>(vehicle->infoIdx)>=std::size(bg_vehicleInfos)
++                || static_cast<unsigned>(vehicle->entNum)>=static_cast<unsigned>(nativeLevel.num_entities))
++                throw std::runtime_error("invalid checkpoint vehicle owner or definition");
++            const auto& entity=stage->entities[vehicle->entNum];
++            if(!entity.r.inuse || entity.scr_vehicle!=vehicle)
++                throw std::runtime_error("checkpoint vehicle/entity ownership mismatch");
++            restored[record.resource-1]=true;
++        }
++        for(unsigned i=0;i<catalog.size();++i)
++            if(catalog[i].owner==ResourceOwner::NitrousVehicle && !restored[i])
++                throw std::runtime_error("checkpoint vehicle physics state missing");
+         return stage;
+ }
+ std::unique_ptr<checkpoint::Resources> liveReferences;
+diff --git a/src/game_mp/g_checkpoint_world_sp.cpp b/src/game_mp/g_checkpoint_world_sp.cpp
+--- a/src/game_mp/g_checkpoint_world_sp.cpp
++++ b/src/game_mp/g_checkpoint_world_sp.cpp
+@@ -223,7 +223,13 @@
+         case 13:SoundNotifyFields(reader,impl_->sounds[record.slot]);break;
+         case 12:CorpseFields(reader,impl_->corpses[record.slot]);break;
+         case 11:G_CheckpointApplyAnimCommands_SP(record.bytes,{},false);continue;
+-        case 10:{SavedNitrous saved;NitroStateFields(reader,saved);break;}
++        case 10:{
++            SavedNitrous saved;NitroStateFields(reader,saved);
++            // Restoring scalar fields must never mark a missing chassis active.
++            if(!saved.active && !(saved.value.m_flags&1))
++                throw std::runtime_error("active checkpoint vehicle has no physics state");
++            break;
++        }
+         default:throw std::runtime_error("unsupported checkpoint staged world record");
+         }
+         reader.Finish();
+@@ -304,9 +310,16 @@
+ }
+ void G_CheckpointRebuildVehicles_SP(const std::vector<checkpoint::NativeRecord>& records,checkpoint::Resources& refs){
+     for(const auto& record:records)if(record.group==10){auto& vehicle=level.vehicles[record.slot];auto* native=vehicle.nitrousVehicle;
++        const auto* model=Com_GetServerDObj(vehicle.entNum);
++        if(!native || !model || !model->numModels || !model->localModels || !model->localModels[0])
++            throw std::runtime_error("checkpoint vehicle model or owner unavailable");
+         const auto* info=BG_GetVehicleInfo(vehicle.infoIdx);native->init(&g_entities[vehicle.entNum],&info->nitrousVehParams);
+         SavedNitrous saved;checkpoint::FieldReader reader(record.bytes,refs);NitroStateFields(reader,saved);reader.Finish();
+-        if(saved.active)native->unpause_physics();
++        if(saved.active){
++            native->unpause_physics();
++            if(!native->m_phys_user_data || !native->m_phys_user_data->body)
++                throw std::runtime_error("checkpoint vehicle chassis allocation failed");
++        }
+         std::vector<std::uint8_t> scalar;checkpoint::FieldWriter writer(scalar,refs);NitroFields(writer,saved.value);checkpoint::FieldReader nr(scalar,refs);NitroFields(nr,*native);nr.Finish();
+         if(saved.active){float quat[4];AxisToQuat(saved.body.rotation,quat);auto id=reinterpret_cast<std::intptr_t>(native->m_phys_user_data);Phys_ObjSetOrientation(id,saved.body.position,quat);Phys_ObjSetVelocity(id,saved.body.velocity);Phys_ObjSetAngularVelocityRaw(id,saved.body.angVelocity);}
+         if(saved.path){native->start_path((saved.value.m_flags&0x100)?1:0);if(native->m_vpc)path_constraint_update(native->m_vpc,&g_entities[vehicle.entNum]);}

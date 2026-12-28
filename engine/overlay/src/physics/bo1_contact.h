@@ -1,11 +1,28 @@
 #pragma once
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
 // GJK uses float squared distances, not just finite coordinates. This check
 // must survive fast-math and x87 excess precision in the collision units.
 namespace NexoContact {
+// This arena is shared by two features, their hulls and the intersection.
+// Check space before advancing the cursor. Callers commit only the portion
+// they used, so a rejected polygon cannot invalidate the closest-point path.
+template<class T, class Heap>
+inline T *scratchStart(Heap *heap, std::size_t count) noexcept {
+    if (!heap || !heap->m_buffer_start || !count) return nullptr;
+    const auto begin = reinterpret_cast<std::uintptr_t>(heap->m_buffer_start);
+    const auto cur = reinterpret_cast<std::uintptr_t>(heap->m_buffer_cur);
+    const auto end = reinterpret_cast<std::uintptr_t>(heap->m_buffer_end);
+    if (cur < begin || cur > end) return nullptr;
+    const auto padding = (std::uintptr_t(0) - cur) & (alignof(T) - 1);
+    if (padding > end - cur || count > (end - cur - padding) / sizeof(T)) return nullptr;
+    heap->m_buffer_cur += padding;
+    return reinterpret_cast<T *>(heap->m_buffer_cur);
+}
+
 inline bool finite(float x) {
     std::uint32_t bits;
     std::memcpy(&bits,&x,sizeof bits);
