@@ -4,20 +4,21 @@
 
 Juega **Call of Duty: Black Ops (2010)** en pantalla dividida, por LAN o en una sala privada de NEXO Online P2P. Necesitas tu propia copia funcional del juego para PC y los mapas que quieras usar. La campaña es para un solo jugador.
 
-**[Descargar instalador](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12.exe)** · [ZIP manual](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12-Manual.zip) · [Sumas SHA-256](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/SHA256SUMS.txt)
+**[Descargar instalador](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12.exe)** · [SHA-256 del instalador](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/SHA256SUMS.txt)
+
+[![NEXO BO1 1.3.12 · Nuketown y Kino der Toten](media/v1312/nexo-1.3.12-gameplay.png)](media/v1312/nexo-1.3.12-gameplay.png)
 
 ## Instalar o actualizar
 
 1. Cierra el juego. Respalda la carpeta completa `%LOCALAPPDATA%\BO1 Local` y conserva el perfil de Windows. La protección de partidas y estadísticas puede requerir la misma cuenta y el mismo equipo.
-2. Descarga **un solo paquete** y `SHA256SUMS.txt`. En PowerShell, usa `Get-FileHash -Algorithm SHA256` seguido del nombre del archivo descargado. Compara el resultado con la línea correspondiente en `SHA256SUMS.txt`. Si difieren, detente y vuelve a descargar el paquete.
-3. **Con el instalador**, elige **Español** y pulsa **Seleccionar ejecutable…**. Busca `BlackOps.exe` en el selector de Windows y verifica la ruta antes de pulsar **Instalar NEXO**. En una biblioteca de Steam, inicia `NexoBO1.exe` desde la carpeta del juego. En las demás instalaciones compatibles, usa tu acceso directo habitual.
-4. **Si elegiste el ZIP en su lugar**, extrae `NEXO-BO1.exe` y la carpeta completa `NexoBO1` junto al `BlackOps.exe` original en una copia limpia. Abre `NEXO-BO1.exe`. No reemplaces el ejecutable original ni mezcles el ZIP con una instalación administrada por el instalador.
+2. Descarga `Nexo-BO1-1.3.12.exe` y `SHA256SUMS.txt`. Abre PowerShell en la carpeta de descargas y ejecuta `Get-FileHash -Algorithm SHA256 -LiteralPath .\Nexo-BO1-1.3.12.exe`. Compara el valor de `Hash` con el de `SHA256SUMS.txt`. Si difieren, detente y vuelve a descargar el instalador.
+3. Abre el instalador, elige **Español** y pulsa **Seleccionar ejecutable…**. Busca `BlackOps.exe` en el selector de Windows y verifica la ruta antes de pulsar **Instalar NEXO**. En una biblioteca de Steam, inicia `NexoBO1.exe` desde la carpeta del juego. En las demás instalaciones compatibles, usa tu acceso directo habitual.
 
 **Para jugar en red, todos deben usar 1.3.12.** Crea una sala nueva y comparte otro enlace después de actualizar. Las invitaciones y salas LAN de versiones anteriores son incompatibles, incluso al entrar por IP.
 
 [![Instalador en español con la opción de seleccionar el ejecutable](media/v1312/es.png)](media/v1312/es.png)
 
-Para reparar o restaurar una copia instalada con el programa, ciérrala y vuelve a seleccionar la misma ruta desde la misma cuenta de Windows. **Reparar** comprueba los archivos y reemplaza los que falten o estén dañados. **Restaurar** recupera la copia de respaldo correspondiente. [Detalles de instalación](install.md).
+Para reparar o restaurar el juego, ciérralo y abre el instalador desde la misma cuenta de Windows. Selecciona la misma ruta. **Reparar** comprueba los archivos y reemplaza los que falten o estén dañados. **Restaurar** recupera la copia de respaldo correspondiente. [Detalles de instalación](install.md).
 
 ## Pantalla dividida
 
@@ -61,7 +62,7 @@ El primer intento dura hasta 30 segundos. Si el anfitrión no responde, el segun
 
 ### Privacidad y TURN opcional
 
-**Automatic** permite conexión directa, el puente itty.ws y un retransmisor TURN si ya tienes acceso autorizado. Cada conexión se evalúa por separado. Una ruta directa puede revelar tu dirección al otro extremo. Si usas TURN, configura los datos del proveedor en **TURN…** en el instalador. El paquete no incluye una cuenta.
+**Automatic** permite conexión directa, el puente itty.ws y un retransmisor TURN si ya tienes acceso autorizado. Cada conexión se evalúa por separado. Una ruta directa puede revelar tu dirección al otro extremo. Si usas TURN, configura los datos del proveedor en **TURN…** en el instalador. NEXO no incluye una cuenta TURN.
 
 Si prefieres evitar la ruta directa, elijan **Settings → Player → Online Route → Bridge Only** en ambas PC antes de crear el enlace. El puente ve las direcciones y metadatos del tráfico. Si falla, esta opción no pasa a una conexión directa. Los servicios externos pueden imponer límites. Mantén el enlace en privado y envía la contraseña por separado. [Más sobre conexión y privacidad](play.md#network-options-and-privacy).
 

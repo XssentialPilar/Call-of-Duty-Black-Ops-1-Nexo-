@@ -6,7 +6,7 @@
 2. Comprueba el SHA-256 del instalador con `Get-FileHash .\Nexo-BO1-1.3.12.exe` y compáralo con `SHA256SUMS.txt` obtenido por un canal de confianza. Selecciona el ejecutable de tu copia de BO1 en el selector de Windows. La cabecera usa una captura del juego.
 3. Para LAN u Online, instala esta misma compilación en cada PC. Crea una sala nueva y comparte una invitación nueva en privado. Los enlaces de versiones anteriores no sirven. El anfitrión y los invitados deben coincidir en modo y mapa.
 
-También puedes usar el ZIP manual si ya tienes las dependencias de Windows del juego. Verifica su SHA-256, extráelo en una carpeta vacía y copia únicamente `NEXO-BO1.exe` y `NexoBO1` junto a tu `BlackOps.exe` original. Inicia `NEXO-BO1.exe`. No mezcles los dos métodos ni carpetas de versiones diferentes. Consulta la [guía de instalación](install.md) antes de actualizar. Los paquetes no llevan firma de editor Authenticode. Las sumas sirven para comprobar la integridad de la descarga.
+El instalador no lleva firma de editor Authenticode. El SHA-256 permite comprobar la integridad de la descarga. Consulta la [guía de instalación](install.md) antes de actualizar.
 
 ## Qué cambió
 
@@ -41,7 +41,7 @@ El grabador comprueba que quede más de 1 GiB libre y revisa periódicamente el 
 | Campaña | Cuba. Un segundo proceso recuperó el mismo instante de juego, la misma posición y 100 de vida. |
 | Repetición local | Se grabó la vista principal de Nuketown, se abrió de nuevo en otro proceso, avanzó hasta el final y regresó al menú de MP. Salida con código 0. |
 | Cámaras y SMAA | En 1920 × 1200, cuatro vistas de MP y tres de Zombis. Se verificaron 28 combinaciones de vista y calidad de SMAA, el historial temporal, giros por separado, imagen quieta y activación del desenfoque. |
-| Instalador | Se validaron los 96 recursos empaquetados, la integridad de los nueve binarios vinculados al lanzador y la coincidencia de los 47 archivos de juego con el ZIP. Se probaron 14 idiomas, 24 casos de instalación incompleta y seis pruebas aisladas de recuperación de audio. |
+| Instalador | Se comprobaron los 96 recursos del instalador, incluidos los 47 archivos del juego, y la integridad de los nueve binarios vinculados al lanzador. Se probaron 14 idiomas, 24 casos de instalación incompleta y seis pruebas aisladas de recuperación de audio. |
 
 ### Estabilidad de MP
 

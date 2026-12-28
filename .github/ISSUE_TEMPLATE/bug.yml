@@ -18,7 +18,6 @@ body:
       label: Where does the issue occur?
       options:
         - Install or restore
-        - Manual ZIP
         - Installer language or text layout
         - Steam or separate launcher
         - Startup or switching modes

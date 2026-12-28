@@ -1,10 +1,10 @@
 # NEXO BO1 · Split-screen, LAN Party & Online P2P
 
-**[Download 1.3.12 for Windows](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12.exe)** · [Manual ZIP](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12-Manual.zip) · [Install & restore](docs/install.md) · [What’s new](docs/release-1.3.12.md) · [Gallery](docs/gallery.md) · [Guía en español](docs/guia-1.3.12.md)
+**[Download 1.3.12 for Windows](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12.exe)** · [Install & restore](docs/install.md) · [What’s new](docs/release-1.3.12.md) · [Gallery](docs/gallery.md) · [Guía en español](docs/guia-1.3.12.md)
+
+[![NEXO BO1 1.3.12 · Split-screen, LAN Party and Online P2P on Windows](docs/media/v1312/nexo-1.3.12-gameplay.png)](docs/media/v1312/nexo-1.3.12-gameplay.png)
 
 Play **Call of Duty: Black Ops (2010)** with friends on one PC, across a local network or over the Internet. NEXO adds split-screen, LAN Party and private Online P2P rooms to Multiplayer and Zombies. Campaign stays single-player.
-
-[![Four local players in a Nuketown LAN match with independent cameras, maps and ammunition counters](docs/media/v1312/nuketown-four.png)](docs/gallery.md#split-screen)
 
 | Where you play | Multiplayer | Zombies | Start here |
 | --- | :---: | :---: | --- |
@@ -16,10 +16,9 @@ Play **Call of Duty: Black Ops (2010)** with friends on one PC, across a local n
 
 ## Install on Windows
 
-You need your own working PC copy and the maps you plan to play. Close the game and [verify the download](docs/install.md#verify-the-download). Choose one installation method.
+You need your own working PC copy and the maps you plan to play. Close the game and [verify the download](docs/install.md#verify-the-download).
 
-- **Installer** — Select the original `BlackOps.exe` and choose **Install NEXO**. In a Steam library, start `NexoBO1.exe` beside the original game. Elsewhere, use your usual shortcut. The installer keeps a [backup for restoration](docs/install.md#repair-or-restore).
-- **[Manual ZIP](docs/install.md#manual-zip)** — Extract `NEXO-BO1.exe` and `NexoBO1\` into a clean game folder. Start `NEXO-BO1.exe`. Leave `BlackOps.exe` in place and keep this installation separate from the installer.
+Select the original `BlackOps.exe` and choose **Install NEXO**. In a Steam library, start `NexoBO1.exe` beside the original game. Elsewhere, use your usual shortcut. The installer keeps a [backup for restoration](docs/install.md#repair-or-restore).
 
 ## Split-screen
 
@@ -27,9 +26,9 @@ Open **Split Screen** in Multiplayer or on the Zombies TV. Each guest joins with
 
 Each player has an independent camera, HUD and [saved statistics](docs/play.md#saved-statistics). You can [assign displays and audio devices](docs/play.md#player-display-and-audio) per player. Open your own menu while friends keep playing, or [pause together](docs/play.md#pause-and-return).
 
-| Zombies · Three local views on Kino der Toten | Multiplayer · Bots in Free-for-All |
+| Multiplayer · Four local views on Nuketown | Zombies · Three local views on Kino der Toten |
 | :---: | :---: |
-| [![Three local cameras and four player scores on Kino der Toten](docs/media/v1312/kino-three.png)](docs/media/v1312/kino-three.png) | [![Four bots and Hardened difficulty in the LAN host's menu](docs/media/v1312/ffa-bots.png)](docs/media/v1312/ffa-bots.png) |
+| [![Four local players in a Nuketown LAN match with independent cameras, maps and ammunition counters](docs/media/v1312/nuketown-four.png)](docs/gallery.md#split-screen) | [![Three local cameras and four player scores on Kino der Toten](docs/media/v1312/kino-three.png)](docs/media/v1312/kino-three.png) |
 
 ## LAN Party
 
@@ -54,7 +53,7 @@ NEXO checks each connection separately and can switch between direct P2P, [optio
 - **Campaign** checks the [last saved checkpoint and its backup](docs/play.md#campaign-checkpoints) under your Windows account.
 - **Settings → Player** shows separate [Multiplayer and Zombies records](docs/play.md#saved-statistics) for each local profile. Multiplayer can also record and [replay the first player’s view](docs/play.md#local-multiplayer-replays) on each PC.
 - **Playercard** keeps your chosen background on the full card. The [lobby](docs/media/v1312/online-lobby.png) and [scoreboard](docs/media/v1312/scoreboard.png) display ranks without custom backgrounds.
-- **Multiplayer hosts** can add [bots in LAN and private Online rooms](docs/play.md#play-against-bots-in-multiplayer) through **Edit Game Options → Bot Settings**. Human players get priority.
+- **Multiplayer hosts** can add [bots in LAN and private Online rooms](docs/play.md#play-against-bots-in-multiplayer) through [**Edit Game Options → Bot Settings**](docs/media/v1312/ffa-bots.png). Human players get priority.
 - **Graphics** puts SMAA, sharpness, motion blur and strength in the [game’s settings](docs/gallery.md#graphics). **Controls → Controller Layout** lets each player [choose their button prompts](docs/controllers.md#change-prompts-for-one-port).
 
 | Player · Local replays | Playercard · Saved emblem |

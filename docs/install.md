@@ -27,27 +27,13 @@ Windows protects the new campaign checkpoints and local statistics under the cur
 
 ## Verify the download
 
-Download [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/SHA256SUMS.txt) and **one** package from the same release. Choose the [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12.exe) for automatic backup, repair and restore, or the [manual ZIP](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12-Manual.zip) for a separate launcher. GitHub’s source archives are for developers.
-
-In the download folder, run the PowerShell command for your package.
+Download the [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/SHA256SUMS.txt) from the same release. Open PowerShell in your download folder and run the following command.
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.3.12.exe'
 ```
 
-```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.3.12-Manual.zip'
-```
-
-Compare the **Hash** value with the line for the exact filename in `SHA256SUMS.txt`, ignoring letter case. If it differs, stop and download the release asset again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
-
-## Manual ZIP
-
-1. Close the game. Use a clean copy of the game, separate from any installer-managed copy. If you see existing NEXO files, back them up and resolve the previous installation before extracting.
-2. Extract `NEXO-BO1.exe` and the entire `NexoBO1` folder beside `BlackOps.exe`. Keep the original executable in place. Do not merge versions.
-3. Run `NEXO-BO1.exe`. The original shortcut still opens the original game. Keep your own backup. To remove this copy later, close the game and remove only the two items you extracted.
-
-The rest of this guide covers the Windows installer.
+Compare the **Hash** value with the SHA-256 for `Nexo-BO1-1.3.12.exe` in `SHA256SUMS.txt`, ignoring letter case. If it differs, stop and download the installer again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
 
 ## Choose a language
 

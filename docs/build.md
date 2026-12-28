@@ -2,7 +2,7 @@
 
 # Build NEXO BO1 1.3.12
 
-To play without compiling, use the [Windows installer or manual ZIP](install.md). Build from the 1.3.12 source tree to match the protocol on other PCs. Keep local test packages, symbols and user data separate from release assets.
+To play without compiling, use the [Windows installer](install.md). Build from the 1.3.12 source tree to match the protocol on other PCs. Keep local test packages, symbols and user data separate from release assets.
 
 The release uses a **pinned upstream tree plus Nexo's changes**. The preparation step retrieves [OpenBLOPS-NX at f4231e4](https://github.com/HDErick/OpenBLOPS-NX/tree/f4231e41fcef1cb565462d90a49d83ef75195a62), applies the subsystem patches in filename order and copies the added source files. This keeps both the precise base and the local changes identifiable.
 
@@ -152,7 +152,7 @@ The installer targets .NET Framework 4 Client Profile on x86. Microsoft lists [X
 
 ## Runtime and storage
 
-The [manual ZIP](install.md#manual-zip) uses `NEXO-BO1.exe`. The installer uses a separate `NexoBO1.exe` for Steam libraries and preserves the selected filename elsewhere. It resolves private modules from `NexoBO1` and uses the original game directory for maps and video. Story handles Campaign and Zombies. A Multiplayer request starts the peer on demand. Both processes may exist during a handoff. The inactive mode waits while the active mode renders.
+The installer uses a separate `NexoBO1.exe` for Steam libraries and preserves the selected filename elsewhere. It resolves private modules from `NexoBO1` and uses the original game directory for maps and video. Story handles Campaign and Zombies. A Multiplayer request starts the peer on demand. Both processes may exist during a handoff. The inactive mode waits while the active mode renders.
 
 - [Mode coordination](../engine/overlay/src/win32/bo1_local.inl) handles handoff, readiness and shutdown. [Shared preferences](../engine/overlay/src/win32/bo1_prefs.inl) whitelist settings and actions. [Configuration storage](../engine/overlay/src/win32/bo1_store.inl) validates completed writes.
 - [Lobby logic](../engine/overlay/src/ui/bo1_room.inl) assigns input ports, tracks each local pause menu and checks player availability. [Device handling](../engine/overlay/src/win32/bo1_devices.inl) uses SDL with an XInput fallback. [Profile storage](../engine/overlay/src/ui/bo1_profile_store.h) alternates between two generations per mode.

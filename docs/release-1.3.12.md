@@ -2,7 +2,9 @@
 
 # NEXO BO1 1.3.12 · Split-screen, LAN Party and Online P2P
 
-**[Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12.exe)** · [Manual ZIP](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12-Manual.zip) · [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/SHA256SUMS.txt) · [Installation and backups](install.md)
+**[Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12.exe)** · [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/SHA256SUMS.txt) · [Installation and backups](install.md)
+
+[![NEXO BO1 1.3.12 · Nuketown and Kino der Toten](media/v1312/nexo-1.3.12-gameplay.png)](media/v1312/nexo-1.3.12-gameplay.png)
 
 **Update every PC before playing together.** This release changes LAN discovery, admission and Online invitations. Create a new room and send a fresh link. Joining by IP still checks the game mode and NEXO version.
 
@@ -32,11 +34,11 @@
 - In **Controls → Controller Layout**, preview 17 diagrams. Set the [button prompts for one controller](controllers.md#change-prompts-for-one-port) or return that port to automatic detection.
 - **Graphics** includes SMAA in the anti-aliasing selector, sharpness for temporal modes and separate motion blur controls. Split-screen views maintain their own camera history. [See the settings](gallery.md#graphics).
 - The engine rejects invalid collision geometry and clears collision state between maps. A four-player Nuketown-to-Radiation test completed without repeating the previous physics assertion. The source of the invalid coordinate remains unknown.
-- The installer uses the Windows file picker and supports [14 languages](languages.md). The [manual ZIP](install.md#manual-zip) keeps `BlackOps.exe` intact and starts through `NEXO-BO1.exe`. Use only one installation method per copy.
+- The installer uses the Windows file picker and supports [14 languages](languages.md).
 
-## Package integrity
+## Installer integrity
 
-The launcher checks nine program files against embedded SHA-256 hashes. The installer validates the packaged resources before modifying the game folder. The manual ZIP contains the same game files and omits the setup program. Neither download has an Authenticode publisher signature. [Check the download](install.md#verify-the-download) before opening it.
+The launcher checks nine program files against embedded SHA-256 hashes. The installer validates the packaged resources before modifying the game folder. The installer has no Authenticode signature. [Compare its SHA-256 with `SHA256SUMS.txt`](install.md#verify-the-download) before running it.
 
 ## Verification
 

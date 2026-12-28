@@ -6,9 +6,9 @@ import shutil
 import subprocess
 import sys
 if __package__:
-    from . import prepare_dtls, private_images, manual_package
+    from . import prepare_dtls, private_images
 else:
-    import prepare_dtls, private_images, manual_package
+    import prepare_dtls, private_images
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -95,7 +95,8 @@ def build(out, deps):
     subprocess.run([sys.executable, package / "installer/Compilar.py"], check=True)
     # Compilar names the installer after the manifest and verifies both PE versions.
     exe, = (package / "Entrega").glob("Nexo-BO1-*.exe")
-    manual_package.make(payload, exe)
+    (exe.parent / "SHA256SUMS.txt").write_bytes(
+        (hashlib.sha256(exe.read_bytes()).hexdigest() + "  " + exe.name + "\n").encode("ascii"))
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

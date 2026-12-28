@@ -4,7 +4,7 @@
 
 [NEXO Online P2P](#nexo-online-p2p) · [Set up LAN Party](lan-party.md) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.3.12.md)
 
-With the installer, start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam. With the manual ZIP, run `NEXO-BO1.exe`. [Installation and upgrades](install.md).
+Start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam. [Installation and upgrades](install.md).
 
 **Use NEXO 1.3.12 on every PC.** LAN discovery filters out other releases, and joining by IP still checks the version. Online links from different releases are incompatible. After updating, create a new lobby and send a fresh link. [LAN security and version checks](lan-party.md)
 
