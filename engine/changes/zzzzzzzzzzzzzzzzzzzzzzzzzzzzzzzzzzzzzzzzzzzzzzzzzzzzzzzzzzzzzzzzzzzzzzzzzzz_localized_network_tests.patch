@@ -1,0 +1,1105 @@
+diff --git a/src/cgame/cg_draw_names.cpp b/src/cgame/cg_draw_names.cpp
+--- a/src/cgame/cg_draw_names.cpp
++++ b/src/cgame/cg_draw_names.cpp
+@@ -1,5 +1,8 @@
+ #include <universal/local_client_limits.h>
+ #include "cg_draw_names.h"
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++#include <client/bo1_zm_end.h>
++#endif
+
+ #include <cstring>
+ #include <client_mp/cl_ui_mp.h>
+@@ -373,6 +376,11 @@
+
+ void CG_DrawPlayerNames_SP(int localClientNum)
+ {
++#if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++    // The same server event that dismisses revive markers owns the results
++    // screen in every viewport. A single downed teammate is not a match end.
++    if(bo1zm::shared())return;
++#endif
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+     if (CL_IsSplitGuest(localClientNum))
+     {
+diff --git a/src/cgame_mp/cg_newDraw_mp.cpp b/src/cgame_mp/cg_newDraw_mp.cpp
+--- a/src/cgame_mp/cg_newDraw_mp.cpp
++++ b/src/cgame_mp/cg_newDraw_mp.cpp
+@@ -4910,6 +4910,38 @@
+     }
+ }
+
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
++static weaponInfo_s *CG_GetHudWeaponInfo(int client,int index)
++{
++    auto *info=CG_GetLocalClientWeaponInfo(client,index);
++#ifdef BO1_LOCAL_MODULES
++    // Registration caches two raw text pointers. Re-resolve just the visible
++    // weapon on the main HUD path. Never re-register its models or materials.
++    static unsigned seen[MAX_LOCAL_CLIENTS][2048]{};
++    if(info && info->registered && LocalLanguage::enabled() &&
++       unsigned(client)<MAX_LOCAL_CLIENTS && unsigned(index)<2048u){
++        const unsigned revision=LocalLanguage::textRevision();
++        if(seen[client][index]!=revision){
++            const auto *variant=BG_GetWeaponVariantDef(index);
++            const auto *weapon=BG_GetWeaponDef(index);
++            if(variant && weapon){
++                auto resolve=[](const char *name)->const char *{
++                    if(!name || !*name)return "";
++                    const char *translated=SEH_StringEd_GetString(const_cast<char *>(name));
++                    return translated?translated:name;
++                };
++                info->translatedDisplayName=resolve(variant->szDisplayName);
++                info->translatedModename=resolve(weapon->szModeName);
++                seen[client][index]=revision;
++            }
++        }
++    }
++#endif
++    return info;
++}
++
+ void __cdecl CG_DrawPlayerWeaponName(
+                 int localClientNum,
+                 const rectDef_s *rect,
+@@ -4942,7 +4974,7 @@
+             weapIndex = GetWeaponIndex(cgameGlob);
+             if ( weapIndex )
+             {
+-                weapInfo = CG_GetLocalClientWeaponInfo(localClientNum, weapIndex);
++                weapInfo = CG_GetHudWeaponInfo(localClientNum, weapIndex);
+                 weapDef = BG_GetWeaponDef(weapIndex);
+                 if ( *weapDef->szModeName )
+                     string = va("%s / %s", weapInfo->translatedDisplayName, weapInfo->translatedModename);
+@@ -4993,7 +5025,7 @@
+         weapIndex = GetWeaponIndex(cgameGlob);
+         if ( weapIndex )
+         {
+-            weapInfo = CG_GetLocalClientWeaponInfo(localClientNum, weapIndex);
++            weapInfo = CG_GetHudWeaponInfo(localClientNum, weapIndex);
+             weapDef = BG_GetWeaponDef(weapIndex);
+             if ( *weapDef->szModeName )
+                 string = va("%s / %s", weapInfo->translatedDisplayName, weapInfo->translatedModename);
+@@ -5315,6 +5347,21 @@
+     }
+ }
+
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_buttons.h>
++#include "bo1_prompt.h"
++static float BO1_FitPrompt(int client, Font_s *font, float scale,
++                           const char *text, const char *suffix, float icon, float offset)
++{
++    const ScreenPlacement &placement=scrPlaceView[client];
++    const float span=placement.virtualViewableMax[0]-placement.virtualViewableMin[0];
++    const float available=LocalPrompt::available(span,icon,offset);
++    const float normal=R_NormalizedTextScale(font,1.f);
++    const float full=normal*(R_TextWidth(text,0,font)+(suffix?R_TextWidth(suffix,0,font):0));
++    return LocalPrompt::fit(scale,available,full);
++}
++#endif
++
+ void    CG_DrawCursorhint(
+                 int localClientNum,
+                 const rectDef_s *rect,
+@@ -5361,6 +5408,10 @@
+     //v38 = a1;
+     //localClientNuma = (int)fonta;
+     weapDef = 0;
++#ifdef BO1_LOCAL_MODULES
++    char hintGlyphs[1024];
++    if(!font || !rect || !color || !(fontscale>0.f))return;
++#endif
+     if (cg_cursorHints->current.integer)
+     {
+         cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+@@ -5413,6 +5464,10 @@
+                 if (!displayString || !*displayString)
+                     return;
+             LABEL_20:
++#ifdef BO1_LOCAL_MODULES
++                displayString=bo1pad::translate((char*)displayString,hintGlyphs,sizeof hintGlyphs);
++                fontscale=BO1_FitPrompt(localClientNum,font,fontscale,displayString,nullptr,scale,0.f);
++#endif
+                 length = (float)UI_TextWidth(displayString, 0, font, fontscale);
+                 height = (float)UI_TextHeight(font, fontscale);
+                 x = (float)(scale + length) * -0.5;
+@@ -5439,6 +5494,8 @@
+             }
+             else
+             {
++                if(!cgameGlob->nextSnap || static_cast<unsigned>(cgameGlob->cursorHintIcon)>=
++                    sizeof(cgMedia.hintMaterials)/sizeof(cgMedia.hintMaterials[0]))return;
+                 ps = &cgameGlob->nextSnap->ps;
+                 if ((ps->otherFlags & 0x18) == 0)
+                 {
+@@ -5498,7 +5555,7 @@
+                             {
+                                 if (cgameGlob->cursorHintString >= 0)
+                                     displayString = CG_GetUseString(localClientNum);
+-                                weapInfo = CG_GetLocalClientWeaponInfo(localClientNum, weaponIndex);
++                                weapInfo = CG_GetHudWeaponInfo(localClientNum, weaponIndex);
+                                 secondaryString = weapInfo->translatedDisplayName;
+                             }
+                             else
+@@ -5510,6 +5567,14 @@
+                         // icon 3 drew the text without checking it. A hint with no string (no
+                         // hint string index, or not the health pickup) crashed in R_TextWidth (Kino der Toten)
+                         if (!displayString) return;
++#ifdef BO1_LOCAL_MODULES
++                        displayString=bo1pad::translate((char*)displayString,hintGlyphs,sizeof hintGlyphs);
++                        const bool showSuffix=secondaryString && *secondaryString && cg_weaponHintsCoD1Style->current.enabled;
++                        char suffix[1024];
++                        if(showSuffix)Com_sprintf(suffix,sizeof suffix," %s",secondaryString);
++                        fontscale=BO1_FitPrompt(localClientNum,font,fontscale,displayString,showSuffix?suffix:nullptr,
++                            showSuffix?0.f:rect->w*widthScale+scale,cgameGlob->cursorHintIcon==3?rect->x:0.f);
++#endif
+                         if (cgameGlob->cursorHintIcon == 3)
+                         {
+                             length = (float)UI_TextWidth(displayString, 0, font, fontscale);
+@@ -5533,9 +5598,13 @@
+                         {
+                             length = (float)UI_TextWidth(displayString, 0, font, fontscale);
+                             height = (float)UI_TextHeight(font, fontscale);
+-                            if (secondaryString && cg_weaponHintsCoD1Style->current.enabled)
++                            if (secondaryString && *secondaryString && cg_weaponHintsCoD1Style->current.enabled)
+                             {
++#ifdef BO1_LOCAL_MODULES
++                                secondaryLength = (float)UI_TextWidth(suffix, 0, font, fontscale);
++#else
+                                 secondaryLength = (float)UI_TextWidth(secondaryString, 0, font, fontscale);
++#endif
+                                 x = (float)(length + secondaryLength) * -0.5;
+                                 y = rect->y - (float)((float)(rect->h * 0.5) * heightScale);
+                                 UI_DrawText(
+@@ -5554,7 +5623,11 @@
+                                 h = rect->horzAlign;
+                                 w = (float)(height * 0.5) + rect->y;
+                                 v8 = x + length;
++#ifdef BO1_LOCAL_MODULES
++                                v7 = suffix;
++#else
+                                 v7 = va(" %s", secondaryString);
++#endif
+                                 UI_DrawText(scrPlace, v7, 0x7FFFFFFF, font, v8, w, h, vertAlign, fontscale, color, textStyle);
+                                 x = (float)((float)(rect->w * widthScale) + scale) * -0.5;
+                                 if (weapDef && weapDef->bDualWield)
+@@ -5685,7 +5758,7 @@
+     weaponIndex = cgameGlob->cursorHintIcon - 7;
+     ps = &cgameGlob->predictedPlayerState;
+     weapDef = BG_GetWeaponDef(weaponIndex);
+-    weapInfo = CG_GetLocalClientWeaponInfo(localClientNum, weaponIndex);
++    weapInfo = CG_GetHudWeaponInfo(localClientNum, weaponIndex);
+     if ( weapDef->inventoryType )
+     {
+         if ( weapDef->offhandClass == OFFHAND_CLASS_FRAG_GRENADE )
+@@ -5733,7 +5806,9 @@
+         __debugbreak();
+     }
+     int bindingClient = localClientNum;
+-#ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
++    // UI_FormatKeyBinding needs the real seat to choose that player's button.
++    // It handles fallback to the common PC bindings after trying that pad.
++#if defined(KISAK_EXPERIMENTAL_SPLITSCREEN) && !defined(BO1_LOCAL_MODULES)
+     if (CL_IsSplitGuest(localClientNum))
+         bindingClient = 0;
+ #endif
+@@ -5746,6 +5821,7 @@
+         I_strncpyz(binding, v2, 256);
+     }
+     displayStringa = (char *)SEH_LocalizeTextMessage(displayString, "Hint String", LOCMSG_SAFE);
++    if (!displayStringa || !*displayStringa) return nullptr;
+     if ( SEH_ReplaceDirectiveInStringWithBinding(bindingClient, displayStringa, textWithBinding) )
+         displayStringa = textWithBinding;
+     return UI_ReplaceConversionString(displayStringa, binding);
+diff --git a/src/cgame_mp/cg_scoreboard_mp.cpp b/src/cgame_mp/cg_scoreboard_mp.cpp
+--- a/src/cgame_mp/cg_scoreboard_mp.cpp
++++ b/src/cgame_mp/cg_scoreboard_mp.cpp
+@@ -1259,14 +1259,32 @@
+     font = UI_GetFontHandle(scrPlace, cg_scoreboardFont->current.integer, scale);
+     x = CG_BackdropLeft(localClientNum) + 3.0 + 2.0 + 4.0;
+     CG_GetScoreboardInfo(localClientNum, &info, &fieldCount);
++#ifdef BO1_LOCAL_MODULES
++    // One type size and baseline for the entire row. Each stat stays
++    // centered on the same column as its values, even on a shared ZM board.
++    if(!info || !font || !(listWidth > 0.0f))return y+h+4.0;
++    for(i=0;i<fieldCount;++i){
++        if(!info[i].pszName || !*info[i].pszName)continue;
++        const float cell=info[i].fWidth*listWidth;
++        if(!(cell>0.0f))continue;
++        const char *title=UI_SafeTranslateString(info[i].pszName);
++        if(!title || !*title)continue;
++        const float inset=cell<24.0f?cell*0.1f:2.5f;
++        const float pixels=R_TextWidth(title,0x7fffffff,font)*R_NormalizedTextScale(font,1.0f);
++        if(pixels>0 && pixels*scale>cell-2*inset)
++            scale=(cell-2*inset)/pixels;
++    }
++#endif
+     for ( i = 0; i < fieldCount; ++i )
+     {
+-        if ( *info[i].pszName )
++        if ( info[i].pszName && *info[i].pszName && info[i].fWidth>0 )
+         {
+             translation = UI_SafeTranslateString(info[i].pszName);
+             v7 = info[i].fWidth * listWidth;
+-            xAdj = (float)(v7 - (float)UI_TextWidth(translation, 0, font, scale)) * 0.5;
+-            UI_DrawText(scrPlace, translation, 0x7FFFFFFF, font, x + xAdj, y + h, 1, 0, scale, color, 3);
++            if(translation && *translation && scale>0.0f){
++                xAdj = (float)(v7 - (float)UI_TextWidth(translation, 0x7fffffff, font, scale)) * 0.5f;
++                UI_DrawText(scrPlace, translation, 0x7FFFFFFF, font, x + xAdj, y + h, 1, 0, scale, color, scale<0.2f?0:3);
++            }
+         }
+         x = (float)(info[i].fWidth * listWidth) + x;
+     }
+@@ -2070,7 +2088,17 @@
+
+     if ( string )
+     {
+-#ifdef KISAK_SP
++#ifdef BO1_LOCAL_MODULES
++        // Fit the measured value once. Repeatedly subtracting a fixed
++        // increment can reach zero for long names or a collapsed column.
++        if(!font || !(width>0.0f) || !(scale>0.0f))return;
++        const float pixels=R_TextWidth(string,0x7fffffff,font)*R_NormalizedTextScale(font,1.0f);
++        const float inset=width<24.0f?width*0.1f:2.5f;
++        const float room=width-(alignment==2?4.0f+inset:inset*2);
++        if(!(room>0.0f))return;
++        if(pixels>0 && pixels*scale>room)scale=room/pixels;
++        if(scale<0.2f)style=0;
++#elif defined(KISAK_SP)
+         // Retail SP 0x008915E0: coarser shrink step and a higher shadow cutoff, to suit its 0.35 rows.
+         while ( (float)UI_TextWidth(string, 0x7FFFFFFF, font, scale) > width )
+             scale = scale - 0.025;
+diff --git a/src/client/cl_console.cpp b/src/client/cl_console.cpp
+--- a/src/client/cl_console.cpp
++++ b/src/client/cl_console.cpp
+@@ -1019,11 +1019,13 @@
+
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_caption_text.h>
++#include <win32/bo1_languages.h>
+ #endif
+ void __cdecl CL_ConsolePrint(int localClientNum, int channel, const char *txt, int duration, int pixelWidth, int flags)
+ {
+     iassert(txt);
+ #ifdef BO1_LOCAL_MODULES
++    LocalLanguage::FontScope captionFont(channel==4);
+     if(channel==4 && !(txt=bo1captions::display(txt))) return;
+ #endif
+     if ( cl_noprint && !cl_noprint->current.enabled && channel != 6 )
+@@ -2605,6 +2607,9 @@
+     time = CL_GetLocalClientGlobals(localClientNum)->serverTime;
+     if ( LineVisible(msgwnd, lineIdx, time) )
+     {
++#ifdef BO1_LOCAL_MODULES
++        LocalLanguage::FontScope captionFont(msgwnd==&con.messageBuffer[localClientNum].gamemsgWindows[2]);
++#endif
+         line = &msgwnd->lines[lineIdx];
+         if ( (line->flags & 1) != 0 )
+             font = UI_GetFontHandle(0, 1, 1.0);
+diff --git a/src/client_mp/cl_cgame_mp.cpp b/src/client_mp/cl_cgame_mp.cpp
+--- a/src/client_mp/cl_cgame_mp.cpp
++++ b/src/client_mp/cl_cgame_mp.cpp
+@@ -679,6 +679,10 @@
+     }
+ }
+
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++#include <win32/native4_qa.h>
++#include <win32/bo1_local.h>
++#endif
+ void __cdecl CL_SubtitlePrint(int localClientNum, const char *text, int duration, int lineWidth)
+ {
+     const char *translation; // [esp+0h] [ebp-4h]
+@@ -686,6 +690,12 @@
+
+ #ifdef BO1_LOCAL_MODULES
+     translation=LocalLanguage::lookup(text,true);
++#ifdef KISAK_SP
++    if(N4_BackgroundTest() && std::getenv("NEXO_QA_CAPTIONS") && text && *text){
++        BO1_Trace(va("Caption QA key=%.100s translated=%d chars=%u duration=%d width=%d",
++            text,int(translation!=nullptr),unsigned(translation?strlen(translation):0),duration,lineWidth));
++    }
++#endif
+     if(!translation && LocalLanguage::current(LocalLanguage::Subtitle)!=LocalLanguage::current(LocalLanguage::Game)){
+         const auto *entry=text && *text?DB_FindXAssetHeader(ASSET_TYPE_LOCALIZE_ENTRY,const_cast<char*>(text),1,-1).localize:nullptr;
+         translation=entry?entry->value:text;
+diff --git a/src/gfx_d3d/r_font.cpp b/src/gfx_d3d/r_font.cpp
+--- a/src/gfx_d3d/r_font.cpp
++++ b/src/gfx_d3d/r_font.cpp
+@@ -104,8 +104,8 @@
+         letter = ((letter - 1) ^ 1u) + 1;
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+-    if(letter>=NexoUtf::mark)
+-        if(const Glyph *extra=NexoType::scaled(font,letter))return extra;
++    if(const unsigned shape=NexoUtf::glyphKey(font,letter);shape>=NexoUtf::mark)
++        if(const Glyph *extra=NexoType::scaled(font,shape))return NexoType::spacing(font,extra,letter);
+ #endif
+     if ( letter < 0x20 || letter > 0x7F )
+     {
+@@ -115,7 +115,11 @@
+         {
+             mid = (bottom + top) / 2;
+             if ( font->glyphs[mid].letter == letter )
++#ifdef BO1_LOCAL_MODULES
++                return NexoType::spacing(font,&font->glyphs[mid],letter);
++#else
+                 return &font->glyphs[mid];
++#endif
+             if ( font->glyphs[mid].letter >= letter )
+                 top = mid - 1;
+             else
+@@ -136,7 +140,11 @@
+         {
+             __debugbreak();
+         }
++#ifdef BO1_LOCAL_MODULES
++        return NexoType::spacing(font,glyph,letter);
++#else
+         return glyph;
++#endif
+     }
+ }
+
+diff --git a/src/gfx_d3d/r_rendercmds.cpp b/src/gfx_d3d/r_rendercmds.cpp
+--- a/src/gfx_d3d/r_rendercmds.cpp
++++ b/src/gfx_d3d/r_rendercmds.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <qcommon/bo1_frame_clock.h>
++#include <win32/bo1_languages.h>
+ #endif
+ #include "r_rendercmds.h"
+ #include "r_pointlights.h"
+@@ -1247,6 +1248,9 @@
+     R_ConvertColorToBytes(color, (unsigned __int8 *)&cmd->color);
+     cmd->maxChars = maxChars;
+     cmd->renderFlags = 0;
++#ifdef BO1_LOCAL_MODULES
++    if(LocalLanguage::captionFonts)cmd->renderFlags|=LocalLanguage::captionCommand;
++#endif
+     switch ( style )
+     {
+         case 3:
+@@ -1708,6 +1712,9 @@
+     R_ConvertColorToBytes(color, (unsigned __int8 *)&cmd->color);
+     cmd->maxChars = 0x7FFFFFFF;
+     cmd->renderFlags = 0;
++#ifdef BO1_LOCAL_MODULES
++    if(LocalLanguage::captionFonts)cmd->renderFlags|=LocalLanguage::captionCommand;
++#endif
+     switch ( style )
+     {
+         case 3:
+diff --git a/src/gfx_d3d/rb_backend.cpp b/src/gfx_d3d/rb_backend.cpp
+--- a/src/gfx_d3d/rb_backend.cpp
++++ b/src/gfx_d3d/rb_backend.cpp
+@@ -2873,6 +2873,10 @@
+                 const Material *fxMaterial,
+                 const Material *fxMaterialGlow)
+ {
++#ifdef BO1_LOCAL_MODULES
++    LocalLanguage::FontScope captionFont((renderFlags&LocalLanguage::captionCommand)!=0);
++    renderFlags&=~LocalLanguage::captionCommand;
++#endif
+     int v24; // esi
+     unsigned int v25; // eax
+     const char *v26; // eax
+@@ -3533,7 +3537,7 @@
+                                             else
+                                                 RB_DrawStretchPicRotate(
+ #ifdef BO1_LOCAL_MODULES
+-                                            NexoType::sheet(letter,glowMaterial),
++                                            NexoType::sheet(font,letter,glowMaterial),
+ #else
+                                                     glowMaterial,
+ #endif
+@@ -3580,7 +3584,7 @@
+                                         else
+                                             RB_DrawStretchPicRotate(
+ #ifdef BO1_LOCAL_MODULES
+-                                            NexoType::sheet(letter,material),
++                                            NexoType::sheet(font,letter,material),
+ #else
+                                                 material,
+ #endif
+@@ -3624,7 +3628,7 @@
+                                     else
+                                         RB_DrawStretchPicRotate(
+ #ifdef BO1_LOCAL_MODULES
+-                                            NexoType::sheet(letter,material),
++                                            NexoType::sheet(font,letter,material),
+ #else
+                                             material,
+ #endif
+@@ -4665,7 +4669,7 @@
+     dy[1] = pixelHeight * yPixelStep[1];
+     dy[2] = pixelHeight * yPixelStep[2];
+ #ifdef BO1_LOCAL_MODULES
+-    RB_DrawCharInSpace(NexoType::sheet(letter,material),xyz,v14,dy,glyph,newColor);
++    RB_DrawCharInSpace(NexoType::sheet(font,letter,material),xyz,v14,dy,glyph,newColor);
+ #else
+     RB_DrawCharInSpace(material, xyz, v14, dy, glyph, newColor);
+ #endif
+diff --git a/src/live/live_steam.cpp b/src/live/live_steam.cpp
+--- a/src/live/live_steam.cpp
++++ b/src/live/live_steam.cpp
+@@ -3,6 +3,7 @@
+ #include <win32/win_splash.h>
+ #include <qcommon/common.h>
+ #include <win32/win_localize.h>
++#include <win32/bo1_locale_dialog.h>
+ #include <Windows.h>
+ #include <win32/win_main.h>
+ #include <steam/steamclientpublic.h>
+@@ -37,7 +38,7 @@
+     {
+         v2 = Win_LocalizeRef("WIN_ERROR");
+         v1 = Win_LocalizeRef("WIN_NO_STEAM");
+-        (N4_BackgroundTest() ? (N4_TestFailure(v1), 0) : MessageBoxA(0, v1, v2, 0x10u));
++        (N4_BackgroundTest() ? (N4_TestFailure(v1), 0) : BO1_LocaleDialog(0, v1, v2, 0x10u));
+     }
+     Sys_Quit();
+ }
+diff --git a/src/sound/snd_stream.cpp b/src/sound/snd_stream.cpp
+--- a/src/sound/snd_stream.cpp
++++ b/src/sound/snd_stream.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <win32/bo1_languages.h>
++#include <win32/bo1_locale_api.h>
+ #endif
+ #include "snd_stream.h"
+ #include <atomic>
+@@ -1468,6 +1469,23 @@
+     int oldest; // [esp+130h] [ebp-8h]
+     snd_stream_file *free_file; // [esp+134h] [ebp-4h]
+
++#ifdef BO1_LOCAL_MODULES
++    // A newly discovered archive is not part of fs_searchpaths. Read exactly
++    // the verified stream range instead of restarting the virtual filesystem.
++    // Retain native buffer caching and the requested dub for this whole line.
++    if(int language=LocalLanguage::speechStream(filename);language>=0){
++        const unsigned capacity=size<536576u?size:536576u;
++        const unsigned length=NexoLocale::service->streamVoice(unsigned(language),filename,start_offset,
++            reinterpret_cast<unsigned char*>(buffer->data),capacity);
++        if(length<=start_offset || !capacity)return 0;
++        _InterlockedExchangeAdd(&g_snd_stream_time,1u);
++        I_strncpyz(buffer->filename,filename,sizeof buffer->filename);
++        buffer->offset_in_file=start_offset;
++        buffer->data_size=(length-start_offset)<capacity?(length-start_offset):capacity;
++        buffer->file_size=length;
++        return 1;
++    }
++#endif
+     free_file = 0;
+     file = 0;
+     oldest = 0;
+diff --git a/src/stringed/stringed_hooks.cpp b/src/stringed/stringed_hooks.cpp
+--- a/src/stringed/stringed_hooks.cpp
++++ b/src/stringed/stringed_hooks.cpp
+@@ -508,6 +508,11 @@
+     const char *value; // [esp+Ch] [ebp-4h]
+
+ #ifdef BO1_LOCAL_MODULES
++    // A few T5 weapon display names are literal fields in the IWD, not
++    // StringEd identifiers. Never translate player names, chat or paths.
++    if(psPackageAndStringReference && (!strcmp(psPackageAndStringReference,"Combat Knife") ||
++       !strcmp(psPackageAndStringReference,"Guard Baton") || !strcmp(psPackageAndStringReference,"Shovel")))
++        return LocalLanguage::menu(psPackageAndStringReference);
+     if(const auto *live=LocalLanguage::lookup(psPackageAndStringReference,false))return live;
+ #endif
+     value = GetString(psPackageAndStringReference);
+diff --git a/src/ui/ui_main.cpp b/src/ui/ui_main.cpp
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -1,5 +1,8 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <win32/win_content.h>
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
+@@ -806,6 +809,14 @@
+     int savedregs; // [esp+4Ch] [ebp+0h] BYREF
+
+ #ifdef BO1_LOCAL_MODULES
++    if(!localClientNum && CL_GetLocalClientConnectionState(0)==CA_DISCONNECTED){
++        static DWORD nextLanguagePoll=0;
++        const DWORD now=GetTickCount();
++        if(!nextLanguagePoll || int(now-nextLanguagePoll)>=0){
++            nextLanguagePoll=now+500;
++            LocalLanguage::refresh();
++        }
++    }
+     if(!localClientNum && CL_GetLocalClientConnectionState(0)==CA_DISCONNECTED && Content_RefreshMaps()){
+ #ifndef KISAK_SP
+         extern void UI_RefreshAddons();
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -8553,13 +8553,13 @@
+         lineCount = 0;
+         while ( *p )
+         {
+-            for ( p = R_TextLineWrapPosition(p, bufferSize, widthGuess, font, normalizedScale);
+-                        isspace(*(unsigned __int8 *)p);
+-                        ++p )
+-            {
+-                ;
+-            }
+-            ++lineCount;
++            const char *next=R_TextLineWrapPosition(p,bufferSize,widthGuess,font,normalizedScale);
++            // A glyph can be wider than the proposed line. Retry wider
++            // instead of measuring the same byte forever.
++            if(!next || next<=p){lineCount=-1;break;}
++            p=next;
++            while(*p!='\n' && isspace(*(const unsigned char*)p))++p;
++            if(++lineCount>targetLineCount)break;
+         }
+         if ( lineCount == targetLineCount )
+             return widthGuess;
+@@ -8641,12 +8641,43 @@
+         v14 = ceil((float)(textWidth / (float)(int)v15));
+         targetLineWidth = UI_PickWordWrapLineWidth(text, 1024, font, normalizedScale, (int)v15, (int)v14, (int)rect->w);
+     }
++#ifdef BO1_LOCAL_MODULES
++    if(subtitle && cinematic && height>0 && targetLineWidth>0 && scrPlace->realViewportSize[1]>0){
++        // T5 anchors the first baseline, not the block. Keep its position
++        // for short cues and raise longer ones by exactly the overflow.
++        // Measure using the same font, explicit breaks and wrapping used
++        // for the final draw, in this client's viewport.
++        int rows=0;
++        for(const char *s=text;*s;){
++            const auto *next=R_TextLineWrapPosition(s,1024,targetLineWidth,font,normalizedScale);
++            if(!next || next<=s)break;
++            s=next;
++            while(*s!='\n' && isspace(*(const unsigned char *)s))++s;
++            ++rows;
++        }
++        const float base=scrPlace->realViewportBase[1];
++        const float size=scrPlace->realViewportSize[1];
++        const float pad=size*.055f;
++        const float hi=scrPlace->realViewableMax[1];
++        const float lo=scrPlace->realViewableMin[1];
++        const float top=base+(lo>pad && lo<size*.4f?lo:pad);
++        const float bottom=base+(hi>size*.6f && hi<size-pad?hi:size-pad);
++        const float minY=float(ScrPlace_ApplyYinverse(scrPlace,top,rect->vertAlign))+height;
++        const float maxY=float(ScrPlace_ApplyYinverse(scrPlace,bottom,rect->vertAlign))-height*(rows-.65f);
++        if(rows>0 && minY<=maxY){
++            const float was=ya;
++            if(ya>maxY)ya=maxY;
++            if(ya<minY)ya=minY;
++            textRect->y+=ya-was;
++        }
++    }
++#endif
+     p = text;
+     while ( *p )
+     {
+         wrapPosition = R_TextLineWrapPosition(p, 1024, targetLineWidth, font, normalizedScale);
+         len = wrapPosition - p;
+-        if ( wrapPosition - p <= 0 )
++        if ( wrapPosition - p <= 0 || len >= sizeof(buff) )
+         {
+             Com_Printf(13, "WARNING: Error wrapping text: %s\n", text);
+             break;
+@@ -10111,6 +10142,11 @@
+         }
+ #endif
+ #ifdef BO1_LOCAL_MODULES
++        // The controller diagram consumes all navigation, including Escape.
++        // Keep its parent alive for focus, but never leak inactive buttons
++        // through the bottom of the modal or draw native shortcut prompts twice.
++        extern bool BO1_GuideCoversSettings(menuDef_t *);
++        if(!localClientNum && BO1_GuideCoversSettings(menu))paintItemCount=0;
+         bo1action::Frame actions;
+         if(paintItemCount)bo1action::arrange(localClientNum,dc,menu,actions);
+ #endif
+@@ -10970,6 +11006,10 @@
+
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_caption_text.h>
++#ifdef KISAK_SP
++#include "bo1_movie_subtitles.h"
++#include <win32/native4_qa.h>
++#endif
+ #endif
+ float MY_SUBTITLE_GLOWCOLOR[4] = { 0.0, 0.30000001, 0.0, 1.0 };
+
+@@ -11122,9 +11162,38 @@
+     subtitle = cinematic;
+     // The fastfile's cinematic-subtitle directive can be an empty marker.
+     // Leave real localized text, expressions and ordinary subtitles intact.
++    const char *videoText=nullptr;
++#ifdef BO1_LOCAL_MODULES
++    LocalLanguage::FontScope captionFont(cinematic);
++#endif
+     if (cinematic && (!textDefPtr->text || !*textDefPtr->text ||
+-            !I_stricmp(textDefPtr->text,"cinematicsubtitle")) &&
+-            !textDefPtr->textExpData && !item->dvar) return;
++            !I_stricmp(textDefPtr->text,"cinematicsubtitle") ||
++            !I_stricmp(textDefPtr->text,"NOT USING CINEMATIC_SUBTITLES")) &&
++            !textDefPtr->textExpData && !item->dvar) {
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++        videoText=NexoMovie::now();
++        if(videoText && N4_BackgroundTest() && std::getenv("NEXO_QA_MOVIE_BOUNDS")){
++            static constexpr const char *cases[]={"VIDSUBTITLES_REBIRTH_A_VIDEO11",
++                "VIDSUBTITLES_CREEK_A_VIDEO11","VIDSUBTITLES_ZOMBIE_THEATER_A_VIDEO13",
++                "VIDSUBTITLES_WMD_B_VIDEO11"};
++            static int n=-1;
++            static const char *native=nullptr;
++            if(native!=videoText){native=videoText;++n;}
++            if(n>=0 && n<4)if(const auto *test=LocalLanguage::lookup(cases[n],true))videoText=test;
++        }
++        if(videoText && N4_BackgroundTest() && std::getenv("NEXO_QA_CAPTIONS")){
++            static unsigned count=0;
++            static const char *previous=nullptr;
++            if(videoText!=previous && count<4){
++                previous=videoText;
++                static constexpr const char *tags[]={"video01","video02","video03","video04"};
++                BO1_CaptureMenu(tags[count++]);
++                BO1_Trace(va("Video caption rendered row %u size=%u",count,unsigned(strlen(videoText))));
++            }
++        }
++#endif
++        if(!videoText)return;
++    }
+ #if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
+     // The name immediately following the compact emblem normally comes from
+     // the Live cache. Render the local alias only on our own native card.
+@@ -11146,7 +11215,8 @@
+         textPtr=text;
+     }else
+ #endif
+-    if ( textDefPtr && textDefPtr->text )
++    if(videoText)textPtr=const_cast<char*>(videoText);
++    else if ( textDefPtr && textDefPtr->text )
+     {
+         textPtr = (char *)textDefPtr->text;
+     }
+@@ -11346,9 +11416,25 @@
+                 box.x = itemRect->x;
+         }
+ #endif
+-        if ( (0x800000 & item->window.staticFlags) != 0 )
++        if ( (0x800000 & item->window.staticFlags) != 0
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++              || (videoText && Window_GetRect(&item->window)->w>0.0f)
++#endif
++        )
+         {
+             Item_Text_AutoWrapped_Paint(dc->contextIndex, item, textPtr, color, subtitle, MY_SUBTITLE_GLOWCOLOR, cinematic);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++            if(videoText && N4_BackgroundTest() && std::getenv("NEXO_QA_MOVIE_BOUNDS")){
++                static const char *last=nullptr;
++                if(last!=videoText){
++                    last=videoText;
++                    const auto &b=textDefPtr->textRect[dc->contextIndex];
++                    const auto *r=Window_GetRect(&item->window);
++                    BO1_Trace(va("Video caption bounds x=%.1f y=%.1f w=%.1f h=%.1f rect=%.1f %.1f %.1f %.1f anchor=%d,%d",
++                        b.x,b.y,b.w,b.h,r->x,r->y,r->w,r->h,int(r->horzAlign),int(r->vertAlign)));
++                }
++            }
++#endif
+         }
+         else
+         {
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -6,6 +6,7 @@
+ #include <gfx_d3d/filmic/camera_qa.h>
+ #if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
+ #include <client/bo1_zm_end.h>
++#include "bo1_movie_subtitles.h"
+ #endif
+ #include "ui_splitscreen.h"
+ #include <ui/bo1_card_ui.h>
+@@ -36,6 +37,7 @@
+ #include <client/cl_keys.h>
+ #include <client/cl_gamepad.h>
+ #include <client/bo1_caption_text.h>
++#include <gfx_d3d/r_font.h>
+ #include <client/bo1_lan.h>
+ #include <client/bo1_p2p.h>
+ #include <client_mp/cl_input_mp.h>
+@@ -414,6 +416,10 @@
+ namespace bo1pad {
+ #include "bo1_menu_cues.inl"
+ }
++bool BO1_GuideCoversSettings(menuDef_t *menu){
++    return bo1pad::guideOpen && !CL_SplitGuestDrawingMenu() && bo1pad::guideMenu() &&
++        Menu_GetFocused(&UI_GetInfo(0)->uiDC)==menu;
++}
+ bool BO1_PlayerSettings(menuDef_t *m){
+     return bo1pad::PlayerPage::parent==m && !CL_SplitGuestDrawingMenu() && bo1pad::PlayerPage::active();
+ }
+@@ -661,7 +667,7 @@
+         {
+             item.window.name = extra==2?lanButton:guestButton;
+             item.onEvent = &events.actionEvent;
+-            copy.text.text = extra==2?"LAN PARTY":"@MENU_SPLIT_SCREEN_CAPS";
++            copy.text.text = extra==2?"@PLATFORM_SYSTEM_LINK":"@MENU_SPLIT_SCREEN_CAPS";
+             copy.text.textExpData = nullptr;
+         }
+         else
+@@ -1143,6 +1149,14 @@
+         static DWORD start=0;
+         if(!started && Named(name,"main_text")) {
+             started=true;
++            if(std::getenv("NEXO_QA_CAPTIONS")){
++                Dvar_SetBoolByName("cg_subtitles",true);
++                Dvar_SetBoolByName("cg_subtitleNames",true);
++                BO1_Trace(va("Campaign languages ui=%d speech=%d captions=%d",
++                    LocalLanguage::current(LocalLanguage::Game),
++                    LocalLanguage::current(LocalLanguage::Voice),
++                    LocalLanguage::current(LocalLanguage::Subtitle)));
++            }
+             BO1_Trace("campaign test start");
+             Cbuf_AddText(0,std::getenv("NEXO_QA_CHECKPOINT_REOPEN")?"loadgame_continue\n":"spmap cuba\n");
+         }
+@@ -1159,6 +1173,14 @@
+                         Dvar_GetString("mapname"),Dvar_GetInt("g_gameskill"),clients[0].snap.ps.stats[0],clients[0].snap.serverTime);
+                     Cbuf_AddText(0,"quit\n");
+                 }
++                return;
++            }
++            if(std::getenv("NEXO_QA_CAPTIONS")){
++                static int index=0;
++                static constexpr unsigned moments[]={3400,8400,15800,23100,30600,40800,52300,61800,72000,84400,94200};
++                static constexpr const char *tags[]={"cue01","cue02","cue03","cue04","cue05","cue06","cue07","cue08","cue09","cue10","cue11"};
++                if(index<std::size(moments) && elapsed>=moments[index])BO1_CaptureMenu(tags[index++]);
++                if(index==std::size(moments) && elapsed>=96000)Cbuf_AddText(0,"quit\n");
+                 return;
+             }
+             if(!paused && elapsed>27000 && !std::getenv("NEXO_QA_RESTORE")){
+@@ -1532,9 +1554,21 @@
+ #endif
+                 BO1_CaptureMenu("lan_together");together=true;
+             }
++#ifdef KISAK_MP
++            if(std::getenv("NEXO_QA_REWARD_END")){
++                static unsigned table=0;
++                if(!table && clients[0].snap.ps.pm_type==5 && now-live>10000){
++                    table=now;
++                    BO1_Trace("LAN MP final scoreboard");
++                    BO1_CaptureMenu("lan_results");
++                }
++                if(!table && now-live>110000){N4_TestFailure("LAN MP intermission timeout");return;}
++                if(!table || now-table<4200u)return;
++            }
++#endif
+             if(std::getenv("NEXO_QA_RETURN")){
+                 if(hostFirst && std::getenv("NEXO_QA_LAN_JOIN")){
+-                    if(now-live>75000)N4_TestFailure("Guest still playing after host return");
++                    if(now-live>(std::getenv("NEXO_QA_REWARD_END")?125000u:75000u))N4_TestFailure("Guest still playing after host return");
+                     return;
+                 }
+                 if(hostFirst && std::getenv("NEXO_QA_EARLY_RETURN") && !NexoLan::Lobby::visitors[1].endpoint.port)return;
+@@ -1732,7 +1766,16 @@
+             if(verify)++confirmed;
+             if(mask!=lastMask || now-lastChange>(table?7500u:end?900u:9500u) || (restart && now-restart<300)){
+                 BO1_Trace(log);
+-                if(counter<60){
++                if(std::getenv("NEXO_QA_ZM_BRIEF")){
++                    static unsigned seen=0;
++                    auto capture=[&](unsigned bit,const char *name){
++                        if(!(seen&bit)){BO1_CaptureMenu(name);seen|=bit;}
++                    };
++                    if(table)capture(4,"zm_results");
++                    else if(verify && now-endAt>1400)capture(2,"zm_over");
++                    else if(!end && !results && now-started>9000)capture(1,"zm_play");
++                    else if(restart)capture(8,"zm_restart");
++                }else if(counter<60){
+                     static char tags[60][16];char *tag=tags[counter];snprintf(tag,16,"end%02u",counter);++counter;
+                     BO1_CaptureMenu(tag);
+                 }
+@@ -2919,7 +2962,11 @@
+             const int down=host()>=0?K_DPAD_DOWN:K_DOWNARROW;
+             if(!Named(test,"off")){
+                 if(ffa)for(int n=0;n<4;++n)press(right);
+-                else {press(down);for(int n=0;n<3;++n)press(right);}
++                else {
++                    // Ensure both humans have valid opponents even on opposite teams.
++                    if(std::getenv("NEXO_QA_REWARD_END")){press(right);press(right);}
++                    press(down);for(int n=0;n<3;++n)press(right);
++                }
+                 press(down);press(right);
+                 if(Dvar_GetInt(ffa?"nexo_room_bots_total":"nexo_room_bots_enemy")!=(ffa?4:3) ||
+                    !Named(Dvar_GetString("nexo_room_bots_difficulty"),"hard"))N4_TestFailure("MP room bot controls");
+@@ -2985,6 +3032,12 @@
+ #ifdef KISAK_SP
+             press(K_ENTER);
+ #else
++            // Exercise actual intermission and its final challenge updates
++            // instead of simulating points or writing the player's stats.
++            if(std::getenv("NEXO_QA_REWARD_END")){
++                Dvar_SetFromStringByName("scr_tdm_timelimit","1");
++                Dvar_SetFromStringByName("scr_tdm_scorelimit","300");
++            }
+             if(!action(nullptr,"StartListenServer"))N4_TestFailure("LAN start not found");
+ #endif
+             if(!NexoLan::hosting())N4_TestFailure("LAN host did not start");
+diff --git a/src/ui_mp/ui_custom_bots_mp.cpp b/src/ui_mp/ui_custom_bots_mp.cpp
+--- a/src/ui_mp/ui_custom_bots_mp.cpp
++++ b/src/ui_mp/ui_custom_bots_mp.cpp
+@@ -2,6 +2,7 @@
+ #include "ui_main_mp.h"
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_split_bots.h>
++#include <win32/bo1_languages.h>
+ #endif
+ #include <ui/ui_shared.h>
+ #include <ui/ui_utils.h>
+@@ -293,9 +294,11 @@
+     const char *help = teams ? "@OPENBLOPS_BOTS_TEAM_HINT" : "@OPENBLOPS_BOTS_SOLO_HINT";
+     if (humans)
+     {
+-        help = Dvar_GetInt("loc_language") == LANGUAGE_SPANISH
+-            ? "Los jugadores tienen prioridad. Los bots ocupan plazas libres al iniciar."
+-            : "Players take priority. Bots use available slots at match start.";
++#ifdef BO1_LOCAL_MODULES
++        help = LocalLanguage::menu("Players take priority. Bots use available slots at match start.");
++#else
++        help = "Players take priority. Bots use available slots at match start.";
++#endif
+     }
+     else if (seats)
+     {
+diff --git a/src/universal/com_files.cpp b/src/universal/com_files.cpp
+--- a/src/universal/com_files.cpp
++++ b/src/universal/com_files.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <win32/bo1_languages.h>
++#include <win32/bo1_locale_api.h>
+ #endif
+ #include "com_files.h"
+ #include <win32/bo1_local.h>
+@@ -742,29 +743,12 @@
+ }
+
+ #ifdef BO1_LOCAL_MODULES
+-// Use the mounted IWD index. A language directory or an images-only archive
+-// does not establish the presence of a dub. Never redirect unrelated files.
++// Only the private provider can confirm a dub. Never walk mounted .iwd
++// chains from the sound thread, or infer speech from a filename alone.
+ bool LocalLanguage::hasVoice(int language,const char *name){
+-    if(!fs_ignoreLocalized || fs_ignoreLocalized->current.enabled)return false;
+-    for(auto *s=fs_searchpaths;s;s=s->next){
+-        auto *z=s->iwd;
+-        if(!s->bLocalized || s->language!=language || !z || !z->hashTable || !z->hashSize)continue;
+-        if(!name){
+-            WIN32_FILE_ATTRIBUTE_DATA a{};
+-            if(!GetFileAttributesExA(z->iwdFilename,GetFileExInfoStandard,&a) ||
+-               (a.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) ||
+-               (!a.nFileSizeHigh && a.nFileSizeLow<22))continue;
+-        }
+-        if(name){
+-            for(auto *f=z->hashTable[FS_HashFileName(name,z->hashSize)];f;f=f->next)
+-                if(!FS_FilenameCompare(f->name,name))return true;
+-        }else{
+-            for(unsigned i=0;i<z->hashSize;++i)
+-                for(auto *f=z->hashTable[i];f;f=f->next)
+-                    if(f->name && (strstr(f->name,"/sound/vox/") || strstr(f->name,"\\sound\\vox\\")))return true;
+-        }
+-    }
+-    return false;
++    const auto *api=NexoLocale::service;
++    return api && fs_ignoreLocalized && !fs_ignoreLocalized->current.enabled &&
++           api->hasVoice(unsigned(language),name)!=0;
+ }
+ static bool BO1_ReadPath(const searchpath_s *s,const char *file){
+     if(s->bLocalized && s->iwd && !fs_ignoreLocalized->current.enabled){
+diff --git a/src/win32/win_configure.cpp b/src/win32/win_configure.cpp
+--- a/src/win32/win_configure.cpp
++++ b/src/win32/win_configure.cpp
+@@ -3,6 +3,7 @@
+
+ #include <Windows.h>
+ #include "win_localize.h"
++#include <win32/bo1_locale_dialog.h>
+ #include "win_main.h"
+ #include <d3d9.h>
+
+@@ -33,7 +34,7 @@
+             v5 = Win_LocalizeRef("WIN_LOW_MEMORY_TITLE");
+             v3 = Win_LocalizeRef("WIN_LOW_MEMORY_BODY");
+             ActiveWindow = GetActiveWindow();
+-            if ( (N4_BackgroundTest() ? (N4_TestFailure(v3), 0) : MessageBoxA(ActiveWindow, v3, v5, 0x34u)) != 6 )
++            if ( (N4_BackgroundTest() ? (N4_TestFailure(v3), 0) : BO1_LocaleDialog(ActiveWindow, v3, v5, 0x34u)) != 6 )
+             {
+                 Sys_NormalExit();
+                 exit(0);
+@@ -54,7 +55,7 @@
+             v6 = Win_LocalizeRef("WIN_LOW_MEMORY_TITLE");
+             v4 = Win_LocalizeRef("WIN_LOW_MEMORY_BODY");
+             v2 = GetActiveWindow();
+-            if ( (N4_BackgroundTest() ? (N4_TestFailure(v4), 0) : MessageBoxA(v2, v4, v6, 0x34u)) != 6 )
++            if ( (N4_BackgroundTest() ? (N4_TestFailure(v4), 0) : BO1_LocaleDialog(v2, v4, v6, 0x34u)) != 6 )
+             {
+                 Sys_NormalExit();
+                 exit(0);
+diff --git a/src/win32/win_content.cpp b/src/win32/win_content.cpp
+--- a/src/win32/win_content.cpp
++++ b/src/win32/win_content.cpp
+@@ -7,6 +7,7 @@
+
+ #ifdef BO1_LOCAL_MODULES
+ #include "bo1_addons.h"
++#include "bo1_locale_api.h"
+ #include "bo1_languages.h"
+ #include "win_common.h"
+ static NexoContent::Inventory inventory;
+@@ -17,6 +18,7 @@
+     DWORD now=GetTickCount();
+     if(!force && now-checked<500u)return false;
+     checked=now;
++    if(!NexoLocale::service){inventoryReady=true;inventory.present=0;return false;}
+     const std::string root=Sys_DefaultInstallPath();
+     for(int i=0;i<2;i++){
+         auto &h=watch[i];
+@@ -30,8 +32,18 @@
+             if(!FindNextChangeNotification(h)){FindCloseChangeNotification(h);h=INVALID_HANDLE_VALUE;}
+         }
+     }
+-    if(!force)return false;
+-    auto next=inventory.detect([&](const auto &file){return NexoContent::matches(root,file);},LocalLanguage::mapLanguage);
++    // The provider publishes only fully verified map + archive sets.
++    // The engine also needs the localized zone for the *mounted* language.
++    static unsigned localized=0;
++    static DWORD lastProbe=0;
++    const auto *service=NexoLocale::service;
++    if(service && (force || now-lastProbe>5000)){
++        lastProbe=now;
++        localized=0;
++        for(unsigned i=0;i<sizeof NexoContent::maps/sizeof *NexoContent::maps;++i)
++            if(LocalLanguage::mapLanguage(NexoContent::maps[i].name))localized|=1u<<i;
++    }
++    auto next=service?service->maps(localized,force):0u;
+     bool changed=!inventoryReady || inventory.present!=next;
+     inventory.present=next;inventoryReady=true;
+     return changed;
+diff --git a/src/win32/win_localize.cpp b/src/win32/win_localize.cpp
+--- a/src/win32/win_localize.cpp
++++ b/src/win32/win_localize.cpp
+@@ -177,6 +177,12 @@
+     int useRef; // [esp+18h] [ebp-8h]
+     const char *token; // [esp+1Ch] [ebp-4h]
+
++#ifdef BO1_LOCAL_MODULES
++    if(const char *localized=LocalLanguage::systemText(ref))
++        return Win_CopyLocalizationString(localized);
++    if(!ref || !localization.strings)
++        return Win_CopyLocalizationString(ref?ref:"");
++#endif
+     Com_BeginParseSession("localization");
+     strings = localization.strings;
+     do
+diff --git a/src/win32/win_main.cpp b/src/win32/win_main.cpp
+--- a/src/win32/win_main.cpp
++++ b/src/win32/win_main.cpp
+@@ -14,6 +14,7 @@
+ #include <game_mp/g_main_mp.h>
+ #include <sound/snd_driver_xaudio2.h>
+ #include "win_localize.h"
++#include <win32/bo1_locale_dialog.h>
+ #include <monkey/monkey.h>
+ #include <qcommon/threads.h>
+ #include "win_syscon.h"
+@@ -107,7 +108,7 @@
+     v3 = Win_LocalizeRef("WIN_CONFIGURE_UPDATED_TITLE");
+     v2 = Win_LocalizeRef("WIN_CONFIGURE_UPDATED_BODY");
+     ActiveWindow = GetActiveWindow();
+-    return (N4_BackgroundTest() ? (N4_TestFailure(v2), 0) : MessageBoxA(ActiveWindow, v2, v3, 0x44u)) == 6;
++    return (N4_BackgroundTest() ? (N4_TestFailure(v2), 0) : BO1_LocaleDialog(ActiveWindow, v2, v3, 0x44u)) == 6;
+ }
+
+ void Sys_RegisterInfoDvars()
+@@ -153,7 +154,7 @@
+     v3 = Win_LocalizeRef("WIN_COMPUTER_CHANGE_TITLE");
+     v2 = Win_LocalizeRef("WIN_COMPUTER_CHANGE_BODY");
+     ActiveWindow = GetActiveWindow();
+-    return (N4_BackgroundTest() ? (N4_TestFailure(v2), 0) : MessageBoxA(ActiveWindow, v2, v3, 0x44u)) == 6;
++    return (N4_BackgroundTest() ? (N4_TestFailure(v2), 0) : BO1_LocaleDialog(ActiveWindow, v2, v3, 0x44u)) == 6;
+ }
+
+ void __cdecl Sys_ArchiveInfo(int checksum)
+@@ -183,7 +184,7 @@
+     v2 = Win_LocalizeRef("WIN_DIRECTX_INIT_TITLE");
+     v1 = Win_LocalizeRef("WIN_DIRECTX_INIT_BODY");
+     ActiveWindow = GetActiveWindow();
+-    (N4_BackgroundTest() ? (N4_TestFailure(v1), 0) : MessageBoxA(ActiveWindow, v1, v2, 0x10u));
++    (N4_BackgroundTest() ? (N4_TestFailure(v1), 0) : BO1_LocaleDialog(ActiveWindow, v1, v2, 0x10u));
+     ShellExecuteA(0, "open", "Docs\\TechHelp\\Tech Help\\Information\\DirectX.htm", 0, 0, 3);
+     //BLOPS_NULLSUB();
+     exit(-1);
+@@ -210,7 +211,7 @@
+     v5 = Win_LocalizeRef("WIN_OUT_OF_MEM_TITLE");
+     v4 = Win_LocalizeRef("WIN_OUT_OF_MEM_BODY");
+     ActiveWindow = GetActiveWindow();
+-    (N4_BackgroundTest() ? (N4_TestFailure(v4), 0) : MessageBoxA(ActiveWindow, v4, v5, 0x10u));
++    (N4_BackgroundTest() ? (N4_TestFailure(v4), 0) : BO1_LocaleDialog(ActiveWindow, v4, v5, 0x10u));
+     //BLOPS_NULLSUB();
+     exit(-1);
+ }
+@@ -663,7 +664,7 @@
+             v3 = Win_LocalizeRef("WIN_IMPROPER_QUIT_TITLE");
+             v2 = Win_LocalizeRef("WIN_IMPROPER_QUIT_BODY");
+             ActiveWindow = GetActiveWindow();
+-            answer = (N4_BackgroundTest() ? (N4_TestFailure(v2), 0) : MessageBoxA(ActiveWindow, v2, v3, 0x33u));
++            answer = (N4_BackgroundTest() ? (N4_TestFailure(v2), 0) : BO1_LocaleDialog(ActiveWindow, v2, v3, 0x33u));
+             if ( answer == 6 )
+             {
+                 Com_ForceSafeMode();
+@@ -708,7 +709,7 @@
+     v2 = Win_LocalizeRef("WIN_DISK_FULL_TITLE");
+     v1 = Win_LocalizeRef("WIN_DISK_FULL_BODY");
+     ActiveWindow = GetActiveWindow();
+-    (N4_BackgroundTest() ? (N4_TestFailure(v1), 0) : MessageBoxA(ActiveWindow, v1, v2, 0x10u));
++    (N4_BackgroundTest() ? (N4_TestFailure(v1), 0) : BO1_LocaleDialog(ActiveWindow, v1, v2, 0x10u));
+     //BLOPS_NULLSUB();
+     exit(-1);
+ }
+@@ -1068,17 +1069,20 @@
+ char sys_cmdline[1024];
+ char g_open_automate_benchmark[260];
+ #ifdef BO1_LOCAL_MODULES
++#include "bo1_locale_api.h"
+ // The host rejects mixed modules before entering either engine.
+ extern "C" __declspec(dllexport) unsigned __cdecl BO1_RuntimeVersion()
+ {
+ #ifdef KISAK_MP
+-    return 0x01040002u;
++    return 0x01040102u;
+ #else
+-    return 0x01040001u;
+-#endif
+-}
+-extern "C" __declspec(dllexport) int __cdecl BO1_RunLocal(HINSTANCE instance, char *command, int show)
+-{
++    return 0x01040101u;
++#endif
++}
++extern "C" __declspec(dllexport) int __cdecl BO1_RunLocal(HINSTANCE instance, char *command, int show,
++    const NexoLocale::Provider *languages)
++{
++    NexoLocale::service=NexoLocale::accept(languages)?languages:nullptr;
+     return WinMain(instance, nullptr, command, show);
+ }
+ #endif
+@@ -1373,7 +1377,7 @@
+ #ifndef KISAK_SP
+     if ( !GetSystemMetrics(4096) )
+         return 0;
+-    (N4_BackgroundTest() ? (N4_TestFailure("The game can not be run over a remote desktop connection."), 0) : MessageBoxA(0, "The game can not be run over a remote desktop connection.", "CoD", 0));
++    (N4_BackgroundTest() ? (N4_TestFailure(BO1_RemoteDesktopWarning()), 0) : BO1_LocaleDialog(0, BO1_RemoteDesktopWarning(), "CoD", 0));
+     return 1;
+ #else
+     return 0;

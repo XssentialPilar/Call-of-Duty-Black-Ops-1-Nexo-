@@ -14,11 +14,11 @@ static const char *status="";
 static unsigned lastFetch=0;
 static bool entry=false;
 static bool active(){return entry || tab>=0;}
-static const char *tr(const char *en,const char *es){return spanish()?es:en;}
+static const char *tr(const char *en,const char *es){return LocalLanguage::caption(en,es);}
 static const char *title(int i){
     const char *en[]={"SERVERS","HOST MATCH","FRIENDS","RECENT PLAYERS"};
     const char *es[]={"SERVIDORES","CREAR PARTIDA","AMIGOS","RECIENTES"};
-    return (spanish()?es:en)[i];
+    return tr(en[i],es[i]);
 }
 struct Recent {char alias[32];char map[48];unsigned stamp;};
 static std::vector<Recent> recent;
@@ -304,7 +304,7 @@ static void panel(){
 }
 static void joinHeader(){
     text(-277,-174,tr("JOIN BY LINK","UNIRSE POR ENLACE"),342,.56f,false,6);
-    text(276,-175,NexoLan::zombies?"ZOMBIES":"MULTIPLAYER",198,.28f,false,0,true,.80f);
+    text(276,-175,LocalLanguage::menu(NexoLan::zombies?"ZOMBIES":"MULTIPLAYER"),198,.28f,false,0,true,.80f);
     text(-272,-149,tr("NEXO   /   PRIVATE MATCH","NEXO   /   PARTIDA PRIVADA"),532,.28f);
 }
 static void drawVerification(const char *back){
@@ -332,7 +332,7 @@ static void draw(){
         const char *heading=Pair::open?(Pair::hosting?tr("CREATE ROOM","CREAR SALA"):
             tr("JOIN BY LINK","UNIRSE POR ENLACE")):title(tab);
         text(-277,-174,heading,342,.56f,false,6);
-        text(276,-175,tab==1?(NexoLan::zombies?"ZOMBIES":"MULTIPLAYER"):NexoLan::zombies?"PLUTONIUM   /   T5 ZM":"PLUTONIUM   /   T5 MP",198,.28f,false,0,true,.80f);
+        text(276,-175,tab==1?(LocalLanguage::menu(NexoLan::zombies?"ZOMBIES":"MULTIPLAYER")):NexoLan::zombies?"PLUTONIUM   /   T5 ZM":"PLUTONIUM   /   T5 MP",198,.28f,false,0,true,.80f);
         if(Pair::open)text(-272,-149,Pair::personal?tr("NEXO   /   INDIVIDUAL PASS","NEXO   /   PASE INDIVIDUAL"):
             tr("NEXO   /   PRIVATE MATCH","NEXO   /   PARTIDA PRIVADA"),532,.28f);
     }
@@ -382,7 +382,7 @@ static void draw(){
                 if(Named(sharedUiInfo.mapList[i].mapLoadName,map)){map=UI_GetMapDisplayName(map);break;}
             }
             text(-28,y+15,map,121,.295f,hot);
-            text(103,y+15,NexoLan::zombies?"ZOMBIES":r.mode.c_str(),65,.28f,hot);
+            text(103,y+15,NexoLan::zombies?LocalLanguage::menu("ZOMBIES"):r.mode.c_str(),65,.28f,hot);
             if(r.locked)text(176,y+14,tr("KEY","CLAVE"),36,.236f,hot);
             text(268,y+15,va("%d/%d",r.players,r.capacity),50,.307f,hot,0,true);
         }else if(tab==2){
@@ -393,7 +393,7 @@ static void draw(){
         }else if(tab==3){
             const auto &p=recent[k];
             text(-272,y+15,p.alias,228,.30f,hot);text(-28,y+15,p.map,161,.3f,hot);
-            text(268,y+15,va("%u min",(GetTickCount()-p.stamp)/60000),115,.30f,hot,0,true);
+            text(268,y+15,va(LocalLanguage::menu("%u min"),(GetTickCount()-p.stamp)/60000),115,.30f,hot,0,true);
         }
     }
     if(tab==1)Pair::details();

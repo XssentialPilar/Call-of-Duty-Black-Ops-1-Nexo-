@@ -64,6 +64,12 @@ static void profiles(const char *path,unsigned mode){
     assert(check.data.gen==80 && check.data.user[2].kills==22 && check.data.user[6].sessions==1);
     assert(fs::file_size(check.path[0])>sizeof old && fs::file_size(check.path[1])>sizeof old);
     assert(fs::file_size(check.legacy[0])==sizeof old);
+    auto stale=check.data;
+    --stale.user[2].kills;
+    assert(!check.commit(stale));
+    assert(check.baseline.user[2].kills==22);
+    Snapshot probe{};
+    assert(check.read(-1,probe)==Corrupt && check.read(2,probe)==Corrupt);
     auto slot=check.active;
     std::ofstream(check.path[slot],std::ios::binary).put('x');
     assert(check.load(path,mode) && check.active!=slot && check.data.user[2].kills==21);

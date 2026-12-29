@@ -165,6 +165,63 @@ void checkDerivation(){
     std::puts("PASS PBKDF2 1/64/65/1048576, overlength, failed session, restore");
 }
 
+void checkConfirmations(){
+    const DWORD start=0xffffff00u;
+    const Endpoint a{0xc0a80101u,3074},b{a.ip,a.port+1};
+    Hello msg{};
+    putRoomInt(msg.data()+84,start);
+    msg[20]=1;
+    auto *nonce=msg.data()+20;
+    require(confirmations.stage(a,msg,start) && !lookup(a),"confirmation does not allocate a peer");
+    require(!confirmations.find(b,nonce,start),"confirm bound to endpoint");
+    ++msg[20];
+    require(!confirmations.find(a,nonce,start),"confirm bound to nonce");
+    --msg[20];
+    require(confirmations.find(a,nonce,start+2999) && !confirmations.find(a,nonce,start+3000),
+            "unclaimed confirmation expires across clock wrap");
+    require(confirmations.stage(a,msg,start+3100),"delayed guest may retry");
+    const auto *parked=confirmations.find(a,nonce,start+3200);
+    require(parked!=nullptr,"retry with current cookie");
+    confirmations.consume(a,*parked);
+    require(!confirmations.find(a,nonce,start+3201) && !confirmations.stage(a,msg,start+3201),
+            "spent confirmation cannot reopen negotiation");
+    require(confirmations.stage(b,msg,start+3201),"same IP distinct port is independent");
+    ++msg[20];
+    require(confirmations.stage(a,msg,start+cookiePeriod) &&
+            !confirmations.find(a,nonce,start+cookiePeriod+1),"staging does not extend cookie lifetime");
+    --msg[20];
+    confirmations.reset();
+    require(!confirmations.find(b,nonce,start+3202),"room restart forgets confirmation");
+    for(unsigned i=1;i<=96;++i)
+        require(confirmations.stage({a.ip,i},msg,start),"confirmation capacity");
+    require(!confirmations.stage({a.ip,97},msg,start) && confirmations.find({a.ip,1},nonce,start),
+            "bounded staging preserves oldest guest");
+    require(confirmations.stage({a.ip,97},msg,start+3000),"staging capacity recovered");
+    confirmations.reset();
+    const Endpoint recycled{Ice::host.ip+1,Ice::host.port};
+    require(!confirmations.stage(recycled,msg,start) &&
+            confirmations.stage(recycled,msg,start,41) &&
+            confirmations.find(recycled,nonce,start,41) &&
+            !confirmations.find(recycled,nonce,start,42),"confirmation tied to ICE route generation");
+    confirmations.reset();
+    server=true;
+    auto old=std::make_shared<Peer>();
+    old->remote=recycled;
+    old->generation=41;
+    old->created=start;
+    old->busy=true;
+    auto slot=old;
+    progress(slot,start);
+    require(!slot && old.use_count()==1 && old->busy,"stale ICE worker can only finish its own object");
+    old->busy=false;
+    old->nOut=1;
+    slot=old;
+    progress(slot,start);
+    require(!slot && old->nOut==1,"never flush a retired route's pending flight");
+    server=false;
+    std::puts("PASS bounded confirmation staging, expiry, replay, session reset and retry");
+}
+
 bool pairIce(bool hostRole,bool stun,bool deny){
     char in[Ice::maxCode]{},out[Ice::maxCode]{};
     auto read=[&]{
@@ -211,7 +268,7 @@ bool pairIce(bool hostRole,bool stun,bool deny){
                 return false;
             }
         }
-        require(!Ice::importCode(false,false,"nexo-bo1-1.3.12://mp/join/a nexo-bo1-1.3.12://mp/join/b") &&
+        require(!Ice::importCode(false,false,"nexo-bo1-1.4.0://mp/join/a nexo-bo1-1.4.0://mp/join/b") &&
                 Ice::phase()==Ice::Phase::Pass,"reject multiple codes without charging a retry");
         const std::string wrapped=" <"+std::string(in,80)+"\r\n"+std::string(in+80)+"> ";
         require(Ice::importCode(false,false,wrapped.c_str()),"decrypt wrapped host invitation");
@@ -296,7 +353,7 @@ void clipboardCases(const char *line,char (&out)[Ice::maxCode]){
         return Ice::testClipboard(text.c_str(),text.size()+1,out);
     };
     const auto suffix=link.substr(sizeof(NexoVersion::scheme)-1);
-    for(auto prefix:{L"nexo://",L"nexo-bo1-1.3.11://",L"nexo-bo1-1.3.13://"}){
+    for(auto prefix:{L"nexo://",L"nexo-bo1-1.3.12://",L"nexo-bo1-1.4.1://"}){
         const auto foreign=prefix+suffix;
         require(!read(foreign) && Ice::linkIssue()==Ice::LinkIssue::Version,"different release in clipboard");
     }
@@ -328,9 +385,9 @@ DWORD shareRoom(bool hostRole,bool stun,unsigned waitMs,bool reverse,bool simult
             char clean[Ice::maxCode]{};
             clipboardCases(code,clean);
             require(!Ice::contactGuest(clean,0) && Ice::linkIssue()==Ice::LinkIssue::Capacity,"no capacity");
-            require(!Ice::contactGuest(zombies?"nexo-bo1-1.3.12://mp/guest/abc":"nexo-bo1-1.3.12://zm/guest/abc",1) &&
+            require(!Ice::contactGuest(zombies?"nexo-bo1-1.4.0://mp/guest/abc":"nexo-bo1-1.4.0://zm/guest/abc",1) &&
                     Ice::linkIssue()==Ice::LinkIssue::WrongMode,"wrong game mode");
-            require(!Ice::contactGuest(zombies?"nexo-bo1-1.3.12://zm/room/abc":"nexo-bo1-1.3.12://mp/room/abc",1) &&
+            require(!Ice::contactGuest(zombies?"nexo-bo1-1.4.0://zm/room/abc":"nexo-bo1-1.4.0://mp/room/abc",1) &&
                     Ice::linkIssue()==Ice::LinkIssue::NeedGuest,"wrong link direction");
             auto tail=std::strlen(clean)-7;
             const char saved=clean[tail];clean[tail]=saved=='a'?'b':'a';
@@ -386,7 +443,7 @@ DWORD shareRoom(bool hostRole,bool stun,unsigned waitMs,bool reverse,bool simult
         clock.start(pasted);
         char clean[Ice::maxCode]{};
         clipboardCases(code,clean);
-        require(!Ice::joinRoom(zombies?"nexo-bo1-1.3.12://zm/guest/abc":"nexo-bo1-1.3.12://mp/guest/abc",false) &&
+        require(!Ice::joinRoom(zombies?"nexo-bo1-1.4.0://zm/guest/abc":"nexo-bo1-1.4.0://mp/guest/abc",false) &&
                 Ice::linkIssue()==Ice::LinkIssue::NeedRoom,"need a room link");
 #ifdef NEXO_FILTER_TEST
         if(std::getenv("NEXO_TEST_OPTOUT"))stun=false;
@@ -882,7 +939,7 @@ int main(int argc,char **argv){
     qa::require(visitor.seen==600,"duplicate cannot keep a visitor alive");
     visitor.answered(9,700+NexoLan::expireMs);
     qa::require(!visitor.present,"stale confirmation rejected");
-    if(argc==1){qa::checkDerivation();qa::checkPending();return 0;}
+    if(argc==1){qa::checkDerivation();qa::checkConfirmations();qa::checkPending();return 0;}
 #ifdef NEXO_FILTER_TEST
     if(argc==2 && !std::strcmp(argv[1],"bridge-packets")){
         qa::require(NexoLan::Ice::testBridgePackets(),"bridge packet checks");

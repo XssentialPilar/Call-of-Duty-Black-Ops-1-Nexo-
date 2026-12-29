@@ -154,7 +154,8 @@ namespace BO1Store {
         return info;
     }
 }
-BO1CampaignInfo BO1_CampaignInfo() {
+bool BO1_HasCampaignCheckpoint(const char* home);
+static BO1CampaignInfo BO1_CampaignFlags() {
 #ifdef KISAK_SP
     // Call from the active SP/ZM menu. Registered state can be ahead of disk.
     BO1CampaignInfo info;
@@ -183,6 +184,13 @@ BO1CampaignInfo BO1_CampaignInfo() {
 #else
     return BO1Store::savedCampaign();
 #endif
+}
+BO1CampaignInfo BO1_CampaignInfo() {
+    // Cuba has mission index zero even after saving. Only open the encrypted
+    // journal when the ordinary progress flags cannot answer this question.
+    auto info=BO1_CampaignFlags();
+    if(info.resume<=0 && BO1_HasCampaignCheckpoint(BO1Store::home))info.resume=1;
+    return info;
 }
 #ifdef KISAK_SP
 void BO1_ImportProgress() {

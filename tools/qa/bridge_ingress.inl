@@ -2,6 +2,13 @@
 static void bridgeIngress(){
     using namespace NexoLan::Ice;
     namespace B=Bridge;
+    B::Introductions work;
+    for(unsigned n=0;n<6;++n)assert(work.accept("slow",0xfffffff0u));
+    assert(!work.accept("slow",0xfffffff1u));
+    for(int i=1;i<=17;++i)for(int j=0;j<2;++j)
+        assert(work.accept("peer"+std::to_string(i),0xfffffff2u));
+    assert(work.accept("slow",200) && !work.accept("",200));
+    assert(!work.accept(std::string(49,'x'),200));
     // Normal mixed-destination frame from a host plus a broadcast greeting.
     // A guest keeps only its authenticated path's routing label, even when
     // the service rotates the sender uid. The next layer still decrypts.
@@ -22,7 +29,18 @@ static void bridgeIngress(){
     Byte payload[]={1,2,3};
     assert(first.send(B::Record,payload,sizeof payload));
     std::string wire;
-    assert(server.batch(wire) && wire.front()=='"');
+    assert(server.batch(wire) && wire.rfind("\"NX4.",0)==0);
+    // Replay the same intact opaque body under the previous frame family.
+    auto oldWire=wire;
+    oldWire.replace(1,4,"NX1.");
+    client.consume("{\"uid\":\"old\",\"message\":"+oldWire+"}");
+    assert(client.in.empty() && client.hello.empty() && !client.incoming);
+    client.consume("{\"uid\":\"u1\",\"uid\":\"u2\",\"message\":"+wire+"}");
+    client.consume("{\"uid\":\"u1\",\"message\":"+wire+",\"message\":"+wire+"}");
+    auto malformed=wire;
+    malformed[10]='=';
+    client.consume("{\"uid\":\"u1\",\"message\":"+malformed+"}");
+    assert(client.in.empty() && !client.incoming);
     client.consume("{\"uid\":\"rotated\",\"message\":"+wire+"}");
     assert(client.in.size()==2 && client.hello.empty());
     unsigned delivered=0;

@@ -2,7 +2,7 @@
 
 # Play across a local network
 
-Install **NEXO BO1 1.3.12 on every PC**. Choose the same mode on all machines and make sure each installation has the selected map. In Multiplayer use **Local → LAN Party**. In Zombies select **LAN Party** on the TV.
+Install **NEXO BO1 1.4.0 on every PC**. Choose the same mode on all machines and make sure each installation has the selected map. In Multiplayer use **Local → LAN Party**. In Zombies select **LAN Party** on the TV.
 
 [![A guest can join a three-player LAN match on Kino der Toten](media/v1312/lan-kino.png)](gallery.md#lan-party)
 
@@ -39,14 +39,14 @@ Use the arrow keys or controller to move between keys. Use the shift key for cas
 
 **Find Match** filters out rooms running a different [network release](../engine/overlay/src/client/bo1_network_version.h). **Join by IP** skips discovery and still requires an exact release and mode match. A version mismatch can appear as a missing room or a host that does not respond.
 
-Local discovery uses IPv4 multicast on UDP 47741. The room label, version, map, mode, occupancy and game port are visible on the LAN. **Unlisted** hides the announcement. Anyone on the same subnet who knows the address can still request access. Use a unique password to restrict entry. Open rooms provide no identity guarantee, and a shared password only proves knowledge of that secret.
+Local discovery uses IPv4 multicast on UDP 47742. The room label, version, map, mode, occupancy and game port are visible on the LAN. **Unlisted** hides the announcement. Anyone on the same subnet who knows the address can still request access. Use a unique password to restrict entry. Open rooms provide no identity guarantee, and a shared password only proves knowledge of that secret.
 
 Each guest establishes a separate encrypted connection to the host, who processes the game data. Player aliases, Multiplayer playercards and gameplay travel over that channel. Network addresses, packet sizes and timing remain visible.
 
 <details>
-<summary>LAN protocol and limits in 1.3.12</summary>
+<summary>LAN protocol and limits in 1.4.0</summary>
 
-The [LAN protocol](../engine/overlay/src/client/bo1_lan_protocol.h) checks release `0x01030C00` in the 89-byte discovery announcement, the 120-byte `T5P1NXD3` handshake and every 509-byte room message. A roster reply contains a 20-byte header, the 89-byte announcement, 18 slots of 22 bytes each and the 4-byte release. Zombies uses at most four slots. Unused slots contain zeroes.
+The [LAN protocol](../engine/overlay/src/client/bo1_lan_protocol.h) checks release `0x01040000` in the 89-byte discovery announcement, the 120-byte `T5P1NXD4` handshake and every 509-byte room message. A roster reply contains a 20-byte header, the 89-byte announcement, 18 slots of 22 bytes each and the 4-byte release. Zombies uses at most four slots. Unused slots contain zeroes.
 
 After J-PAKE and HKDF-SHA384 derive a per-connection key, the [DTLS adapter](../engine/overlay/src/client/bo1_dtls.cpp) requires DTLS 1.2 with [`TLS_PSK_WITH_AES_256_GCM_SHA384` (`0x00A9`)](https://www.rfc-editor.org/rfc/rfc5487.html#section-2). A failed negotiation stops the join. There is no plaintext fallback.
 
@@ -63,4 +63,4 @@ The initial LAN offer has a six-second deadline. Key exchange and DTLS share a s
 | The room rejects a join | Check the version, selected map, password, open slots and Join in Progress. Refresh the room before retrying. |
 | The host has ended the session | Return to LAN Party and ask the host to start a new room. |
 
-[View screenshots](gallery.md#lan-party) · [Controllers and local profiles](play.md) · [Guía en español](guia-1.3.12.md)
+[View screenshots](gallery.md#lan-party) · [Controllers and local profiles](play.md) · [Guía en español](guia-1.4.0.md)

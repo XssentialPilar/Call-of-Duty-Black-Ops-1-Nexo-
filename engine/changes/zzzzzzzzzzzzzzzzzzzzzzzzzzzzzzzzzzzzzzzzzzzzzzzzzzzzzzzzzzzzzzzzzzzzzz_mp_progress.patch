@@ -1,0 +1,678 @@
+diff --git a/src/bgame/bg_emblems.cpp b/src/bgame/bg_emblems.cpp
+--- a/src/bgame/bg_emblems.cpp
++++ b/src/bgame/bg_emblems.cpp
+@@ -1,3 +1,4 @@
++#include "bg_unlock_policy.h"
+ #include "bg_emblems.h"
+ #include <qcommon/com_gamemodes.h>
+ #include <live/live_stats.h>
+@@ -44,7 +45,11 @@
+
+     rank = LiveStats_GetRank(controllerIndex);
+     prestige = LiveStats_GetPrestige(controllerIndex);
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    if ( BG_UnlockablesHasFullAccess() )
++#else
+     if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) || (allEmblemsUnlocked && allEmblemsUnlocked->current.enabled) )
++#endif
+         return s_emblemSet->layerCount;
+     if ( prestige > 0 )
+         return s_emblemSet->layerCount;
+@@ -75,7 +80,11 @@
+     persistentStats *buffer; // [esp+4h] [ebp-14h]
+     ddlState_t searchState; // [esp+8h] [ebp-10h] BYREF
+
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    if ( BG_UnlockablesHasFullAccess() )
++#else
+     if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) || (allEmblemsPurchased && allEmblemsPurchased->current.enabled) )
++#endif
+         return BG_EmblemsGetUnlockedLayerCount(controllerIndex);
+     RootDDLState = LiveStats_GetRootDDLState();
+     if ( DDL_MoveTo(RootDDLState, &searchState, 2, "emblemStats", "layersPurchased") )
+@@ -441,7 +450,11 @@
+     int unlockPLevel; // [esp+8h] [ebp-8h]
+     int unlockLevel; // [esp+Ch] [ebp-4h]
+
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    if ( BG_UnlockablesHasFullAccess() )
++#else
+     if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) || (allEmblemsUnlocked && allEmblemsUnlocked->current.enabled) )
++#endif
+         return 0;
+     unlockLevel = BG_EmblemsGetIconUnlockLevel(id);
+     unlockPLevel = BG_EmblemsGetIconUnlockPLevel(id);
+@@ -458,7 +471,11 @@
+     int unclassifyAt; // [esp+4h] [ebp-8h]
+     int unlockPLevel; // [esp+8h] [ebp-4h]
+
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    if ( BG_UnlockablesHasFullAccess() )
++#else
+     if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) || (allEmblemsUnlocked && allEmblemsUnlocked->current.enabled) )
++#endif
+         return 0;
+     unlockPLevel = BG_EmblemsGetIconUnlockPLevel(id);
+     if ( unlockPLevel && unlockPLevel > LiveStats_GetPrestige(controllerIndex) )
+@@ -474,7 +491,11 @@
+     persistentStats *buffer; // [esp+4h] [ebp-14h]
+     ddlState_t searchState; // [esp+8h] [ebp-10h] BYREF
+
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    if ( BG_UnlockablesHasFullAccess() )
++#else
+     if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) || (allEmblemsPurchased && allEmblemsPurchased->current.enabled) )
++#endif
+         return 1;
+     if ( BG_EmblemsIsIconLocked(controllerIndex, id) )
+         return 0;
+@@ -800,7 +821,11 @@
+     int unlockPLevel; // [esp+8h] [ebp-8h]
+     int unlockLevel; // [esp+Ch] [ebp-4h]
+
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    if ( BG_UnlockablesHasFullAccess() )
++#else
+     if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) || (allEmblemsUnlocked && allEmblemsUnlocked->current.enabled) )
++#endif
+         return 0;
+     if ( BG_EmblemsIsBackgroundClassified(controllerIndex, id) )
+         return 1;
+@@ -819,7 +844,11 @@
+     int unclassifyAt; // [esp+4h] [ebp-8h]
+     int unlockPLevel; // [esp+8h] [ebp-4h]
+
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    if ( BG_UnlockablesHasFullAccess() )
++#else
+     if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) || (allEmblemsUnlocked && allEmblemsUnlocked->current.enabled) )
++#endif
+         return 0;
+     unlockPLevel = BG_EmblemsGetBackgroundUnlockPLevel(id);
+     if ( unlockPLevel && unlockPLevel > LiveStats_GetPrestige(controllerIndex) )
+@@ -835,7 +864,11 @@
+     persistentStats *buffer; // [esp+4h] [ebp-14h]
+     ddlState_t searchState; // [esp+8h] [ebp-10h] BYREF
+
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    if ( BG_UnlockablesHasFullAccess() )
++#else
+     if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) || (allEmblemsPurchased && allEmblemsPurchased->current.enabled) )
++#endif
+         return 1;
+     if ( !BG_EmblemsGetBackgroundCost(id) )
+         return 1;
+diff --git a/src/bgame/bg_unlock_policy.h b/src/bgame/bg_unlock_policy.h
+--- a/src/bgame/bg_unlock_policy.h
++++ b/src/bgame/bg_unlock_policy.h
+@@ -1,11 +1,11 @@
+ #pragma once
+-// Direct multiplayer has no progression service. Availability is a shared game
+-// policy, independent of UI online/private flags, controller, rank or purchases.
+-constexpr bool BG_UnlockablesHasFullAccess()
+-{
+-#if defined(KISAK_MP) && defined(OPENBLOPS_NO_STEAM_AUTH)
+-    return true;
++// One local progression account per PC. The menu may change this override only
++// outside gameplay. It never writes purchases, XP, prestige or rank to the DDL.
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++#include <atomic>
++inline std::atomic<bool> bo1FullAccess{false};
++inline bool BG_UnlockablesHasFullAccess() { return bo1FullAccess.load(std::memory_order_relaxed); }
++inline void BO1_SetFullAccess(bool value) { bo1FullAccess.store(value,std::memory_order_relaxed); }
+ #else
+-    return false;
++inline constexpr bool BG_UnlockablesHasFullAccess() { return false; }
+ #endif
+-}
+diff --git a/src/bgame/bg_unlockable_items.cpp b/src/bgame/bg_unlockable_items.cpp
+--- a/src/bgame/bg_unlockable_items.cpp
++++ b/src/bgame/bg_unlockable_items.cpp
+@@ -210,7 +210,7 @@
+
+ int __cdecl BG_UnlockablesGetFaceCamoItemIndex(int faceCamoNum)
+ {
+-    if ( faceCamoNum >= s_unlockableItems.numFaceCamoPatterns )
++    if ( faceCamoNum < 0 || faceCamoNum >= s_unlockableItems.numFaceCamoPatterns )
+     {
+         Com_PrintError(
+             13,
+@@ -314,17 +314,7 @@
+ {
+     const char *v2; // eax
+
+-    if ( itemIndex >= 256
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_unlockable_items.cpp",
+-                    533,
+-                    0,
+-                    "%s",
+-                    "itemIndex < MAX_UNLOCKABLE_ITEMS") )
+-    {
+-        __debugbreak();
+-    }
+-    if ( itemIndex >= 256 || itemIndex == -1 )
++    if ( unsigned(itemIndex) >= 256 )
+     {
+         Com_PrintError(13, "Invalid unlockable item %d returning NULL\n", itemIndex);
+         return 0;
+@@ -357,6 +347,9 @@
+
+ char __cdecl BG_UnlockablesAllItemsUnlocked()
+ {
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    return BG_UnlockablesHasFullAccess();
++#else
+     if (BG_UnlockablesHasFullAccess()) return 1;
+     // Private-match loadouts are independent of progression and UI menu state.
+     if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) )
+@@ -368,6 +361,7 @@
+     if ( Com_GameMode_IsPrivateOnlineGame() )
+         return Dvar_GetInt(ui_items_no_cost) > 0;
+     return 0;
++#endif
+ }
+
+ unsigned int __cdecl BG_UnlockablesGetEquippedClanTagFeatureIndex(int controllerIndex)
+@@ -497,6 +491,9 @@
+
+ char __cdecl BG_UnlockablesAllItemsFree()
+ {
++#if defined(KISAK_MP) && defined(BO1_LOCAL_MODULES)
++    return BG_UnlockablesHasFullAccess();
++#else
+     if (BG_UnlockablesHasFullAccess()) return 1;
+     if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) )
+         return 1;
+@@ -507,6 +504,7 @@
+     if ( Com_GameMode_IsPrivateOnlineGame() )
+         return Dvar_GetInt(ui_items_no_cost) > 0;
+     return 0;
++#endif
+ }
+
+ void __cdecl BG_UnlockablesSetClanTagFeatureNew(int controllerIndex, unsigned int index)
+@@ -543,6 +541,7 @@
+
+ void __cdecl BG_UnlockablesPurchaseClanTagFeature(int controllerIndex, unsigned int index)
+ {
++    if (BG_UnlockablesHasFullAccess()) return;
+     const char *ClanTagFeature; // eax
+     const ddlState_t *RootDDLState; // eax
+     const char *v4; // [esp-8h] [ebp-28h]
+@@ -1649,7 +1648,7 @@
+
+ bool __cdecl BG_UnlockablesIsItemValidNotNull(int itemIndex)
+ {
+-    return s_unlockableItems.itemTable[itemIndex].isValid && !s_unlockableItems.itemTable[itemIndex].isNullItem;
++    return unsigned(itemIndex)<256 && s_unlockableItems.itemTable[itemIndex].isValid && !s_unlockableItems.itemTable[itemIndex].isNullItem;
+ }
+
+ void __cdecl BG_UnlockablesSetItemNew(int controllerIndex, int itemIndex)
+@@ -1779,6 +1778,7 @@
+
+ void __cdecl BG_UnlockablesPurchaseItem(int controllerIndex, int itemIndex, int cost)
+ {
++    if (BG_UnlockablesHasFullAccess()) return;
+     itemInfo_t *itemInfo; // [esp+0h] [ebp-8h]
+     int currentCodPoints; // [esp+4h] [ebp-4h]
+
+@@ -1842,6 +1842,7 @@
+
+ void __cdecl BG_UnlockablesSellItem(int controllerIndex, int itemIndex)
+ {
++    if (BG_UnlockablesHasFullAccess()) return;
+     const ddlState_t *RootDDLState; // eax
+     int ActualDefaultItem; // eax
+     char *v4; // [esp-8h] [ebp-34h]
+@@ -1956,7 +1957,7 @@
+     if ( BG_UnlockablesIsItemLocked(controllerIndex, itemIndex) )
+         return 0;
+     StatsBuffer = LiveStorage_GetStatsBuffer(controllerIndex, STATS_LOCATION_NORMAL, 1);
+-    return BG_UnlockablesIsItemPurchasedFromBuffer(StatsBuffer->statsBuffer, itemIndex);
++    return StatsBuffer && BG_UnlockablesIsItemPurchasedFromBuffer(StatsBuffer->statsBuffer, itemIndex);
+ }
+
+ bool __cdecl BG_UnlockablesIsItemDualWieldPurchased(int controllerIndex, int itemIndex)
+@@ -2061,6 +2062,7 @@
+
+ void __cdecl BG_UnlockablesPurchaseItemAttachmentPoint(int controllerIndex, int itemIndex, const char *attachmentPoint)
+ {
++    if (BG_UnlockablesHasFullAccess()) return;
+     const ddlState_t *RootDDLState; // eax
+     char *v4; // [esp-Ch] [ebp-30h]
+     persistentStats *buffer; // [esp+0h] [ebp-24h]
+@@ -2158,6 +2160,7 @@
+
+ void __cdecl BG_UnlockablesPurchaseItemAttachment(int controllerIndex, int itemIndex, eAttachment attachmentNum)
+ {
++    if (BG_UnlockablesHasFullAccess()) return;
+     const char *AttachmentName; // eax
+     int cost; // [esp-8h] [ebp-18h]
+     const AttachmentTableEntry *attachmentInfo; // [esp+0h] [ebp-10h]
+@@ -2997,7 +3000,8 @@
+     persistentStats *buffer; // [esp+4h] [ebp-14h]
+     ddlState_t searchState; // [esp+8h] [ebp-10h] BYREF
+
+-    if ( Dvar_GetInt(ui_items_no_cost) )
++    if ( BG_UnlockablesHasFullAccess() ) return true;
++    if ( BG_UnlockablesAllItemsFree() )
+         return Dvar_GetBool("custom_perks_allow_pro");
+     if ( BG_UnlockablesAllItemsUnlocked() )
+         return 1;
+@@ -3095,7 +3099,7 @@
+ {
+     itemInfo_t *itemInfo; // [esp+0h] [ebp-4h]
+
+-    if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) )
++    if ( BG_UnlockablesAllItemsUnlocked() )
+         return 0;
+     itemInfo = BG_UnlockablesGetItemInfo(itemIndex);
+     return itemInfo && itemInfo->unclassifyAt > s_unlockableItems.numPurchasedItemsInSlot;
+@@ -3108,7 +3112,7 @@
+     itemInfo_t *itemInfo; // [esp+8h] [ebp-8h]
+     itemInfo_t *currItemInfo; // [esp+Ch] [ebp-4h]
+
+-    if ( Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) )
++    if ( BG_UnlockablesAllItemsUnlocked() )
+         return 0;
+     if ( !BG_UnlockablesIsItemValidNotNull(itemIndex) )
+         return 0;
+@@ -3278,7 +3282,7 @@
+     itemInfo = BG_UnlockablesGetItemInfo(itemIndex);
+     if ( !itemInfo )
+         return 0;
+-    if ( BG_UnlockablesHasFullAccess() || Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH) )
++    if ( BG_UnlockablesAllItemsUnlocked() )
+         return 1;
+     if ( rank < 0 )
+     {
+@@ -3348,8 +3352,8 @@
+     char *v7; // [esp-Ch] [ebp-24h]
+     ddlState_t searchState; // [esp+4h] [ebp-14h] BYREF
+
+-    if (BG_UnlockablesHasFullAccess() && (optionIndex < 0 || optionIndex >= BG_GetWeaponOptionCount()
+-        || !BG_UnlockablesGetItemInfo(itemIndex))) return false;
++    if (optionIndex < 0 || optionIndex >= BG_GetWeaponOptionCount()
++        || unsigned(itemIndex)>=256 || !BG_UnlockablesGetItemInfo(itemIndex)) return false;
+     if ( BG_UnlockablesAllItemsFree() )
+         return 1;
+     if ( !optionIndex )
+@@ -4116,6 +4120,7 @@
+
+ void __cdecl BG_UnlockablesPurchaseItemOption(int controllerIndex, int itemIndex, int optionIndex)
+ {
++    if (BG_UnlockablesHasFullAccess()) return;
+     const char *WeaponOptionReference; // eax
+     eWeaponOptionGroup WeaponOptionGroup; // [esp+0h] [ebp-14h]
+     int cost; // [esp+8h] [ebp-Ch]
+diff --git a/src/cgame/cg_weapon_options.cpp b/src/cgame/cg_weapon_options.cpp
+--- a/src/cgame/cg_weapon_options.cpp
++++ b/src/cgame/cg_weapon_options.cpp
+@@ -110,7 +110,7 @@
+                 overrides[i] = DB_FindXAssetHeader(ASSET_TYPE_MATERIAL, (char*)materialName, 1, -1).material;
+                 if ( overrides[i] )
+                 {
+-                    if ( this->facepaintMaterials[0]->textureCount != 1 )
++                    if ( overrides[i]->textureCount != 1 || !overrides[i]->textureTable )
+                     {
+                         Com_PrintWarning(0, "Weapon option material '%s' can have only 1 texture\n", materialName);
+                         overrides[i] = 0;
+@@ -834,7 +834,10 @@
+                 fpPattern = weaponOptions.i >> 26;
+                 if ( weaponOptions.i >> 26 )
+                 {
+-                    if ( this->facepaintMaterials[fpPattern] )
++                    if ( this->facepaintMaterials[0] && this->facepaintMaterials[fpPattern]
++                         && this->facepaintMaterials[0]->textureTable && this->facepaintMaterials[fpPattern]->textureTable
++                         && this->facepaintMaterials[0]->textureTable->u.image
++                         && this->facepaintMaterials[fpPattern]->textureTable->u.image )
+                         return R_AllocTextureOverride(
+                                          modelMask,
+                                          this->facepaintMaterials[0]->textureTable->u.image,
+diff --git a/src/client_mp/sv_client_mp.cpp b/src/client_mp/sv_client_mp.cpp
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -1,3 +1,4 @@
++#include <bgame/bg_unlockable_items.h>
+ #include <live/bo1_local_classes.h>
+ #include <server_mp/sv_offline_stats.h>
+ #include <clientscript/cscr_vm.h>
+@@ -1619,6 +1620,9 @@
+             memcpy(client->globalStats, global->statsBuffer, sizeof(client->globalStats));
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
+         LocalClasses::apply(client->header.netchan.remoteAddress.port,client->stats,client->globalStats);
++        LocalClasses::filter(client->stats,client->globalStats);
++        memset(client->purchasedItems,0,sizeof(client->purchasedItems));
++        BG_UnlockablesSetPurchasedBits(client->stats,client->purchasedItems);
+ #endif
+     }
+ #endif
+diff --git a/src/game_mp/g_scr_main_mp.cpp b/src/game_mp/g_scr_main_mp.cpp
+--- a/src/game_mp/g_scr_main_mp.cpp
++++ b/src/game_mp/g_scr_main_mp.cpp
+@@ -14231,11 +14231,12 @@
+
+     isLocked = 0;
+     playerEnt = GetEntity(entref);
+-    if ( !playerEnt || playerEnt->client )
++    if ( playerEnt && playerEnt->client )
+     {
+         if ( Scr_GetNumParam(SCRIPTINSTANCE_SERVER) == 1 )
+         {
+             itemIndex = Scr_GetInt(0, SCRIPTINSTANCE_SERVER);
++            if (unsigned(itemIndex)>=256) return true;
+             if ( itemIndex && itemIndex < 256 && CL_LocalClient_GetActiveCount() )
+             {
+                 ClientRank = G_GetClientRank(playerEnt->s.number);
+@@ -14281,10 +14282,13 @@
+     {
+         __debugbreak();
+     }
+-    return clientNum < 0x20
+-            && itemIndex < 0x100
+-            && ((BG_UnlockablesHasFullAccess() && BG_UnlockablesIsItemValidNotNull(itemIndex))
++    return unsigned(clientNum) < 0x20
++            && unsigned(itemIndex) < 0x100
++            && ((BG_UnlockablesHasFullAccess() && BG_UnlockablesIsItemValidNotNull(itemIndex)
++                    && svs.clients[clientNum].header.netchan.remoteAddress.type==NA_LOOPBACK)
++#if !defined(BO1_LOCAL_MODULES) || !defined(KISAK_MP)
+                 || Com_GameMode_IsGameMode(GAMEMODE_PRIVATE_MATCH)
++#endif
+                 || ((1 << (itemIndex & 7)) & svs.clients[clientNum].purchasedItems[(int)itemIndex >> 3]) == 1 << (itemIndex & 7));
+ }
+
+diff --git a/src/live/custom_class_sync.cpp b/src/live/custom_class_sync.cpp
+--- a/src/live/custom_class_sync.cpp
++++ b/src/live/custom_class_sync.cpp
+@@ -1,5 +1,9 @@
+ #include "custom_class_sync.h"
+ #if defined(KISAK_MP) && defined(OPENBLOPS_NO_STEAM_AUTH) && !defined(KISAK_DEDICATED)
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_local_classes.h"
++#include <memory>
++#endif
+ #include "custom_class_transport.h"
+ #include "live_stats.h"
+ #include "live_storage.h"
+@@ -59,6 +63,13 @@
+     auto *schema = LiveStats_GetStatsDDL();
+     if (!normal || !global || !schema || !ClassLayout(start, bits, bytes))
+         Com_Error(ERR_DROP, "Cannot send custom classes: local loadouts are unavailable");
++#ifdef BO1_LOCAL_MODULES
++    auto local=std::make_unique<persistentStats>(*normal);
++    auto account=std::make_unique<persistentStats>(*global);
++    LocalClasses::filter(local->statsBuffer,account->statsBuffer);
++    normal=local.get();
++    global=account.get();
++#endif
+     auto snapshot = customclasses::Pack(normal->statsBuffer, start, bits);
+     auto globalClasses = customclasses::Pack(global->statsBuffer, start, bits);
+     snapshot.insert(snapshot.end(), globalClasses.begin(), globalClasses.end());
+diff --git a/src/live/live_stats.cpp b/src/live/live_stats.cpp
+--- a/src/live/live_stats.cpp
++++ b/src/live/live_stats.cpp
+@@ -1,3 +1,6 @@
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++#include <live/bo1_local_classes.h>
++#endif
+ #include "live_stats.h"
+ #include <universal/assertive.h>
+ #include "live_storage.h"
+@@ -469,7 +472,12 @@
+     {
+         __debugbreak();
+     }
+-    return LiveStats_GetDDLIntStat(controllerIndex, &searchState);
++    const int value=LiveStats_GetDDLIntStat(controllerIndex, &searchState);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++    if(nOperands==3 && !I_stricmp(operands[0],"cacLoadouts"))
++        return LocalClasses::preview(controllerIndex,operands[2],searchState,value);
++#endif
++    return value;
+ }
+
+ unsigned int __cdecl LiveStats_GetDIntStat(int controllerIndex, ddlState_t *searchState)
+diff --git a/src/live/live_storage.cpp b/src/live/live_storage.cpp
+--- a/src/live/live_storage.cpp
++++ b/src/live/live_storage.cpp
+@@ -1,3 +1,4 @@
++#include <bgame/bg_unlock_policy.h>
+ #include "live_storage.h"
+ #ifdef KISAK_MP
+ #define STATS_METADATA(buffer, field, legacyOffset) ((buffer)->field)
+@@ -308,6 +309,9 @@
+     }
+ #if defined(KISAK_MP) && !defined(KISAK_DEDICATED)
+ #ifdef BO1_LOCAL_MODULES
++    char prefs[MAX_PATH];
++    const int n=snprintf(prefs,sizeof prefs,"%s\\mandos.ini",BO1_Home());
++    BO1_SetFullAccess(n>0 && n<int(sizeof prefs) && GetPrivateProfileIntA("Profiles","MPUnlockAll",0,prefs)==1);
+     LocalClasses::factory(normal,LiveStorage_GetPersStatsBuffer(0,STATS_LOCATION_GLOBAL,false));
+ #endif
+     LiveStorage_LoadOfflineProfile(controllerIndex);
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -9485,6 +9485,13 @@
+     compareRect.y = rect->y;
+     compareRect.w = listPtr->elementWidth;
+     compareRect.h = listPtr->elementHeight;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    // Match Item_ListBox_PaintHighlight. Subtracting half a row and
++    // truncating (instead of rounding) selected the previous paint.
++    const bool cacList = listPtr->special==58.f && !Window_IsHorizontal(&item->window)
++        && item->parent && item->parent->window.name && !I_stricmp(item->parent->window.name,"menu_cac_custom");
++    if(cacList)compareRect.y+=1.f+(listPtr->highlightTexture ? listPtr->elementHeight/7.f : 2.f);
++#endif
+     scrPlace = &scrPlaceView[contextIndex];
+     compareX = ScrPlace_ApplyX(scrPlace, x, 4);
+     compareY = ScrPlace_ApplyY(scrPlace, y, 4);
+@@ -9496,6 +9503,10 @@
+         &compareRect.h,
+         rect->horzAlign,
+         rect->vertAlign);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if(cacList && compareRect.h>0)
++        return listPtr->startPos[contextIndex]+(compareY>compareRect.y?int((compareY-compareRect.y)/compareRect.h):0);
++#endif
+     if ( Window_IsHorizontal(&item->window) )
+         return (int)((float)((float)(compareX - compareRect.x) / compareRect.w) - 0.4999999990686774)
+                  + listPtr->startPos[contextIndex];
+@@ -10791,6 +10802,32 @@
+                     rectDef_s &rect,original;
+                     ~RestoreRect(){rect=original;}
+                 } restore{item->window.rect,item->window.rect};
++                // The stock portrait quad is top anchored, while the CAC frame
++                // uses centre alignment. Anchor its lower edge to the actual
++                // inner panel, before UI scaling. RestoreRect also covers exits
++                // during transitions. Do not touch class, weapon or HUD geometry.
++                extern bool BO1_ViewerHasPortrait();
++                auto &portrait=item->window;
++                if(parent && parent->window.name && !I_stricmp(parent->window.name,"menu_cac_custom") &&
++                   portrait.background && portrait.background->info.name &&
++                   !I_stricmp(portrait.background->info.name,"ui_viewer") && BO1_ViewerHasPortrait()){
++                    for(int i=0;i<parent->itemCount;++i){
++                        const auto *piece=parent->items[i];
++                        if(!piece || !piece->window.background)continue;
++                        const auto *mat=piece->window.background->info.name;
++                        if(!mat || I_stricmp(mat,"menu_mp_lobby_frame_inner"))continue;
++                        const auto &frame=piece->window.rect;
++                        auto &r=portrait.rect;
++                        if(frame.h>0 && r.h>0 && r.w>0){
++                            const float scale=1.10f;
++                            r.x-=.5f*(scale-1)*r.w;
++                            r.w*=scale;r.h*=scale;
++                            r.vertAlign=frame.vertAlign;
++                            r.y=frame.y+frame.h-r.h-1.f;
++                        }
++                        break;
++                    }
++                }
+                 BO1_PauseFooter(dc,item);
+ #endif
+                 if ( item->window.style == 5 )
+@@ -13387,6 +13424,37 @@
+
+     x = (int)dc->cursor.x;
+     y = (int)dc->cursor.y;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    // After pad/keyboard navigation the stock mouse cache can swallow the
++    // first movement. Only change the focused portrait feeder, never run its
++    // purchase/equip action or steal focus from the scrollbar or a dialog.
++    extern bool BO1_ViewerHasPortrait();
++    if(dc->isCursorVisible && !itemCapture && !g_waitingForKey && BO1_ViewerHasPortrait()){
++        auto *active=Menu_GetFocused(dc);
++        if(active && active->window.name && !I_stricmp(active->window.name,"menu_cac_custom") &&
++           !Menu_ItemsAreAnimating(localClientNum,dc,active)){
++            const int ctx=dc->contextIndex;
++            for(int i=active->itemCount-1;i>=0;--i){
++                auto *entry=active->items[i];
++                if(!entry || entry->type!=4 || !Window_HasFocus(ctx,&entry->window) ||
++                   !Item_IsVisible(localClientNum,ctx,entry))continue;
++                auto *list=Item_GetListBoxDef(entry);
++                if(!list || list->special!=58.f || list->notselectable || Window_IsHorizontal(&entry->window))continue;
++                auto r=*Window_GetRect(&entry->window);
++                if(Item_ListBox_RequiresScroll(localClientNum,ctx,entry))r.w-=16;
++                if(!Rect_ContainsPoint(ctx,&r,dc->cursor.x,dc->cursor.y))continue;
++                const int row=Item_ListBox_GetIndexForMouse(ctx,entry,dc->cursor.x,dc->cursor.y);
++                if(row>=list->startPos[ctx] && row<list->endPos[ctx] && row>=0 &&
++                   row<int(UI_FeederCount(localClientNum,ctx,list->special,list))){
++                    list->mousePos=row;
++                    if(list->cursorPos[ctx]!=row)
++                        Item_ListBox_ModalSelection(localClientNum,ctx,entry,int(dc->cursor.x),int(dc->cursor.y));
++                }
++                break;
++            }
++        }
++    }
++#endif
+     if ( mouseLocationX == 0x7FFFFFFF && mouseLocationY == 0x7FFFFFFF )
+     {
+         mouseLocationX = (int)dc->cursor.x;
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1,3 +1,4 @@
++#include <bgame/bg_unlock_policy.h>
+ #include <gfx_d3d/filmic/camera_qa.h>
+ #if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
+ #include <client/bo1_zm_end.h>
+diff --git a/src/ui/ui_viewer.cpp b/src/ui/ui_viewer.cpp
+--- a/src/ui/ui_viewer.cpp
++++ b/src/ui/ui_viewer.cpp
+@@ -68,6 +68,14 @@
+ { "primary", "secondary", NULL };
+
+ UIViewer uiViewer;
++
++bool BO1_ViewerHasPortrait()
++{
++    return uiViewer.inited && !uiViewer.ingame &&
++        (uiViewer.mode==UIViewer::MODE_EDIT_PLAYER_FACE_PATTERN ||
++         uiViewer.mode==UIViewer::MODE_EDIT_PLAYER_FACE_PATTERN_COLOR ||
++         uiViewer.mode==UIViewer::MODE_EDIT_PLAYER_HEAD);
++}
+
+ bool s_viewerRotateLeftRepeatEnabled;
+ bool s_viewerRotateRightRepeatEnabled;
+@@ -768,16 +776,30 @@
+                 UIViewer::AddPlayerToScene(&playerParams, &weaponParam, 0);
+                 break;
+             case MODE_EDIT_PLAYER_FACE_PATTERN:
+-                v7 = BG_UnlockablesIsItemClassified(sharedUiInfo.itemIndex)
+-                    || BG_UnlockablesIsItemLocked(this->controllerIndex, sharedUiInfo.itemIndex);
+-                isLocked = v7;
+-                playerParams.facePatternIndex = !v7 ? sharedUiInfo.itemIndex : 0;
+-                UIViewer::AddPlayerToScene(&playerParams, &weaponParam, v7);
++            case MODE_EDIT_PLAYER_FACE_PATTERN_COLOR:
++            {
++                const bool pattern = this->mode == MODE_EDIT_PLAYER_FACE_PATTERN;
++                const int item = sharedUiInfo.itemIndex;
++                const int slot = pattern ? LOADOUTSLOT_FACEPAINT_PATTERN : LOADOUTSLOT_FACEPAINT_COLOR;
++                // Highlighting never equips an item. Keep the equipped value on
++                // unrelated or transient feeder selections and respect classified rows.
++                if (unsigned(item) < 256 && BG_UnlockablesIsItemValidNotNull(item)
++                    && BG_UnlockablesGetItemLoadoutSlot(item) == slot)
++                {
++                    const bool hidden = BG_UnlockablesIsItemClassified(item);
++                    const int index = hidden ? 0 : BG_UnlockablesGetFaceCamoNumFromItemIndex(item);
++                    if (pattern && unsigned(index) < 64) playerParams.facePatternIndex = index;
++                    if (!pattern && unsigned(index) < 16) playerParams.faceColorIndex = index;
++                    isLocked = hidden; // The list owns rank/cost locks. Keep unclassified previews lit.
++                }
++                else if (item == 0)
++                {
++                    if (pattern) playerParams.facePatternIndex = 0;
++                    else playerParams.faceColorIndex = 0;
++                }
++                UIViewer::AddPlayerToScene(&playerParams, &weaponParam, isLocked);
+                 break;
+-            case MODE_EDIT_PLAYER_FACE_PATTERN_COLOR:
+-                playerParams.faceColorIndex = sharedUiInfo.itemIndex;
+-                UIViewer::AddPlayerToScene(&playerParams, &weaponParam, 0);
+-                break;
++            }
+             case MODE_COMBAT_RECORD:
+                 weaponParamForCombatRecord.currentAttachmentPoint = -1;
+                 weaponParamForCombatRecord.weaponSlot = WEAPON_PRIMARY;
+diff --git a/src/ui_mp/ui_feeders_mp.cpp b/src/ui_mp/ui_feeders_mp.cpp
+--- a/src/ui_mp/ui_feeders_mp.cpp
++++ b/src/ui_mp/ui_feeders_mp.cpp
+@@ -1382,7 +1382,7 @@
+         isSelectedItem = Window_HasFocus(contextIndex, &item->window);
+     }
+     cost = BG_UnlockablesGetItemCost(itemIndex);
+-    v10 = BG_UnlockablesIsItemLocked(controllerIndex, itemIndex) && !Dvar_GetInt(ui_items_no_cost);
++    v10 = BG_UnlockablesIsItemLocked(controllerIndex, itemIndex) && !BG_UnlockablesAllItemsFree();
+     itemLocked = v10;
+     if ( BG_UnlockablesIsItemPurchased(controllerIndex, itemIndex) || v10 )
+         cost = 0;
+@@ -1543,7 +1543,7 @@
+     }
+     itemIndex = BG_UnlockablesGetItemIndexInSlot(index);
+     cost = BG_UnlockablesGetItemCost(itemIndex);
+-    if ( BG_UnlockablesIsItemPurchased(controllerIndex, itemIndex) || Dvar_GetInt(ui_items_no_cost) )
++    if ( BG_UnlockablesIsItemPurchased(controllerIndex, itemIndex) || BG_UnlockablesAllItemsFree() )
+         cost = 0;
+     if ( listPtr->cursorPos[contextIndex] == index )
+         sharedUiInfo.itemIndex = itemIndex;
+@@ -1632,7 +1632,7 @@
+         case 2:
+             if ( cost )
+             {
+-                if ( Dvar_GetInt(ui_items_no_cost) )
++                if ( BG_UnlockablesAllItemsFree() )
+                 {
+                     result = (char *)"";
+                 }
+@@ -2631,7 +2631,7 @@
+     itemIndex = BG_UnlockablesGetItemIndexInSlot(index);
+     cost = BG_UnlockablesGetItemCost(itemIndex);
+     itemPurchased = BG_UnlockablesIsItemPurchased(controllerIndex, itemIndex);
+-    v7 = BG_UnlockablesIsItemLocked(controllerIndex, itemIndex) && !Dvar_GetInt(ui_items_no_cost);
++    v7 = BG_UnlockablesIsItemLocked(controllerIndex, itemIndex) && !BG_UnlockablesAllItemsFree();
+     itemClassified = BG_UnlockablesIsItemClassified(itemIndex);
+     return UI_FeederItemColor_ItemList(
+                      controllerIndex,
+diff --git a/src/universal/com_expressions_eval.cpp b/src/universal/com_expressions_eval.cpp
+--- a/src/universal/com_expressions_eval.cpp
++++ b/src/universal/com_expressions_eval.cpp
+@@ -1,3 +1,6 @@
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++#include <live/bo1_local_classes.h>
++#endif
+ #include "com_expressions_eval.h"
+ #include <ui/bo1_card_ui.h>
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
+@@ -12560,6 +12563,10 @@
+                     __debugbreak();
+                 }
+                 result.internals.intVal = LiveStats_GetDIntStat(controllerIndex, &searchState);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++                result.internals.intVal=LocalClasses::preview(controllerIndex,list.operands[1].internals.string,
++                                                              searchState,result.internals.intVal);
++#endif
+                 AddOperandToStack(dataStack, &result);
+             }
+             else

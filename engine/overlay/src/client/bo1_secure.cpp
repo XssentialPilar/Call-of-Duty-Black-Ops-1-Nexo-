@@ -52,9 +52,9 @@ bool emptyBytes(const Bytes *p,size_t n){
     for(size_t i=0;i<n;++i)if(p[i])return false;
     return true;
 }
-bool rawSend(Endpoint dest,const Bytes *p,size_t n){
+bool rawSend(Endpoint dest,const Bytes *p,size_t n,uint64_t generation){
     if(!ip_socket || ip_socket==INVALID_SOCKET || !n || n>maxPlain+37)return false;
-    if(virtualPeer(dest.ip))return Ice::send(dest,p,n);
+    if(virtualPeer(dest.ip))return generation && Ice::send(dest,p,n,generation);
     sockaddr_in addr{};
     addr.sin_family=AF_INET;
     addr.sin_port=htons(static_cast<unsigned short>(dest.port));
@@ -104,7 +104,9 @@ void CALLBACK deriveKey(PTP_CALLBACK_INSTANCE,void *arg){
     Sha256 sha;
     Key normalized{};
     const bool longKey=job.length>64;
-    job.ok=sha.alg && (!longKey || hashLongPassword(job.input.get(),job.length,normalized)) &&
+    const bool ready=sha.alg && (!longKey || hashLongPassword(job.input.get(),job.length,normalized));
+    if(longKey)job.wipe();
+    job.ok=ready &&
         BCryptDeriveKeyPBKDF2(sha.alg,longKey?normalized.data():job.input.get(),
         longKey?ULONG(normalized.size()):job.length,
         job.salt.data(),ULONG(job.salt.size()),600000,job.key.data(),ULONG(job.key.size()),0)>=0;
@@ -202,6 +204,9 @@ struct Audit {
 };
 struct Peer {
     Endpoint remote{};
+    uint64_t generation=0;
+    bool current()const{return !virtualPeer(remote.ip) ||
+        (generation && Ice::generation(remote)==generation);}
     bool server=false,direct=false,started=false,failed=false;
     DWORD created=0,seen=0,lastStep=0;
     Salt nonce{};
@@ -227,7 +232,7 @@ struct Peer {
 bool emit(void *opaque,const Bytes *p,size_t n){
     auto &peer=*static_cast<Peer*>(opaque);
     if(peer.direct){
-        const bool sent=rawSend(peer.remote,p,n);
+        const bool sent=rawSend(peer.remote,p,n,peer.generation);
         if(sent && peer.audit)peer.audit->tx.record(p,n);
         return sent;
     }
@@ -260,6 +265,7 @@ std::atomic<SecureState> state{SecureState::Off};
 std::atomic<const char*> reason{""};
 bool server=false,protectedHost=false;
 Endpoint target{};
+uint64_t targetGeneration=0;
 Salt salt{};
 Key key{},cookieSecret{};
 std::shared_ptr<Derivation> job;
@@ -314,6 +320,67 @@ void openSeed(){
 }
 DWORD since=0,lastHello=0,lastOffer=0,lastTick=0;
 Ingress::Handshakes admission;
+// Confirm proves return reachability, not possession of a password. Park
+// only the accepted public hello until its first matching exchange flight
+// arrives. Never tie up a Peer, a key copy or one of the six negotiations
+// on a confirmation alone. The guest repeats Confirm before each retry.
+class Confirmations {
+    struct Pending {
+        Endpoint source{};
+        uint64_t generation=0;
+        DWORD received=0;
+        Hello hello{};
+    };
+    struct Used {
+        Endpoint source{};
+        DWORD issued=0;
+        Salt nonce{};
+    };
+    // Fixed storage. Admission permits a burst of 24 and 24 confirms/s.
+    static constexpr unsigned waitMs=3000;
+    std::array<Pending,24+24*waitMs/1000> pending{};
+    std::array<Used,24+24*(cookiePeriod/1000+1)> used{};
+    size_t next=0;
+public:
+    void reset(){
+        SecureZeroMemory(pending.data(),sizeof pending);
+        SecureZeroMemory(used.data(),sizeof used);
+        next=0;
+    }
+    bool stage(Endpoint source,const Hello &msg,DWORD now,uint64_t generation=0){
+        if(virtualPeer(source.ip)!=bool(generation))return false;
+        const auto *nonce=msg.data()+20;
+        for(const auto &entry:used)
+            if(entry.source==source && now-entry.issued<=cookiePeriod &&
+               equalBytes(entry.nonce.data(),nonce,16))return false;
+        Pending *free=nullptr;
+        for(auto &entry:pending){
+            if(entry.source==source && equalBytes(entry.hello.data()+20,nonce,16)){
+                free=&entry;break;
+            }
+            if(!free && (!entry.source.ip || now-entry.received>=waitMs))free=&entry;
+        }
+        if(!free)return false;
+        *free={source,generation,now,msg};
+        return true;
+    }
+    const Hello *find(Endpoint source,const Bytes *nonce,DWORD now,uint64_t generation=0)const{
+        for(const auto &entry:pending)
+            if(entry.source==source && entry.generation==generation && now-entry.received<waitMs &&
+               now-getRoomInt(entry.hello.data()+84)<=cookiePeriod &&
+               equalBytes(entry.hello.data()+20,nonce,16))return &entry.hello;
+        return nullptr;
+    }
+    void consume(Endpoint source,const Hello &msg){
+        auto &entry=used[next];
+        next=(next+1)%used.size();
+        entry.source=source;
+        entry.issued=getRoomInt(msg.data()+84);
+        std::memcpy(entry.nonce.data(),msg.data()+20,entry.nonce.size());
+        // Other staged nonces for this exact socket predate this connection.
+        for(auto &old:pending)if(old.source==source)old={};
+    }
+} confirmations;
 void releasePeer(std::shared_ptr<Peer> &slot){
 #ifndef KISAK_SP
     if(slot && slot->cards.own>=0){
@@ -336,10 +403,11 @@ void clearSession(){
     SecureZeroMemory(cookieSecret.data(),cookieSecret.size());
     SecureZeroMemory(confirmation.data(),confirmation.size());
     selectedLabel[0]=0;
-    salt={};query={};server=protectedHost=false;target={};
+    salt={};query={};server=protectedHost=false;target={};targetGeneration=0;
     lastTick=lastHello=lastOffer=since=0;
     SecureZeroMemory(query.data(),query.size());
     admission={};
+    confirmations.reset();
 }
 bool fail(const char *why){
     clearSession();
@@ -388,7 +456,8 @@ std::shared_ptr<Peer> *lookup(Endpoint remote){
     for(auto &p:peers)if(p && p->remote==remote)return &p;
     return nullptr;
 }
-bool createPeer(Endpoint remote,DWORD now,const Hello &offer,std::shared_ptr<Peer> *replace=nullptr){
+bool createPeer(Endpoint remote,DWORD now,const Hello &offer,uint64_t generation,std::shared_ptr<Peer> *replace=nullptr){
+    if(virtualPeer(remote.ip)!=bool(generation))return false;
     unsigned count=0,pending=0,fromIp=0;
     std::shared_ptr<Peer> *empty=nullptr;
     for(auto &p:peers){
@@ -405,8 +474,8 @@ bool createPeer(Endpoint remote,DWORD now,const Hello &offer,std::shared_ptr<Pee
     // consume this allowance. Each online route has its own virtual ID.
     if(!empty || count>=unsigned(seats)+maxPending || pending>=maxPending || fromIp>=3)return false;
     auto p=std::make_shared<Peer>();
-    p->remote=remote;p->server=server;p->key=key;
-    if(virtualPeer(remote.ip) && !Ice::bindKey(remote,p->key.data(),p->key.size()))return false;
+    p->remote=remote;p->server=server;p->key=key;p->generation=generation;
+    if(generation && !Ice::bindKey(remote,p->key.data(),p->key.size(),generation))return false;
     std::memcpy(p->binding,offer.data(),sizeof p->binding);
     std::memcpy(p->nonce.data(),offer.data()+20,p->nonce.size());
     p->created=p->seen=now;p->lastStep=now-50;
@@ -440,11 +509,11 @@ void scheduleStep(std::shared_ptr<Peer> &slot,DWORD now){
     }
 }
 void beginHandshake(DWORD now){
-    if(!createPeer(target,now,confirmation)){fail("Unable to start secure connection.");return;}
+    if(!createPeer(target,now,confirmation,targetGeneration)){fail("Unable to start secure connection.");return;}
     SecureZeroMemory(key.data(),key.size());
     state.store(SecureState::Handshake);
     since=now;
-    rawSend(target,confirmation.data(),confirmation.size());
+    rawSend(target,confirmation.data(),confirmation.size(),targetGeneration);
     if(auto *slot=lookup(target))scheduleStep(*slot,now);
 }
 // Only the owner of a live Online route can prove knowledge of the
@@ -466,7 +535,13 @@ void serverControl(Endpoint source,Hello &msg,DWORD now){
         if(msg[10] || !emptyBytes(msg.data()+36,16) || !emptyBytes(msg.data()+84,36))return;
     }else if(msg[9]!=Confirm || msg[10]!=Bytes(protectedHost) ||
              now-getRoomInt(msg.data()+84)>cookiePeriod)return;
+    const auto generation=virtualPeer(source.ip)?Ice::generation(source):0;
+    if(virtualPeer(source.ip) && !generation)return;
     auto *prior=lookup(source);
+    if(prior && (*prior)->generation!=generation){
+        releasePeer(*prior);
+        prior=nullptr;
+    }
     if(prior){
         const auto &peer=**prior;
         // Ignore repeated confirms and keep active Online routes intact.
@@ -491,10 +566,10 @@ void serverControl(Endpoint source,Hello &msg,DWORD now){
         putRoomInt(msg.data()+84,now);
         if(!makeCookie(msg,source,mac))return;
         std::memcpy(msg.data()+88,mac.data(),mac.size());
-        rawSend(source,msg.data(),msg.size());
+        rawSend(source,msg.data(),msg.size(),generation);
     }else if(msg[9]==Confirm){
         if(!makeCookie(msg,source,mac) || !equalBytes(mac.data(),msg.data()+88,mac.size()))return;
-        createPeer(source,now,msg,prior);
+        confirmations.stage(source,msg,now,generation);
     }
 }
 void clientControl(Endpoint source,Hello &msg,DWORD now){
@@ -503,7 +578,7 @@ void clientControl(Endpoint source,Hello &msg,DWORD now){
        (phase!=SecureState::Discovering && phase!=SecureState::Password && phase!=SecureState::Deriving) ||
        !equalBytes(msg.data()+12,query.data()+12,24))return;
     const bool password=msg[10]!=0;
-    if(!checkAdmission(source,msg))return;
+    if((targetGeneration && Ice::generation(source)!=targetGeneration) || !checkAdmission(source,msg))return;
     if(selectedLabel[0]){
         char received[25]{};
         labelFor(received,password,msg.data()+36);
@@ -524,12 +599,19 @@ void clientControl(Endpoint source,Hello &msg,DWORD now){
 }
 void progress(std::shared_ptr<Peer> &slot,DWORD now){
     auto &p=*slot;
+    // A completed worker owns just this association, never the next guest
+    // who happens to reuse its virtual address. Dropping the slot is safe
+    // while the worker retains its own shared_ptr. Never retire a new route.
+    if(!p.current()){
+        if(server)releasePeer(slot);else fail("Peer connection lost. Exchange a new code.");
+        return;
+    }
     if(p.direct){
         if(!server && virtualPeer(p.remote.ip) && Ice::count()!=1){
             fail("Peer connection lost. Exchange a new code.");return;
         }
         if(now-p.seen>idleTimeout || p.failed){
-            if(server){Ice::retire(p.remote);releasePeer(slot);}else fail("Secure connection lost.");
+            if(server){Ice::retire(p.remote,p.generation);releasePeer(slot);}else fail("Secure connection lost.");
         }else if(now-p.lastStep>=25){
             p.lastStep=now;
             p.failed=p.tls->step(nullptr,0,nullptr,0)<0;
@@ -553,12 +635,15 @@ void progress(std::shared_ptr<Peer> &slot,DWORD now){
         return;
     }
     if(p.nOut && !p.server && !(p.tls && p.tls->ready()))
-        rawSend(p.remote,confirmation.data(),confirmation.size());
-    for(int i=0;i<p.nOut;++i)rawSend(p.remote,p.out[i].data,p.out[i].length);
+        rawSend(p.remote,confirmation.data(),confirmation.size(),p.generation);
+    for(int i=0;i<p.nOut;++i)rawSend(p.remote,p.out[i].data,p.out[i].length,p.generation);
     p.nOut=0;
     if(p.tls && p.tls->ready()){
+        if(p.generation && !Ice::established(p.remote,p.generation)){
+            if(server)releasePeer(slot);else fail("Peer connection lost. Exchange a new code.");
+            return;
+        }
         p.direct=true;p.seen=now;
-        if(virtualPeer(p.remote.ip))Ice::established(p.remote);
         if(auditEnabled()){
             p.audit.reset(new(std::nothrow) Audit());
             if(p.audit && !p.audit->begin(*p.tls,server?p.nonce.data():query.data()+20,server,protectedHost))
@@ -692,7 +777,7 @@ bool secureActive(){return secureState()!=SecureState::Off || hosting() || gameT
 bool secureReady(Endpoint remote){
     std::lock_guard<std::mutex> lock(guard);
     auto *p=lookup(remote);
-    return secureState()==SecureState::Ready && p && (*p)->direct && !(*p)->failed;
+    return secureState()==SecureState::Ready && p && (*p)->direct && !(*p)->failed && (*p)->current();
 }
 void secureStop(bool keepRoute){
     std::lock_guard<std::mutex> lock(guard);
@@ -732,10 +817,12 @@ bool secureBegin(Endpoint peer,const char *expectedLabel){
     if(!Dtls::initialize())return fail("LAN encryption unavailable.");
     if(!peer.port || peer.port>65535 || !nearby(peer.ip))return fail("Host is outside this network.");
     if(expectedLabel){
-        if(!validName(expectedLabel))return fail("Invalid LAN session.");
+        if(!advertisedLabel(expectedLabel))return fail("Invalid LAN session.");
         strcpy_s(selectedLabel,expectedLabel);
     }
     target=peer;
+    if(virtualPeer(peer.ip) && !(targetGeneration=Ice::generation(peer)))
+        return fail("Private room verification unavailable.");
     std::memcpy(query.data(),NexoVersion::hello,8);
     query[8]=Bytes(seats);query[9]=Query;
     putRoomInt(query.data()+12,peer.ip);
@@ -745,7 +832,7 @@ bool secureBegin(Endpoint peer,const char *expectedLabel){
     if(virtualPeer(peer.ip) && !Ice::admissionTag(peer,query.data(),query.data()+56))
         return fail("Private room verification unavailable.");
     since=lastHello=GetTickCount();
-    rawSend(target,query.data(),query.size());
+    rawSend(target,query.data(),query.size(),targetGeneration);
     return true;
 }
 bool secureSubmit(const char *password){
@@ -766,6 +853,9 @@ void secureTick(){
     const auto phase=state.load();
     if(phase==SecureState::Failed || phase==SecureState::Off || phase==SecureState::Ended)return;
     if(!server && !nearby(target.ip)){fail("Host is outside this network.");return;}
+    if(targetGeneration && Ice::generation(target)!=targetGeneration){
+        fail("Peer connection lost. Exchange a new code.");return;
+    }
     if(phase==SecureState::Discovering){
         if(virtualPeer(target.ip) && Ice::count()!=1){fail("Peer connection lost. Exchange a new code.");return;}
         const bool shared=Ice::sharedGuest();
@@ -779,7 +869,7 @@ void secureTick(){
             shared?(now-since<1500u?250u:now-since<8000u?400u:1000u):400u;
         if(now-lastHello>=interval){
             lastHello=now;
-            rawSend(target,query.data(),query.size());
+            rawSend(target,query.data(),query.size(),targetGeneration);
         }
         return;
     }
@@ -793,7 +883,7 @@ void secureTick(){
         }
         if(!server && now-lastHello>=(lobby?3000u:10000u)){
             lastHello=now;
-            rawSend(target,query.data(),query.size());
+            rawSend(target,query.data(),query.size(),targetGeneration);
         }
         if(!job)return;
         if(!job->done.load(std::memory_order_acquire)){
@@ -820,7 +910,7 @@ bool secureSend(Endpoint to,const Bytes *data,size_t n){
     auto *found=lookup(to);
     if(!found || !(*found)->direct)return false;
     auto &p=**found;
-    if(p.failed)return false;
+    if(p.failed || !p.current())return false;
     const bool ok=p.tls->write(data,n);
 #ifndef KISAK_SP
     if(ok && server && roomHeader(data,n,false) && (data[10]==Bytes(RoomType::Waiting) ||
@@ -860,6 +950,35 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
         return 0;
     }
     auto *found=lookup(from);
+    const auto generation=virtualPeer(from.ip)?Ice::generation(from):0;
+    if(virtualPeer(from.ip) && !generation)return 0;
+    if(found && (*found)->generation!=generation){
+        if(!server)return 0;
+        releasePeer(*found);
+        found=nullptr;
+    }
+    if(exchange){
+        // The flight number determines the sender. The library validates
+        // the actual PAKE payload. Drop stale nonces before the worker queue.
+        if(length<=25 || length>int(maxHandshake) || data[8]<1 || data[8]>4 ||
+           (data[8]&1)!=int(server))return 0;
+        if(server && data[8]==1 && (!found || !equalBytes((*found)->nonce.data(),data+9,16))){
+            if(found && (*found)->direct && (virtualPeer(from.ip) || now-(*found)->seen<2000u))return 0;
+            auto *offer=confirmations.find(from,data+9,now,generation);
+            if(!offer || !hosting() || state.load()!=SecureState::Ready)return 0;
+            if(virtualPeer(from.ip)){
+                // A virtual slot may have been retired and reassigned between
+                // the cookie echo and this flight. Recheck its current owner.
+                Hello current=*offer;
+                current[9]=Offer;
+                if(!checkAdmission(from,current))return 0;
+            }
+            if(!createPeer(from,now,*offer,generation,found))return 0;
+            confirmations.consume(from,*offer);
+            found=lookup(from);
+        }
+        if(!found || !equalBytes((*found)->nonce.data(),data+9,16))return 0;
+    }
     if(!found)return 0;
     auto &p=**found;
     if(!p.direct){
@@ -888,6 +1007,9 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
     }
 #ifndef KISAK_SP
     if(Cards::Protocol::control(plain,n)){
+        if(!p.traffic.cosmetic(now)){
+            SecureZeroMemory(plain,size_t(n));return 0;
+        }
         if(server)p.cards.receive(plain,catalog,now,cardSerial);
         else if(from==target)receiver.receive(plain,catalog,now);
         // Cosmetic controls must never keep a disconnected game alive.
@@ -915,9 +1037,11 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
             state.store(SecureState::Ended);
         SecureZeroMemory(plain,size_t(n));return 0;
     }
-    if((Lobby::waiting() || (n>=8 && !std::memcmp(plain,"T5P1NXLR",8))) && !roomHeader(plain,n,zombies)){
-        SecureZeroMemory(plain,size_t(n));
-        return 0;
+    if(Lobby::waiting() || (n>=4 && !std::memcmp(plain,"T5P1",4))){
+        if(!p.traffic.roster(now) || !rosterPayload(plain,n,zombies,from,server)){
+            SecureZeroMemory(plain,size_t(n));
+            return 0;
+        }
     }
     if(p.audit){
         p.audit->rx.record(data,size_t(length),size_t(n));

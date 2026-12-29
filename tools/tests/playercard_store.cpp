@@ -57,5 +57,10 @@ int main(){
     assert(f.load()==Result::damaged && !f.commit(card));
     BO1CardStore::Record other{};
     assert(files[3].read(files[1].path[0],other)==Result::damaged);
+    auto conflicting=files[2].base;
+    conflicting.bytes=makeCard(4);
+    assert(!files[2].replace(-1,conflicting) && !files[2].replace(2,conflicting));
+    assert(files[2].replace(0,conflicting));
+    assert(files[2].load()==Result::damaged && !files[2].commit(makeCard(5)));
     puts("PASS all eight profiles, 12 layers, stale writer, fallback, corrupt copies, profile binding, wire limits");
 }

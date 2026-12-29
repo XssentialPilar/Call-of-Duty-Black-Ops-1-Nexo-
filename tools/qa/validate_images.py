@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import private_images
 
 
+def verify_recovery(host):
+    # The language DLL itself may be missing. These two messages must be
+    # present as UTF-16 in the executable for all supported recovery locales.
+    path = private_images.ROOT / "engine/overlay/src/win32/bo1_startup.h"
+    strings = re.findall(r'^\s+L"([^"]+)"', path.read_text(encoding="utf-8-sig"), re.MULTILINE)
+    image = host.read_bytes()
+    if len(set(strings)) != 28 or any(s.encode("utf-16-le") + b"\0\0" not in image for s in strings):
+        raise SystemExit("Missing or incorrectly encoded recovery messages")
+    print("PASS 28 embedded recovery texts for 14 locales")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("payload", type=Path)
@@ -19,11 +31,12 @@ def main():
     host = a.payload / "BlackOps.exe"
     source = a.payload / "NexoBO1"
     private_images.verify(host, source)
+    verify_recovery(host)
     with pefile.PE(str(host), fast_load=True) as pe:
         flags = pe.OPTIONAL_HEADER.DllCharacteristics
         if flags & 0x4140 != 0x4140:
             raise SystemExit("Expected CFG, NX and dynamic base")
-    print("PASS launcher CFG, NX, ASLR and embedded nine-image binding")
+    print("PASS launcher CFG, NX, ASLR and embedded ten-image binding")
     # A previous release accidentally mixed into a user's folder must stop
     # before loading the engine. Only disposable files are used here.
     with tempfile.TemporaryDirectory(prefix="nexo-image-check-") as td:
@@ -32,7 +45,7 @@ def main():
         shutil.copyfile(host, exe)
         paths = private_images.ENGINE + private_images.FILES
         module = folder / "NexoBO1"
-        for name in paths + private_images.SPATIAL:
+        for name in paths + private_images.SPATIAL + private_images.LOCALE:
             path = module / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, path)
@@ -63,6 +76,45 @@ def main():
             shutil.copyfile(source / name, path)
         check_audio(0)
         print("PASS 6 isolated audio fallback checks and verified audio recovery")
+        # The target bytes are genuine. A junction to either private folder
+        # must still fail before loading code. Everything stays under td.
+        import _winapi
+        for original in (module / "BO1-Pads", module):
+            target = folder / (original.name + "-fixture")
+            original.rename(target)
+            try:
+                _winapi.CreateJunction(str(target), str(original))
+                try:
+                    check_audio(5)
+                finally:
+                    original.rmdir()  # Only the empty junction, never the target
+            finally:
+                target.rename(original)
+            check_audio(0)
+        print("PASS both private directory junctions rejected and ordinary folders restored")
+        def language_status(expected):
+            result = subprocess.run([exe, "--verify-languages"], cwd=folder,
+                                    env={**os.environ, "BO1_N4_QA": "1"}, timeout=45,
+                                    creationflags=subprocess.CREATE_NO_WINDOW)
+            if result.returncode != expected:
+                raise SystemExit(f"Language status {result.returncode}, expected {expected}")
+        name, = private_images.LOCALE
+        language_status(8)  # no packs
+        provider = module / name
+        provider.unlink()
+        language_status(7)
+        provider.write_bytes(b"wrong version")
+        language_status(7)
+        shutil.copyfile(source / name, provider)
+        shutil.copytree(source / "Languages", module / "Languages")
+        language_status(0)
+        sample = module / "Languages/es-419/localizedstrings/menu.str"
+        reference = sample.read_bytes()
+        sample.write_bytes(reference[:-1] + b"!")
+        language_status(8)  # same size, wrong content
+        sample.write_bytes(reference)
+        language_status(0)
+        print("PASS optional provider identity and pack integrity")
         private_images.verify(exe, module)
         print("PASS 24 isolated incomplete-installation checks and restored binding")
 

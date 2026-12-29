@@ -36,7 +36,7 @@ class Socket(socketserver.StreamRequestHandler):
             self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.request.settimeout(40)
             first = self.rfile.readline(200)
-            if not re.fullmatch(rb"GET /c/nx1[mz][a-f0-9]{32} HTTP/1.1\r\n", first):
+            if not re.fullmatch(rb"GET /c/nx4[mz][a-f0-9]{32} HTTP/1.1\r\n", first):
                 raise ValueError("wrong endpoint")
             headers = {}
             for _ in range(40):
@@ -64,7 +64,8 @@ class Socket(socketserver.StreamRequestHandler):
                 self.server.clients[self.uid] = self
             # A notice and an unauthenticated envelope must not admit anyone.
             self.emit(b'{"type":"join","self":true,"uid":"fake"}')
-            self.emit(b'{"uid":"fake","message":"NX1.' + b'A' * 128 + b'"}')
+            for tag in (b'NX1.', b'NX4.'):
+                self.emit(b'{"uid":"fake","message":"' + tag + b'A' * 128 + b'"}')
             while True:
                 prefix = self.rfile.read(2)
                 if len(prefix) < 2:
@@ -106,7 +107,7 @@ class Socket(socketserver.StreamRequestHandler):
             _, recipient, body = body.split(b"\x1f", 2)
             recipient = recipient.decode("ascii")
         text = json.loads(body)
-        assert text.startswith("NX1.")
+        assert text.startswith("NX4.")
         raw = base64.b64decode(text[4:], validate=True)
         assert len(raw) <= 49152 and b"nexo://" not in raw and b"nexo-bo1-" not in raw
         assert b"Z" * 48 not in raw and b"A" * 48 not in raw

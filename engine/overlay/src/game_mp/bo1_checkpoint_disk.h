@@ -9,14 +9,11 @@
 #include <utility>
 #pragma comment(lib, "crypt32.lib")
 
+#include "bo1_campaign_continue.h"
+
 namespace checkpoint::disk {
-inline constexpr const char* levels[] = {
-    "cuba", "so_narrative1_frontend", "vorkuta", "pentagon", "flashpoint", "so_narrative2_frontend",
-    "khe_sanh", "hue_city", "kowloon", "so_narrative3_frontend", "fullahead", "creek_1",
-    "so_narrative4_frontend", "river", "wmd_sr71", "wmd", "pow", "so_narrative5_frontend",
-    "rebirth", "int_escape", "underwaterbase", "outro",
-};
-inline constexpr unsigned levelCount = sizeof(levels) / sizeof(*levels);
+using campaign::levels;
+using campaign::levelCount;
 inline int MapIndex(const char* map) {
     if (map) for (unsigned i=0; i<levelCount; ++i)
         if (!_stricmp(map, levels[i])) return int(i);
@@ -27,13 +24,15 @@ struct Slot {
     int map = -1, progress = -1, skill = -1;
     float origin[3]{};
     Identity identity{};
+    int saveId = 0; // NXS1 lacked the ID held by a suspended commitSave script.
     bool valid() const {
-        return unsigned(map)<levelCount && unsigned(progress)<=50 && unsigned(skill)<4
+        return unsigned(saveId)<=0x3fffffffu && unsigned(map)<levelCount && unsigned(progress)<=50 && unsigned(skill)<4
             && identity.schema==2 && std::isfinite(origin[0]) && std::isfinite(origin[1]) && std::isfinite(origin[2]);
     }
 };
 struct Saved {
     Slot slot;
+    bool fromBackup=false;
     std::vector<std::uint8_t> image;
     Resources refs;
 };
@@ -68,9 +67,10 @@ inline bool Stage(const Paths& paths,const Slot& slot,const std::vector<std::uin
         auto word=[&](std::uint32_t x) {
             for(unsigned i=0;i<4;++i) bytes.push_back(std::uint8_t(x>>(8*i)));
         };
-        word(0x3153584E); // NXS1
+        word(slot.saveId ? 0x3253584E : 0x3153584E); // NXS2 or legacy NXS1
         word(slot.map); word(slot.progress); word(slot.skill);
         word(slot.identity.map); word(slot.identity.script); word(slot.identity.schema);
+        if(slot.saveId)word(unsigned(slot.saveId));
         for(float x:slot.origin){std::uint32_t u;std::memcpy(&u,&x,4);word(u);}
         word(static_cast<unsigned>(resources.scriptReferences.size()));
         for(const auto& ref:resources.scriptReferences) {
@@ -90,10 +90,10 @@ inline bool Stage(const Paths& paths,const Slot& slot,const std::vector<std::uin
             && written==sealed.blob.cbData && FlushFileBuffers(file.handle);
     }catch(...){return false;}
 }
-inline bool Promote(const Paths& paths) {
+inline bool Promote(const Paths& paths, bool keepBackup=false) {
     if(paths.pending.empty() || GetFileAttributesA(paths.pending.c_str())==INVALID_FILE_ATTRIBUTES) return false;
     constexpr DWORD flags=MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH;
-    if(!MoveFileExA(paths.current.c_str(),paths.previous.c_str(),flags) && GetLastError()!=ERROR_FILE_NOT_FOUND)
+    if(!keepBackup && !MoveFileExA(paths.current.c_str(),paths.previous.c_str(),flags) && GetLastError()!=ERROR_FILE_NOT_FOUND)
         return false;
     // The previous committed image remains readable even after an interrupted rename.
     return MoveFileExA(paths.pending.c_str(),paths.current.c_str(),flags)!=FALSE;
@@ -119,13 +119,18 @@ inline bool Read(const std::string& path,int progress,Saved& result) noexcept {
             if(end-p<4)throw std::runtime_error("short campaign header");
             std::uint32_t value; std::memcpy(&value,p,4);p+=4;return value;
         };
-        if(word()!=0x3153584E)return false;
+        const auto version=word();
+        if(version!=0x3153584E && version!=0x3253584E)return false;
         Saved candidate;
         auto& slot=candidate.slot;
         slot.map=int(word());slot.progress=int(word());slot.skill=int(word());
         slot.identity={word(),word(),word()};
+        if(version==0x3253584E){
+            slot.saveId=int(word());
+            if(slot.saveId<=0)return false;
+        }
         for(float& x:slot.origin){const auto u=word();std::memcpy(&x,&u,4);}
-        if(!slot.valid() || progress>slot.progress)return false;
+        if(!slot.valid() || !campaign::canResume(slot.map,slot.progress,progress))return false;
         const unsigned roots=word();
         if(roots>128)return false;
         for(unsigned i=0;i<roots;++i){
@@ -148,6 +153,12 @@ inline bool Read(const std::string& path,int progress,Saved& result) noexcept {
         if(candidate.refs.entries.empty())return false;
         result=std::move(candidate);return true;
     }catch(...){return false;}
+}
+inline bool Select(const Paths& paths,int progress,Saved& result) {
+    if(Read(paths.current,progress,result))return true;
+    if(!Read(paths.previous,progress,result))return false;
+    result.fromBackup=true;
+    return true;
 }
 inline bool Retire(const Paths& paths) {
     for(const auto& path:{paths.previous,paths.current}) {

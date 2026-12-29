@@ -3,6 +3,7 @@
 #include <client/bo1_online.h>
 #include <openblops_directory/directory_engine.h>
 #include "bo1_fit.h"
+#include "bo1_help_lines.h"
 #include <client/bo1_guestid.h>
 #pragma comment(lib,"Advapi32.lib")
 #include <cgame_mp/cg_main_mp.h>
@@ -12,6 +13,8 @@
 #include <client/bo1_secure.h>
 #include <client/bo1_return.h>
 #include <memory>
+#include <wincrypt.h>
+#pragma comment(lib,"Crypt32.lib")
 #include "bo1_lobby_metrics.h"
 #include "ui_localvars.h"
 #include <universal/com_files.h>
@@ -302,7 +305,46 @@ struct LanSecret {
     }
     ~LanSecret(){clear();}
 };
-static LanSecret hostSecret;
+// Hide the pre-lobby secret while the player is elsewhere in Settings.
+// The editor and the KDF own separate, short-lived plaintext buffers.
+struct StagedRoomSecret {
+    std::unique_ptr<char[]> sealed;
+    size_t used=0;
+    static DWORD padded(size_t n){
+        constexpr size_t block=CRYPTPROTECTMEMORY_BLOCK_SIZE;
+        return static_cast<DWORD>((n+block-1)/block*block);
+    }
+    void clear(){
+        if(sealed)SecureZeroMemory(sealed.get(),padded(used));
+        sealed.reset();used=0;
+    }
+    ~StagedRoomSecret(){clear();}
+    bool save(LanSecret &editor){
+        if(!editor.used){clear();editor.clear();return true;}
+        const auto length=padded(editor.used);
+        std::unique_ptr<char[]> next(new(std::nothrow) char[length]());
+        if(!next)return false;
+        std::memcpy(next.get(),editor.get(),editor.used);
+        if(!CryptProtectMemory(next.get(),length,CRYPTPROTECTMEMORY_SAME_PROCESS)){
+            SecureZeroMemory(next.get(),length);return false;
+        }
+        clear();sealed.swap(next);used=editor.used;editor.clear();return true;
+    }
+    bool read(LanSecret &plain)const{
+        plain.clear();
+        if(!used)return true;
+        const auto length=padded(used);
+        if(!plain.append(sealed.get(),length))return false;
+        if(!CryptUnprotectMemory(plain.bytes.get(),length,CRYPTPROTECTMEMORY_SAME_PROCESS) ||
+           std::memchr(plain.bytes.get(),0,used)){
+            plain.clear();return false;
+        }
+        SecureZeroMemory(plain.bytes.get()+used,length-used+1);
+        plain.used=used;
+        return true;
+    }
+};
+static StagedRoomSecret hostSecret;
 // Temporary input ownership only while naming a guest. Never replace primary.
 static int namePort=-1;
 int lanSeats(){return room.lan ? room.count : 0;}
@@ -447,9 +489,24 @@ static void write(float x,float y,const char *text,float scale=.30f,bool black=f
     float v=black ? 0.f : 1.f;
     float c[]={v,gold?.72f:v,gold?.28f:v,1.f};
     if(auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale))
-        UI_DrawText(&scrPlaceFull,const_cast<char *>(text),256,font,x,y,2,2,scale,c,0);
+        UI_DrawText(&scrPlaceFull,const_cast<char *>(text),0x7fffffff,font,x,y,2,2,scale,c,0);
 }
-static float linkFooterX(float right,bool){return right-92.f;}
+// Captions and values occupy the same virtual cells at every aspect ratio.
+// Reserve the final pixel for the antialiased edge of the last glyph.
+static void cellText(float left,float right,float baseline,const char *s,float scale,
+                     bool black=false,bool gold=false,float align=0.f){
+    if(!s || !*s || right-left<2.f || !(scale>0.f))return;
+    float width=0;
+    for(int n=0;n<6;++n){
+        auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale);
+        if(!font)return;
+        width=float(UI_TextWidth(s,0,font,scale));
+        if(width<=right-left)break;
+        scale*=(right-left-1.f)/width;
+    }
+    write(left+(std::max)(0.f,right-left-width)*align,baseline,s,scale,black,gold);
+}
+static float linkFooterX(float right,bool){return right-112.f;}
 static int partyComputers(){
     return 1+(NexoLan::Ice::sharedHost()?waitingPlayers():NexoLan::Ice::count());
 }
@@ -457,11 +514,12 @@ static void lanFooter(float x,float right,bool zm){
     char privacy[12]="Tab",details[12]="F1";
     const int port=room.ports[0];
     if(port>=0){label(port,2,privacy);label(port,3,details);}
-    write(x,210,va("%s  %s",privacy,Dvar_GetInt("loc_language")==LANGUAGE_SPANISH?"Privacidad":"Party Privacy"),.31f);
+    const float link=linkFooterX(right,zm);
+    cellText(x,link-8.f,210,va("%s  %s",privacy,LocalLanguage::menu("Party Privacy")),.31f);
     if(NexoLan::Ice::sharedHost())
-        write(linkFooterX(right,zm),210,va("%s  %s",details,Dvar_GetInt("loc_language")==LANGUAGE_SPANISH?"Enlace":"Room link"),.31f,false,true);
-    else if(zm)write(right-84,210,va("%s  %s",details,NexoLan::Ice::active()?"Info":"LAN Info"),.31f);
-    if(room.needNetwork)write(x,152,"Connect Ethernet or Wi-Fi to start.",.29f,false,true);
+        cellText(link,right,210,va("%s  %s",details,LocalLanguage::menu("Room link")),.31f,false,true);
+    else if(zm)cellText(link,right,210,va("%s  %s",details,LocalLanguage::menu(NexoLan::Ice::active()?"Info":"LAN Info")),.31f);
+    if(room.needNetwork)cellText(x,right,152,LocalLanguage::menu("Connect Ethernet or Wi-Fi to start."),.29f,false,true);
 }
 #include "bo1_screen_menu.inl"
 void clearVotes() {
@@ -700,7 +758,12 @@ static bool commit() {
         for(int i=0;i<room.count;i++)if(!NexoLan::validName(room.aliases.text[i]))return false;
         if(NexoLan::Lobby::host()){
             if(NexoLan::secureState()!=NexoLan::SecureState::Ready){room.needNetwork=true;return false;}
-        }else if(!NexoLan::secureHost(hostSecret.get())){NexoLan::secureStop();room.needNetwork=true;return false;}
+        }else{
+            LanSecret plain;
+            if(!hostSecret.read(plain) || !NexoLan::secureHost(plain.get())){
+                NexoLan::secureStop();room.needNetwork=true;return false;
+            }
+        }
         hostSecret.clear();
 #ifdef KISAK_MP
         // Re-evaluate at Start Match. A guest may have joined since the
@@ -762,7 +825,7 @@ void drawPause(int slot) {
     if(!painted){menuState(slot,false);return;}
     if(slot==1 && confirmed()) {
         auto *v=&scrPlaceView[slot];
-        const char *msg=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH?"PARTIDA EN PAUSA":"GAME PAUSED";
+        const char *msg=LocalLanguage::caption("GAME PAUSED","PARTIDA EN PAUSA");
         float dark[]={.012f,.018f,.024f,.84f},gold[]={1.f,.70f,.18f,1.f},white[]={1,1,1,1};
         if(auto *font=UI_GetFontHandle(v,0,.35f)){
             const float w=UI_TextWidth(msg,0,font,.35f)+40.f;
@@ -942,9 +1005,9 @@ static void lobbyPlayers() {
         const float available=x+mpListWidth-start-(tagged?68.f:6.f);
         if(width>available)scale*=available/width;
         if(tagged){
-            const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH;
-            const char *state=slot?(es?"EN SALA":"IN LOBBY"):(es?"ANFITRION":"HOST");
-            write(x+mpListWidth-7-UI_TextWidth(state,32,font,.238f),nameY(centerY,nameScale,true),state,.238f,false,!slot);
+            const bool es=LocalLanguage::spanish();
+            const char *state=slot?(LocalLanguage::caption("IN LOBBY","EN SALA")):(LocalLanguage::caption("HOST","ANFITRION"));
+            cellText(x+mpListWidth-63,x+mpListWidth-7,nameY(centerY,nameScale,true),state,.238f,false,!slot,1.f);
         }
         const float alert[]={1.f,.72f,.28f,1.f};
         UI_DrawText(&scrPlaceFull,const_cast<char *>(msg),256,font,start,nameY(centerY,scale,true),
@@ -955,14 +1018,14 @@ static void lobbyPlayers() {
         const bool warn=!connected(room.ports[i]);
         const float end=row(i,warn?UI_SafeTranslateString("OPENBLOPS_LOCAL_RECONNECT"):room.display(i),warn);
         if(i>0 && !warn && !splitLobby->editing) {
-            char icon[12],hint[64];
+            char icon[12],hint[256];
             label(room.ports[i],3,icon);
-            snprintf(hint,sizeof hint,"%s  Create a Class",icon);
+            snprintf(hint,sizeof hint,"%s  %s",icon,LocalLanguage::menu("CREATE A CLASS"));
             const float scale=.212f;
-            const float w=UI_TextWidth(hint,64,font,scale);
+            const float w=UI_TextWidth(hint,sizeof hint,font,scale);
             const float start=x+mpListWidth-w-6;
             if(start>end+4)
-                UI_DrawText(&scrPlaceFull,hint,64,font,start,nameY(rowY(top,i)+rowHeight*.5f,scale,true),
+                UI_DrawText(&scrPlaceFull,hint,sizeof hint,font,start,nameY(rowY(top,i)+rowHeight*.5f,scale,true),
                             2,2,scale,white,0);
         }
     }
@@ -971,9 +1034,9 @@ static void lobbyPlayers() {
     int next=total;
     for(int port=0;port<4 && next<4;++port) {
         if(room.seat(port)>=0 || !connected(port)) continue;
-        char icon[12]{},join[64]{};
+        char icon[12]{},join[256]{};
         label(port,0,icon);
-        snprintf(join,sizeof join,"Press %s To Play",icon);
+        snprintf(join,sizeof join,LocalLanguage::menu("Press %s To Play"),icon);
         row(next++,join,false);
     }
     if(next==total && next<4 && !NexoLan::Ice::sharedHost())
@@ -989,11 +1052,11 @@ static void lobbyPlayers() {
     if(room.lan && !splitLobby->editing){
         lanFooter(-80,right,false);
         char ip[32];NexoLan::address(ip,Dvar_GetInt("net_port"));
-        write(-75,179,NexoLan::Ice::active()?"P2P":room.listed?"OPEN":"UNLISTED",.25f,false,true);
-        write(-20,179,NexoLan::Ice::active()?va("%d PC",partyComputers()):*ip?ip:"No local network",.25f);
-        const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH;
-        write(100,179,NexoLan::Ice::sharedHost()?(total>=2?(es?"Lista para iniciar":"Ready to start"):
-            (es?"Falta otro jugador":"Waiting for one more player")):"Start Match to accept players.",.25f);
+        cellText(-75,-25,179,NexoLan::Ice::active()?"P2P":room.listed?LocalLanguage::menu("OPEN"):LocalLanguage::menu("UNLISTED"),.25f,false,true);
+        cellText(-20,95,179,NexoLan::Ice::active()?va(LocalLanguage::menu("%d PC"),partyComputers()):*ip?ip:LocalLanguage::menu("No local network"),.25f);
+        const bool es=LocalLanguage::spanish();
+        cellText(100,right-5,179,NexoLan::Ice::sharedHost()?(total>=2?(LocalLanguage::caption("Ready to start","Lista para iniciar")):
+            (LocalLanguage::caption("Waiting for one more player","Falta otro jugador"))):LocalLanguage::menu("Start Match to accept players."),.25f);
     }
     if(room.ports[0]>=0){
         char a[12];
@@ -1237,21 +1300,21 @@ void afterPaint() {
     if(host()>=0 && !room.active && !CL_SplitGuestDrawingMenu()) {
         auto *m=Menu_GetFocused(&UI_GetInfo(0)->uiDC);
         if(m && (Named(m->window.name,"main_text") || Named(m->window.name,"main_online"))){
-            char a[12],b[12],msg[80];label(host(),0,a);label(host(),1,b);
-            snprintf(msg,sizeof msg,"%s  Select       %s  Back",a,b);
-            write(-279,210,msg,.34f);
+            char a[12],b[12],msg[384];label(host(),0,a);label(host(),1,b);
+            snprintf(msg,sizeof msg,"%s  %s       %s  %s",a,LocalLanguage::menu("Select"),b,LocalLanguage::menu("Back"));
+            cellText(-279,265,210,msg,.34f);
         }
     }
 #ifdef KISAK_SP
     if(visible() && room.picker) {
         // levels_zombie already renders a localized, clickable Back button.
         if(mapRejected && GetTickCount()-mapRejectedAt<2500u){
-            write(-278,208,"Map unavailable.",.29f,false,true);
+            cellText(-278,-26,208,LocalLanguage::menu("Map unavailable."),.29f,false,true);
         }else if(room.ports[0]>=0){
-            char a[12],s[48];
+            char a[12],s[128];
             label(room.ports[0],0,a);
-            snprintf(s,sizeof s,"%s Select",a);
-            write(-278,208,s);
+            snprintf(s,sizeof s,"%s %s",a,LocalLanguage::menu("Select"));
+            cellText(-278,-26,208,s,.30f);
         }
     }
 #else
@@ -1264,11 +1327,11 @@ void afterPaint() {
     }
     if(CL_SplitGuestDrawingMenu()) {
         int p=N4_Port(N4_Slot());
-        char a[12],b[12],s[96];
+        char a[12],b[12],s[384];
         label(p,0,a); label(p,1,b);
-        snprintf(s,sizeof s,"P%d     %s Select     %s Back",N4_Slot()+1,a,b);
+        snprintf(s,sizeof s,"P%d     %s %s     %s %s",N4_Slot()+1,a,LocalLanguage::menu("Select"),b,LocalLanguage::menu("Back"));
         box(-100,187,200,28,.72f);
-        write(-89,207,s,.34f);
+        cellText(-89,89,207,s,.34f,false,false,.5f);
     }
 #endif
 }

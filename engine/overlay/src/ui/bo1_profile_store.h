@@ -36,7 +36,10 @@ struct Book {
     int active=-1;
     bool writable=false;
     State read(int bank,Snapshot &out,bool old=false) const {
-        const char *name=old?legacy[bank]:path[bank];
+        if(unsigned(bank)>=2)return Corrupt;
+        return readFile(old?legacy[bank]:path[bank],out,old);
+    }
+    State readFile(const char *name,Snapshot &out,bool old) const {
         HANDLE f=CreateFileA(name,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(f==INVALID_HANDLE_VALUE) return GetLastError()==ERROR_FILE_NOT_FOUND ? Absent : Busy;
         DWORD n=0; LARGE_INTEGER len{};
@@ -70,6 +73,8 @@ struct Book {
                 const State state=read(i,s,old);
                 if(state==Busy)return false;
                 if(state==Corrupt)damaged=true;
+                if(state==Valid && active>=0 && s.gen==saved.gen && std::memcmp(&s,&saved,sizeof s))
+                    return false; // conflicting checkpoints, preserve both
                 if(state==Valid && (active<0 || s.gen>saved.gen)){active=i;saved=s;}
             }
             if(active>=0)return true;
@@ -116,6 +121,10 @@ struct Book {
         for(int i=0;i<8;i++){
             auto &v=s.user[i];const auto &d=disk.user[i];
             const auto &b=baseline.user[i];
+            // A stale local snapshot must not lower the baseline and earn
+            // its progress again on the next write.
+            if(v.sessions<b.sessions || v.kills<b.kills || v.assists<b.assists ||
+               v.deaths<b.deaths || v.bestScore<b.bestScore)return false;
             v.sessions=sum(d.sessions,b.sessions,v.sessions);
             v.kills=sum(d.kills,b.kills,v.kills);
             v.assists=sum(d.assists,b.assists,v.assists);
@@ -134,10 +143,11 @@ struct Book {
             WriteFile(f,cipher.pbData,cipher.cbData,&n,nullptr) && n==cipher.cbData && FlushFileBuffers(f);
         LocalFree(cipher.pbData);
         if(f==INVALID_HANDLE_VALUE)return false;
-        if(!CloseHandle(f) || !ok || !MoveFileExA(tmp,path[next],MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
+        Snapshot check{};
+        if(!CloseHandle(f) || !ok || readFile(tmp,check,false)!=Valid || memcmp(&s,&check,sizeof s) ||
+           !MoveFileExA(tmp,path[next],MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
             DeleteFileA(tmp);return false;
         }
-        Snapshot check{};
         if(read(next,check)!=Valid || memcmp(&s,&check,sizeof s))return false;
         active=next;saved=check;baseline=unmerged;data=unmerged;
         data.gen=baseline.gen=check.gen;

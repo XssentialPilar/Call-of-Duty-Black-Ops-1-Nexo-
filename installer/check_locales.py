@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parent
-CODES = ("de", "en", "es", "fr", "it", "nl", "pl", "pt-BR", "tr", "ru", "uk", "ja", "ko", "zh-CN")
+CODES = ("de", "en", "es-419", "fr", "it", "nl", "pl", "pt-BR", "tr", "ru", "uk", "ja", "ko", "zh-CN")
 
 def read_catalog(path):
     result = {}

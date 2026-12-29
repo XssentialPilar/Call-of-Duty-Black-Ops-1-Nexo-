@@ -8,10 +8,13 @@ static bool BO1_AaRow(const itemDef_s *item)
         !I_stricmp(item->parent->window.name,"options_graphics");
 }
 
-static bool BO1_AaSpanish()
+// The native quality selector and both help strings use the same catalog.
+static Bo1SmaaUi::Copy BO1_AaCopy(int quality,int available)
 {
-    // Follow SEH_PortLanguage, including the native override on localized installs.
-    return Dvar_GetInt("loc_language")==LANGUAGE_SPANISH && !Dvar_GetBool("loc_forceEnglish");
+    auto &base=Bo1SmaaUi::description(quality,available,false);
+    auto &es=Bo1SmaaUi::description(quality,available,true);
+    return {LocalLanguage::caption(base.label,es.label), LocalLanguage::caption(base.impact,es.impact),
+            LocalLanguage::caption(base.help,es.help)};
 }
 
 // Negative IDs exist only in the menu list. Keep ui_r_aaSamples legal even
@@ -51,7 +54,6 @@ static void BO1_AaRefresh(menuDef_t *menu,int quality)
     const float pitch=extra==1?18.f:extra==2?17.5f:16.f;
     const float height=pitch-1.f;
     const int cap=limit(Dvar_GetInt("r_smaaMax"));
-    const bool es=BO1_AaSpanish();
     for(int i=0;i<menu->itemCount;++i){
         auto *row=menu->items[i];
         if(!row)continue;
@@ -61,7 +63,7 @@ static void BO1_AaRefresh(menuDef_t *menu,int quality)
             for(int q=1;q<=cap;++q){
                 const int slot=values->count++;
                 values->dvarValue[slot]=-float(q);
-                values->dvarList[slot]=description(q,cap,es).label;
+                values->dvarList[slot]=BO1_AaCopy(q,cap).label;
             }
         }
         const char *name=row->window.name;
@@ -72,7 +74,7 @@ static void BO1_AaRefresh(menuDef_t *menu,int quality)
         }
         if(name && !strncmp(name,"bo1_film_",9)){
             if(!strcmp(name,"bo1_film_mode"))
-                BO1_FilmLanguage(row->typeData.textDef->textTypeData.focusItemDef->focusTypeData.multi,es);
+                BO1_FilmLanguage(row->typeData.textDef->textTypeData.focusItemDef->focusTypeData.multi);
             const int line=int(sharp)+int(!strncmp(name+9,"strength",8));
             BO1_GraphicsMove(row,base.y+18.f+line*pitch,height);
             continue;
@@ -208,16 +210,13 @@ static bool BO1_SmaaHidden(const itemDef_s *item)
         auto *slider=UI_NX_FindItem(item->parent,"bo1_film_strength",nullptr);
         const bool amount=slider && Window_HasFocus(0,&slider->window) && Dvar_GetInt(Bo1FilmUi::mode);
         if(amount || (list && Window_HasFocus(0,&list->window))){
-            const bool es=BO1_AaSpanish();
             const char *line;
             if(!strcmp(part,"impact")){
-                line=amount?(es?"INTENSIDAD":"BLUR STRENGTH"):(es?"DESENFOQUE":"MOTION BLUR");
+                line=amount?(LocalLanguage::caption("BLUR STRENGTH","INTENSIDAD")):(LocalLanguage::caption("MOTION BLUR","DESENFOQUE"));
             }else if(amount){
-                line=es?"Ajusta la estela al girar la c\xE1mara. El nivel normal es 100%. B\xE1jalo para ver los objetivos con mayor claridad."
-                       :"Adjusts the blur during camera turns. The default is 100%. Lower it to keep targets clearer.";
+                line=LocalLanguage::caption("Adjusts the blur during camera turns. The default is 100%. Lower it to keep targets clearer.","Ajusta la estela al girar la c\xE1mara. El nivel normal es 100%. B\xE1jalo para ver los objetivos con mayor claridad.");
             }else{
-                line=es?"Suaviza el movimiento de la c\xE1mara y conserva la mira n\xEDtida. Una calidad mayor usa m\xE1s muestras por p\xEDxel."
-                       :"Softens camera motion while keeping the crosshair sharp. Higher quality uses more samples per pixel.";
+                line=LocalLanguage::caption("Softens camera motion while keeping the crosshair sharp. Higher quality uses more samples per pixel.","Suaviza el movimiento de la c\xE1mara y conserva la mira n\xEDtida. Una calidad mayor usa m\xE1s muestras por p\xEDxel.");
             }
             auto *text=item->typeData.textDef;
             if(text->text!=line){text->text=line;text->textRect[0]={};}
@@ -241,15 +240,14 @@ static bool BO1_SmaaHidden(const itemDef_s *item)
         fg[0]=fg[1]=fg[2]=white?0.f:1.f;
         return false;
     }
-    const bool es=BO1_AaSpanish();
     auto *text=item->typeData.textDef;
-    const auto &copy=description(mode,4,es);
+    const auto &copy=BO1_AaCopy(mode,4);
     const char *value=text->text;
     if(!strcmp(part,"caption")){
         if(!temporal(mode))return true;
-        static char caption[32];
+        static char caption[128];
         const int percent=int(Dvar_GetFloat("ui_smaaSharpness")*100.+.5);
-        snprintf(caption,sizeof(caption),"%s  %d%%",es?"NITIDEZ":"SHARPNESS",percent);
+        snprintf(caption,sizeof(caption),"%s  %d%%",LocalLanguage::caption("SHARPNESS","NITIDEZ"),percent);
         text->textRect[0]={};value=caption;
     }else if(!strcmp(part,"impact"))value=copy.impact;
     else if(!strcmp(part,"help"))value=copy.help;

@@ -81,7 +81,7 @@ Contact inboundContact();
 bool sharedHost();
 bool sharedGuest();
 void service(int capacity);
-void retire(Endpoint peer);
+void retire(Endpoint peer,uint64_t instance);
 void clearParty();
 void includePlayer(Endpoint peer);
 bool inParty(uint32_t ip);
@@ -119,7 +119,9 @@ bool live(uint32_t ip);
 int count();
 void cancel();
 void reset();
-void established(Endpoint remote);
+// Nonzero while a particular virtual transport owns the slot.
+uint64_t generation(Endpoint remote);
+bool established(Endpoint remote,uint64_t instance);
 // Called with the session lock held. Only verified DTLS records may update
 // path health. Only a fresh reply to a local probe can keep an idle
 // association alive. Neither a connection flag nor an old reply suffices.
@@ -129,7 +131,7 @@ Delivery verifiedRecord(Endpoint remote, const unsigned char *wire, unsigned siz
                         const unsigned char *plain, unsigned length, Dtls &tls);
 // Proof for the fixed-width pre-DTLS admission exchange only.
 bool admissionTag(Endpoint remote,const unsigned char *header,unsigned char *out);
-bool bindKey(Endpoint remote,unsigned char *key,size_t length);
-bool send(Endpoint remote,const unsigned char *data,size_t length);
+bool bindKey(Endpoint remote,unsigned char *key,size_t length,uint64_t instance=0);
+bool send(Endpoint remote,const unsigned char *data,size_t length,uint64_t instance=0);
 int receive(Endpoint &from,unsigned char *buffer,int capacity);
 }

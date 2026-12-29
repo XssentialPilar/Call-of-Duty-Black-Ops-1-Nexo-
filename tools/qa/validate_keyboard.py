@@ -37,10 +37,11 @@ def line(text,first):
 def write(name,data):
     (out/name).write_bytes(data.encode('utf-8'))
 write('keyboard.inl',load('ui/bo1_lan_keyboard.inl'))
+write('bo1_network_version.h',load('client/bo1_network_version.h'))
 write('protocol.h',load('client/bo1_lan_protocol.h'))
 write('keycodes.h',load(args.engine.resolve()/'src/ui/keycodes.h'))
 write('copy.inl',func(load('client/bo1_online.cpp'),'bool copyName(const char *name){'))
-write('secret.inl',section(load('ui/bo1_room.inl'),'struct LanSecret {','static LanSecret hostSecret;'))
+write('secret.inl',section(load('ui/bo1_room.inl'),'struct LanSecret {','static StagedRoomSecret hostSecret;'))
 a=load('ui/bo1_online_access.inl')
 write('access.inl', func(a,'static void entered(')+func(a,'static void edit(){'))
 p=load('ui/bo1_lan_party.inl')

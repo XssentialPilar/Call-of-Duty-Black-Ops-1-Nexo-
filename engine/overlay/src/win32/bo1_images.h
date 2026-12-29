@@ -8,14 +8,15 @@ namespace NexoImages {
 inline constexpr const wchar_t *names[]={
     L"BO1-Story.dll", L"BO1-Multiplayer.dll", L"steam_api.dll",
     L"msvcp140.dll", L"vcruntime140.dll", L"BO1-Pads\\SDL3.dll",
-    L"bo1_audio_hook_x86.dll", L"bo1_spatial_daemon_x64.exe", L"libmysofa.dll"
+    L"bo1_audio_hook_x86.dll", L"bo1_spatial_daemon_x64.exe", L"libmysofa.dll", L"BO1-Languages.dll"
 };
-constexpr size_t tagSize=sizeof("NEXO-LOCAL-IMAGES-01")-1;
+constexpr size_t tagSize=sizeof("NEXO-LOCAL-IMAGES-02")-1;
 static_assert(sizeof imageTable==tagSize + (sizeof(names)/sizeof(names[0]))*32);
 
 inline bool harden() {
-    // The original game supplies binkw32.dll in the application directory.
-    // Do not search arbitrary working directories or PATH for later imports.
+    // All private entry points and the game's Bink DLL use absolute paths.
+    // Implicit requests for system libraries must not also search the game
+    // folder, a user's PATH or directories registered by unrelated software.
     auto kernel=GetModuleHandleW(L"kernel32.dll");
     auto policy=reinterpret_cast<decltype(&SetProcessMitigationPolicy)>(
         GetProcAddress(kernel,"SetProcessMitigationPolicy"));
@@ -35,12 +36,37 @@ inline bool harden() {
     }
     auto restrictSearch=reinterpret_cast<decltype(&SetDefaultDllDirectories)>(
         GetProcAddress(kernel,"SetDefaultDllDirectories"));
-    return restrictSearch && restrictSearch(LOAD_LIBRARY_SEARCH_APPLICATION_DIR|
-        LOAD_LIBRARY_SEARCH_SYSTEM32|LOAD_LIBRARY_SEARCH_USER_DIRS);
+    return restrictSearch && restrictSearch(LOAD_LIBRARY_SEARCH_SYSTEM32);
 }
 
+// Validate the opened object, not a pathname checked before the open. Holding
+// the directories without FILE_SHARE_DELETE also pins the names traversed
+// again by LoadLibraryExW, including the late load of BO1-Pads\SDL3.dll.
+class PinnedPath {
+    HANDLE handle=INVALID_HANDLE_VALUE;
+public:
+    PinnedPath()=default;
+    PinnedPath(const PinnedPath&)=delete;
+    PinnedPath &operator=(const PinnedPath&)=delete;
+    ~PinnedPath(){if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);}
+    bool open(const wchar_t *path,bool directory){
+        if(handle!=INVALID_HANDLE_VALUE)return false;
+        handle=CreateFileW(path,directory?FILE_TRAVERSE|FILE_READ_ATTRIBUTES:GENERIC_READ,
+            directory?FILE_SHARE_READ|FILE_SHARE_WRITE:FILE_SHARE_READ,
+            nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|
+                (directory?FILE_FLAG_BACKUP_SEMANTICS:FILE_FLAG_SEQUENTIAL_SCAN),nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        return handle!=INVALID_HANDLE_VALUE && GetFileType(handle)==FILE_TYPE_DISK &&
+            GetFileInformationByHandle(handle,&info) &&
+            !(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) &&
+            !!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==directory;
+    }
+    HANDLE get()const{return handle;}
+};
+
 class VerifiedFiles {
-    HANDLE files[(sizeof(names)/sizeof(names[0]))]{};
+    PinnedPath modules,pads;
+    PinnedPath files[(sizeof(names)/sizeof(names[0]))]{};
     HMODULE cng=nullptr;
     BCRYPT_ALG_HANDLE sha=nullptr;
     decltype(&BCryptCloseAlgorithmProvider) closeAlg=nullptr;
@@ -67,16 +93,19 @@ class VerifiedFiles {
         return ok;
     }
 public:
-    bool spatialOK=true;
+    bool spatialOK=true, languagesOK=true;
     VerifiedFiles()=default;
     VerifiedFiles(const VerifiedFiles&)=delete;
     VerifiedFiles &operator=(const VerifiedFiles&)=delete;
     ~VerifiedFiles(){
-        for(auto file:files)if(file && file!=INVALID_HANDLE_VALUE)CloseHandle(file);
         if(sha && closeAlg)closeAlg(sha,0);
         if(cng)FreeLibrary(cng);
     }
     bool open(const wchar_t *directory){
+        wchar_t subdir[MAX_PATH]{};
+        if(!modules.open(directory,true) ||
+           _snwprintf_s(subdir,MAX_PATH,_TRUNCATE,L"%s\\BO1-Pads",directory)<0 ||
+           !pads.open(subdir,true))return false;
         cng=LoadLibraryExW(L"bcrypt.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!cng)return false;
         auto openAlg=reinterpret_cast<decltype(&BCryptOpenAlgorithmProvider)>(
@@ -93,10 +122,11 @@ public:
         for(size_t i=0;i<(sizeof(names)/sizeof(names[0]));++i){
             wchar_t full[MAX_PATH]{};
             if(_snwprintf_s(full,MAX_PATH,_TRUNCATE,L"%s\\%s",directory,names[i])<0)return false;
-            files[i]=CreateFileW(full,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
-            if(files[i]==INVALID_HANDLE_VALUE || !matches(files[i],imageTable+tagSize+i*32)){
+            if(!files[i].open(full,false) || !matches(files[i].get(),imageTable+tagSize+i*32)){
                 if(i<6)return false;
+                // A missing provider disables additional languages and
+                // add-ons. Never load or search for a replacement DLL.
+                if(i==9){languagesOK=false;continue;}
                 // Only the optional x64 renderer depends on this group.
                 spatialOK=false;
             }

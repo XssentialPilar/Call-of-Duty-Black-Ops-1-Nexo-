@@ -6,9 +6,9 @@ import shutil
 import subprocess
 import sys
 if __package__:
-    from . import prepare_dtls, private_images
+    from . import prepare_dtls, private_images, compile_text
 else:
-    import prepare_dtls, private_images
+    import prepare_dtls, private_images, compile_text
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -53,7 +53,7 @@ def build(out, deps):
     module = payload / "NexoBO1"
     (package / "Entrega").mkdir(parents=True)
     for filename in ("Compilar.py", "Disco.cs", "Ensayar.cs", "AudioTests.cs", "Motor.cs",
-                     "Nexo.ico", "Nexo.manifest", "Ventana.cs", "Localization.cs", "Dialogs.cs", "TurnSettings.cs",
+                     "Nexo.ico", "Nexo.manifest", "Ventana.cs", "Localization.cs", "Dialogs.cs", "TurnSettings.cs", "Packs.cs",
                      "check_locales.py", "mp-host-root.png"):
         copy(PROJECT / "installer" / filename, package / "installer" / filename)
     for f in (PROJECT / "installer/locales").glob("*.txt"):
@@ -62,7 +62,7 @@ def build(out, deps):
         location = {"SDL": module / "BO1-Pads", "runtime": module,
                     "DirectX": package / "DirectX", "UCRT": package / "UCRT"}
         copy(deps / f, location[f.parts[0]] / f.name)
-    for name in ("BO1-Story.dll", "BO1-Multiplayer.dll", "BO1Host.exe") + private_images.SPATIAL:
+    for name in ("BO1-Story.dll", "BO1-Multiplayer.dll", "BO1Host.exe") + private_images.SPATIAL + private_images.LOCALE:
         f = out / "bin" / name
         raw = f.read_bytes().lower().replace(b"\x00", b"").replace(b"\\", b"/")
         if b":/users/" in raw:
@@ -82,12 +82,20 @@ def build(out, deps):
     for name in ("bo1_motion.example.ini", "MOTION.md"):
         copy(PROJECT / "engine/overlay/src/gfx_d3d/filmic" / name, config / name)
     copy(PROJECT / "docs/windows-audio.md", config / "windows-audio.md")
+    language_files = out / "bin/Languages"
+    compile_text.verify(language_files, module / private_images.LOCALE[0])
+    for file in sorted(language_files.rglob("*.str")):
+        copy(file, module / "Languages" / file.relative_to(language_files))
+    compile_text.verify(module / "Languages", module / private_images.LOCALE[0])
     private_images.verify(payload / "BlackOps.exe", module)
     notices += b"\n\n" + (PROJECT / "docs/controller-notices.txt").read_bytes()
     notices += b"\n\nlibjuice v1.7.6 (MPL 2.0), unmodified source available at\nhttps://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e\n"
     notices += (PROJECT / "docs/libjuice-MPL-2.0.txt").read_bytes()
     notices += b"\n\nSMAA (MIT) https://github.com/iryoku/smaa/tree/71c806a838bdd7d517df19192a20f0c61b3ca29d\n"
     notices += (PROJECT / "engine/overlay/src/gfx_d3d/smaa/LICENSE.txt").read_bytes()
+    notices += b"\n\nSupplemental glyphs rasterized from Noto Sans JP/SC/KR and Roboto Condensed\n"
+    for filename in ("noto-cjk-OFL.txt", "roboto-condensed-OFL.txt"):
+        notices += (PROJECT / "docs" / filename).read_bytes() + b"\n"
     (module / "LICENSE.txt").write_bytes(notices)
     for f in (PROJECT / "assets").rglob("*"):
         if f.suffix in (".png", ".txt", ".bgra") and f.is_file():

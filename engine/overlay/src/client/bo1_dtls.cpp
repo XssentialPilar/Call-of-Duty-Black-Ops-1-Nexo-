@@ -137,6 +137,9 @@ struct Dtls::State {
         mbedtls_ssl_cookie_free(&cookie);
         if (!mbedtls_svc_key_id_is_null(psk)) psa_destroy_key(psk);
         mbedtls_platform_zeroize(pending, sizeof pending);
+        mbedtls_platform_zeroize(binding, sizeof binding);
+        mbedtls_platform_zeroize(flight, sizeof flight);
+        mbedtls_platform_zeroize(endpoint, sizeof endpoint);
     }
 
     static void setTimer(void *ctx, uint32_t intermediateMs, uint32_t timeoutMs)

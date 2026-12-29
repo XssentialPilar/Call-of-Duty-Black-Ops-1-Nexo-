@@ -115,16 +115,16 @@ static void draw(int k) {
     if(!settings(k)){s={};return;}
     const ScreenPlacement previous=scrPlaceFull;
     scrPlaceFull=scrPlaceView[0];
-    const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH;
+    const bool es=LocalLanguage::spanish();
     const int pad=N4_Port(k);
     char sound[16]="F4",more[16]="F3",ok[16]="Enter",back[16]="Esc",line[192];
     if(pad>=0){label(pad,6,sound);label(pad,7,more);label(pad,0,ok);label(pad,1,back);}
-    const char *audioTitle=es?"AUDIO DEL JUGADOR":"PLAYER AUDIO";
+    const char *audioTitle=LocalLanguage::caption("PLAYER AUDIO","AUDIO DEL JUGADOR");
     if(!s.open){
         const float rowTop=firstMonitorRow();
         box(-266,rowTop,170,17,.33f);
         write(-263,rowTop+12.5f,more,.30f,false,true);
-        write(-239,rowTop+12.5f,es?"PANTALLA DEL JUGADOR":"PLAYER DISPLAY",es?.265f:.30f);
+        write(-239,rowTop+12.5f,LocalLanguage::caption("PLAYER DISPLAY","PANTALLA DEL JUGADOR"),es?.265f:.30f);
         box(-266,rowTop+19,170,17,.33f);
         write(-263,rowTop+31.5f,sound,.30f,false,true);
         write(-239,rowTop+31.5f,audioTitle,es?.265f:.30f);
@@ -133,7 +133,7 @@ static void draw(int k) {
             snprintf(line,sizeof line,"%s   %s   /   %c%d",sound,audioTitle,es?'J':'P',k+1);
             write(r->x+6,r->y+12.5f,line,.29f,false,true);
             const int device=PlayerAudio::current(k);
-            const char *name=PlayerAudio::pending(k)?(es?"Conectando...":"Connecting..."):
+            const char *name=PlayerAudio::pending(k)?(LocalLanguage::caption("Connecting...","Conectando...")):
                 device>=0 && device<PlayerAudio::count()?PlayerAudio::item(device).name:"--";
             snprintf(line,sizeof line,"%.46s   %d%%",name,PlayerAudio::level(k));
             write(r->x+6,r->y+29.f,line,.26f);
@@ -149,10 +149,10 @@ static void draw(int k) {
     const float dy=(121.f-end)*.5f;
     box(-285,dy-193,570,265+end,1.f,.065f);
     box(-285,dy-193,570,52,1.f,.115f);
-    write(-253,dy-158,s.audio?audioTitle:es?"PANTALLA DEL JUGADOR":"PLAYER DISPLAY",.48f);
+    write(-253,dy-158,s.audio?audioTitle:LocalLanguage::caption("PLAYER DISPLAY","PANTALLA DEL JUGADOR"),.48f);
     snprintf(line,sizeof line,"%c%d    /    %d",es?'J':'P',k+1,N4_Count());
     write(178,dy-159,line,.38f,false,true);
-    snprintf(line,sizeof line,s.audio?(es?"SALIDAS DE AUDIO     %d":"AUDIO OUTPUTS     %d"):es?"PANTALLAS DISPONIBLES     %d":"AVAILABLE DISPLAYS     %d",n);
+    snprintf(line,sizeof line,s.audio?(LocalLanguage::caption("AUDIO OUTPUTS     %d","SALIDAS DE AUDIO     %d")):LocalLanguage::caption("AVAILABLE DISPLAYS     %d","PANTALLAS DISPONIBLES     %d"),n);
     write(-251,dy-116,line,.28f,false,true);
     for(int i=s.first;i<n && i<s.first+5;++i){
         const bool selected=i==s.cursor;
@@ -162,15 +162,15 @@ static void draw(int k) {
             const auto &d=PlayerAudio::item(i);
             snprintf(line,sizeof line,"%d    %.48s",i+1,d.name);
             write(-241,y+18,line,.30f,selected);
-            write(-241,y+35,d.primary?(es?"Predeterminada de Windows":"Windows default"):
-                (es?"Salida estereo":"Stereo output"),.26f,selected);
+            write(-241,y+35,d.primary?(LocalLanguage::caption("Windows default","Predeterminada de Windows")):
+                (LocalLanguage::caption("Stereo output","Salida estereo")),.26f,selected);
         }else{
             const auto &d=PlayerDisplay::screen(i);
             snprintf(line,sizeof line,"%d    %.34s",d.number,d.name);
             write(-241,y+18,line,.34f,selected);
             snprintf(line,sizeof line,"%d x %d    %s%s",d.width,d.height,
                 es && !strcmp(d.port,"Internal")?"Interna":d.port,
-                d.main?(es?"    /    Principal":"    /    Primary"):"");
+                d.main?(LocalLanguage::caption("    /    Primary","    /    Principal")):"");
             write(-241,y+35,line,.26f,selected);
         }
         char who[56]="";
@@ -178,14 +178,14 @@ static void draw(int k) {
             char token[9];snprintf(token,sizeof token,"%c%d  ",es?'J':'P',p+1);strcat_s(who,token);
         }
         write(109,y+18,who,.31f,selected,!selected);
-        if(i==active(s,k))write(109,y+35,s.audio && PlayerAudio::pending(k)?"...":es?"EN USO":"CURRENT",.26f,selected,!selected);
+        if(i==active(s,k))write(109,y+35,s.audio && PlayerAudio::pending(k)?"...":LocalLanguage::caption("CURRENT","EN USO"),.26f,selected,!selected);
     }
     if(s.audio){
         const bool failed=PlayerAudio::error(k);
-        const char *hint=!n?(es?"No hay salidas disponibles.":"No outputs available."):
-            failed?(es?"Salida no disponible. Se usa la principal.":"Output unavailable. Using default audio."):
-            PlayerAudio::pending(k)?(es?"Conectando...":"Connecting..."):
-            (es?"Volumen de la salida en uso":"Current output volume");
+        const char *hint=!n?(LocalLanguage::caption("No outputs available.","No hay salidas disponibles.")):
+            failed?(LocalLanguage::caption("Output unavailable. Using default audio.","Salida no disponible. Se usa la principal.")):
+            PlayerAudio::pending(k)?(LocalLanguage::caption("Connecting...","Conectando...")):
+            (LocalLanguage::caption("Current output volume","Volumen de la salida en uso"));
         write(-243,dy+end+20,hint,.28f,false,failed);
         if(n){
             box(72,dy+end+4,180,26,.85f,.16f);
@@ -194,10 +194,10 @@ static void draw(int k) {
             // Center on the same point used by hostKey to split decrease/increase.
             NexoArrows::value(162,dy+end+22,line,180,.32f,gold,true);
         }
-    }else if(PlayerDisplay::error())write(-243,dy+end+20,es?"Salida no disponible. Vista restaurada.":"Display unavailable. View restored.",.29f,false,true);
-    else if(n==1)write(-243,dy+end+20,es?"Para usar otra pantalla, elige Extender en Windows (Win + P).":"For another screen, choose Extend in Windows (Win + P).",.29f);
-    else write(-243,dy+end+20,es?"Los jugadores de cada pantalla comparten su espacio.":"Players on the same display share its space.",.29f);
-    snprintf(line,sizeof line,"%s  %s      %s  %s",ok,es?"Elegir":"Select",back,es?"Volver":"Back");
+    }else if(PlayerDisplay::error())write(-243,dy+end+20,LocalLanguage::caption("Display unavailable. View restored.","Salida no disponible. Vista restaurada."),.29f,false,true);
+    else if(n==1)write(-243,dy+end+20,LocalLanguage::caption("For another screen, choose Extend in Windows (Win + P).","Para usar otra pantalla, elige Extender en Windows (Win + P)."),.29f);
+    else write(-243,dy+end+20,LocalLanguage::caption("Players on the same display share its space.","Los jugadores de cada pantalla comparten su espacio."),.29f);
+    snprintf(line,sizeof line,"%s  %s      %s  %s",ok,LocalLanguage::caption("Select","Elegir"),back,LocalLanguage::caption("Back","Volver"));
     write(-243,dy+end+52,line,.34f);
     snprintf(line,sizeof line,"%d / %d",n?s.cursor+1:0,n);write(195,dy+end+52,line,.32f);
     scrPlaceFull=previous;

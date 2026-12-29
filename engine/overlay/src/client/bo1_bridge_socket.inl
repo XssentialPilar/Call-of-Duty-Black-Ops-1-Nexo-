@@ -168,24 +168,35 @@ struct Pipe {
     // The itty.ws text protocol wraps one JSON string and assigns the sender
     // id. Join/leave notices are never evidence of a valid room or player.
     void consume(const std::string &text){
-        constexpr char start[]="\"message\":\"NX1.";
+        constexpr char start[]="\"message\":\"";
         constexpr char author[]="\"uid\":\"";
         if(text.size()>maxText || text.size()<48 || text.front()!='{' || text.back()!='}')return;
         auto pos=text.find(start),who=text.find(author);
-        if(pos==std::string::npos || who==std::string::npos)return;
+        if(pos==std::string::npos || who==std::string::npos || text.find('\0')!=std::string::npos)return;
+        // Fail closed on ambiguous service metadata before allocating a
+        // decode buffer. Payloads are unescaped canonical Base64 strings.
+        if(text.find(author,who+1)!=std::string::npos ||
+           text.find("\"message\":",pos+1)!=std::string::npos ||
+           text.find("\"message\":")!=pos)return;
         who+=sizeof author-1;pos+=sizeof start-1;
+        constexpr size_t width=sizeof NexoVersion::bridgeTag-1;
+        if(text.compare(pos,width,NexoVersion::bridgeTag))return;
+        pos+=width;
         auto end=text.find('"',who);
         if(end==std::string::npos || end<=who || end-who>48)return;
         auto sender=text.substr(who,end-who);
         for(char c:sender)if(!letterOrDigit(c) && c!='-' && c!='_')return;
         end=text.find('"',pos);
         if(end==std::string::npos || end==pos || (end-pos)%4 || end-pos>4*(maxBatch/3))return;
-        for(auto i=pos;i<end;++i)
-            if(!letterOrDigit(text[i]) && text[i]!='/' && text[i]!='+' && text[i]!='=')return;
-        DWORD length=DWORD((end-pos)/4*3);
+        const size_t padding=unsigned(text[end-1]=='=')+unsigned(text[end-2]=='=');
+        if(padding && text[end-1]!='=')return;
+        for(auto i=pos;i<end-padding;++i)
+            if(!letterOrDigit(text[i]) && text[i]!='/' && text[i]!='+')return;
+        const DWORD expected=DWORD((end-pos)/4*3-padding);
+        DWORD length=expected;
         Bytes data(length);
         if(!CryptStringToBinaryA(text.data()+pos,DWORD(end-pos),CRYPT_STRING_BASE64|CRYPT_STRING_STRICT,
-                                 data.data(),&length,nullptr,nullptr))return;
+                                 data.data(),&length,nullptr,nullptr) || length!=expected)return;
         receive(sender,data.data(),length);
     }
     void receive(const std::string &sender,const Byte *data,size_t length){
@@ -277,7 +288,7 @@ struct Pipe {
         if(data.empty())return false;
         text.clear();
         if(!target.empty()){text+='\x1f';text+=target;text+='\x1f';}
-        text+="\"NX1.";
+        text+='"';text+=NexoVersion::bridgeTag;
         size_t pos=text.size();
         DWORD n=DWORD(((data.size()+2)/3)*4+1);
         text.resize(pos+n);

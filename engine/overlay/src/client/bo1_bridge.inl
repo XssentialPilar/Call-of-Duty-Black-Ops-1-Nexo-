@@ -6,7 +6,7 @@ constexpr unsigned probeSize=head+28;
 
 bool derive(const Secret &key,const char *purpose,Secret &out){
     char domain[64]{};
-    int n=std::snprintf(domain,sizeof domain,"NEXO-BRIDGE-1-%s-%s",zombies?"ZM":"MP",purpose);
+    int n=std::snprintf(domain,sizeof domain,"NEXO-BRIDGE-%s-%s-%s",NexoVersion::text,zombies?"ZM":"MP",purpose);
     return n>0 && n<int(sizeof domain) && hash(key,reinterpret_cast<const Byte*>(domain),n,out);
 }
 bool seal(Pipe &pipe,const std::string &to,Secret &key,const Token &tag,Byte *plain,unsigned n){
@@ -43,13 +43,43 @@ struct Keys {
 
 // An encrypted request is not a reservation. The host first checks that
 // this sender can receive and return a fresh, per-invitation cookie.
+// Limit decrypt/verify work separately from authenticated records. Keep
+// enough room for all 17 guests to send both steps in the same frame.
+// A service UID is a short-lived scheduling hint, never an identity.
+struct Introductions {
+    struct Row {
+        char uid[49]{};
+        uint32_t last=0;
+        NexoLan::Ingress::Bucket<6,6> quota;
+    };
+    std::array<Row,64> rows{};
+    NexoLan::Ingress::Bucket<96,64> total;
+    bool accept(const std::string &uid,uint32_t now){
+        if(uid.empty() || uid.size()>48 || !total.has(now))return false;
+        Row *candidate=nullptr;
+        for(auto &row:rows){
+            if(row.uid[0] && uid==row.uid){candidate=&row;break;}
+            if(!candidate && (!row.uid[0] || now-row.last>=1000u))candidate=&row;
+        }
+        if(!candidate)return false;
+        if(uid!=candidate->uid){
+            *candidate={};
+            std::memcpy(candidate->uid,uid.data(),uid.size());
+        }
+        if(!candidate->quota.take(now))return false;
+        candidate->last=now;
+        return total.take(now);
+    }
+};
 struct Lobby {
+    Introductions budget;
     Owner owner;
     Byte id[12]{};
     Secret hello{},cookieKey{};
     unsigned epoch=0;
     ~Lobby(){clear();}
     void clear(){
+        budget={};
         SecureZeroMemory(hello.data(),hello.size());
         SecureZeroMemory(cookieKey.data(),cookieKey.size());
     }
@@ -72,7 +102,8 @@ struct Lobby {
     }
     bool request(Message &m,Token &nonce,Token &proof){
         Byte plain[32]{};Wipe wipe{plain,sizeof plain};
-        if(!owner.pipe || !decrypt(m,hello,zero,plain,sizeof plain))return false;
+        if(!owner.pipe || m.body.size()!=greetingBytes || !budget.accept(m.uid,GetTickCount()) ||
+           !decrypt(m,hello,zero,plain,sizeof plain))return false;
         std::memcpy(nonce.data(),plain,16);std::memcpy(proof.data(),plain+16,16);
         return nonce!=zero;
     }
@@ -84,7 +115,7 @@ struct Lobby {
            (cookie(nonce,uid,bucket-1,old) && proof==old)))return true;
         Keys keys;
         if(keys.setup(binding,true)){
-            Byte plain[head]={Challenge};
+            Byte plain[head]={Challenge};Wipe erase{plain,sizeof plain};
             std::memcpy(plain+6,current.data(),16);
             seal(*owner.pipe,uid,keys.tx,keys.tag,plain,head);
         }
@@ -105,7 +136,11 @@ struct Peer {
     bool lost=false;
     unsigned recovery=0;
     bool ready=false,hostSide=false,remoteNeedsBridge=false,direct=false;
-    ~Peer(){SecureZeroMemory(hello.data(),hello.size());}
+    ~Peer(){
+        SecureZeroMemory(hello.data(),hello.size());
+        SecureZeroMemory(proof.data(),proof.size());
+        SecureZeroMemory(nonce.data(),nonce.size());
+    }
     bool guest(const Byte *id,const Secret &root,const Secret &binding,const Token &random){
         nonce=random;
         if(!keys.setup(binding,false) || !derive(root,"knock",hello))return false;
@@ -120,7 +155,7 @@ struct Peer {
         return true;
     }
     bool send(Kind kind,const Byte *data=nullptr,unsigned size=0,bool broadcast=false){
-        if(!ready || !pipe->online || seq==UINT32_MAX || size>maxWire)return false;
+        if(!ready || !pipe || !pipe->online || seq==UINT32_MAX || size>maxWire || (size && !data))return false;
         Bytes plain(head+size);
         Wipe wipe{plain.data(),plain.size()};
         plain[0]=kind;plain[1]=Byte(!direct);
@@ -134,13 +169,13 @@ struct Peer {
     // separate sequence, and cannot be echoed back by the relay.
     bool probe(Byte *wire){
         if(probeSeq==UINT32_MAX)return false;
-        Byte plain[head]={Probe};
+        Byte plain[head]={Probe};Wipe erase{plain,sizeof plain};
         putRoomInt(plain+2,++probeSeq);
         std::memcpy(plain+6,proof.data(),16);
         return response(true,keys.tx,wire,plain,head);
     }
     void hear(Byte *wire,uint64_t now){
-        Byte plain[head]{};
+        Byte plain[head]{};Wipe erase{plain,sizeof plain};
         if(!response(false,keys.rx,wire,plain,head) || plain[0]!=Probe ||
            std::memcmp(plain+6,proof.data(),16))return;
         auto number=getRoomInt(plain+2);

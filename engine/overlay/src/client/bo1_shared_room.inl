@@ -141,7 +141,7 @@ void stopSharedRoom(){
 // therefore start ICE checks with the same credentials before either hears
 // from the other. Shared room links still use a fresh nonce per caller.
 bool reverseCaller(const Secret &root,char (&user)[33]){
-    static constexpr Byte label[]="NEXO-BO1/1.3.12/INV-caller";
+    static constexpr auto &label=NexoVersion::caller;
     Secret result{};Wipe wipe{result.data(),result.size()};
     if(!hash(root,label,sizeof label-1,result))return false;
     hex(result.data(),user);return true;
@@ -493,7 +493,7 @@ bool renewRoom(){
     if(!randomBytes(key.data(),32) || (!assisted && !randomBytes(id,12)))return false;
     if(relayOnly){
         if(!privateCode(data,id,key,next))return false;
-    }else if(!encode(publicSdp,true,id,key,data.bytes,n) ||
+    }else if(!encode(publicSdp,true,id,key,data.bytes,n,shared.mode!=AddressMode::Local) ||
              !linkText(waitingForHost()?"guest":"room",data.bytes,n,next))return false;
     if(waitingForHost() && shared.hints[0]){
         Attributes attr;
@@ -510,9 +510,15 @@ bool renewRoom(){
     shared.mapping.advertised=advertised;
     strcpy_s(shared.link,next);shared.issued=true;
     shared.deadline=GetTickCount64()+60000;
-    // Routes which have already completed ICE keep their per-peer key.
+    // A replacement invitation revokes incomplete admissions. A reachable
+    // ICE socket alone does not mean the password and DTLS checks passed.
+    // Keep authenticated players and independently invited reverse guests.
     std::lock_guard<std::mutex> guard(routes);
-    for(int i=1;i<seats;i++)if(peers[i] && !members[i].admitted && !members[i].outgoing){peers[i].reset();members[i]={};}
+    for(int i=1;i<seats;i++)if(peers[i] && !peers[i]->established && !members[i].outgoing){
+        const auto mask=~(1u<<i);
+        liveMask.fetch_and(mask);partyMask.fetch_and(mask);retiredMask.fetch_and(mask);
+        peers[i].reset();members[i]={};
+    }
     return true;
 }
 bool setUnlimited(bool enabled){
@@ -598,9 +604,11 @@ bool contactGuest(const char *link,int capacity){
     shared.contact=free;shared.progress=Contact::Checking;
     return true;
 }
-void retire(Endpoint ep){
-    if(sharedHost() && virtualPeer(ep.ip) && slot(ep.ip)>0 && slot(ep.ip)<seats)
-        retiredMask.fetch_or(1u<<slot(ep.ip));
+void retire(Endpoint ep,uint64_t instance){
+    if(!sharedHost() || !instance)return;
+    std::lock_guard<std::mutex> guard(routes);
+    auto *p=route(ep);
+    if(p && p->instance==instance && slot(ep.ip)>0)retiredMask.fetch_or(1u<<slot(ep.ip));
 }
 void service(int capacity){
     if(!sharedHost())return;
@@ -613,8 +621,8 @@ void service(int capacity){
     }
     const bool valid=shared.valid() && roomPort()!=PortState::Changed;
     if(!valid && shared.link[0])shared.erase();
-    const unsigned retired=retiredMask.exchange(0);
     std::lock_guard<std::mutex> guard(routes);
+    const unsigned retired=retiredMask.exchange(0);
     for(int i=1;i<seats;i++){
         auto &p=peers[i];
         if(!p)continue;

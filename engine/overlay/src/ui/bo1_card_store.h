@@ -56,12 +56,15 @@ struct File {
             const auto state=read(path[i],r);
             if(state==Result::busy)return state;
             if(state==Result::damaged)damaged=true;
+            if(state==Result::valid && r.revision==base.revision && r.bytes!=base.bytes)return Result::damaged;
             if(state==Result::valid && r.revision>base.revision){active=i;base=r;}
         }
         if(active>=0)return Result::valid;
         return damaged?Result::damaged:Result::missing;
     }
     bool replace(int bank, Record &r) const {
+        if(unsigned(bank)>=2 || !path[bank][0] || r.profile!=id || !r.revision ||
+           r.magic!=Record{}.magic || !NexoLan::Cards::valid(r.bytes))return false;
         char tmp[MAX_PATH];
         int count=std::snprintf(tmp,sizeof tmp,"%s.%lu.%llu.tmp",path[bank],GetCurrentProcessId(),GetTickCount64());
         if(count<=0 || count>=MAX_PATH)return false;
@@ -74,7 +77,7 @@ struct File {
             done==cipher.cbData && FlushFileBuffers(f);
         LocalFree(cipher.pbData);
         if(f==INVALID_HANDLE_VALUE)return false;
-        CloseHandle(f);
+        ok=CloseHandle(f) && ok;
         Record check;
         ok=ok && read(tmp,check)==Result::valid && check.revision==r.revision && check.bytes==r.bytes &&
             MoveFileExA(tmp,path[bank],MOVEFILE_WRITE_THROUGH|MOVEFILE_REPLACE_EXISTING);

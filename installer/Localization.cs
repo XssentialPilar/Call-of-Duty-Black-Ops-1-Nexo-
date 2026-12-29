@@ -8,7 +8,7 @@ namespace Nexo {
 internal static class Languages {
     // This order also determines keyboard navigation in the picker.
     internal static readonly string[] Codes = {
-        "de", "en", "es", "fr", "it", "nl", "pl", "pt-BR", "tr", "ru", "uk", "ja", "ko", "zh-CN"
+        "de", "en", "es-419", "fr", "it", "nl", "pl", "pt-BR", "tr", "ru", "uk", "ja", "ko", "zh-CN"
     };
     [DllImport("kernel32.dll")]
     static extern ushort GetUserDefaultUILanguage();
@@ -38,7 +38,8 @@ internal static class Languages {
         catch(CultureNotFoundException){return Resolve(CultureInfo.CurrentUICulture.Name);}
     }
     internal static string Resolve(string name){
-        string language=(name??"").Split('-')[0];
+        string[] parts=(name??"").Split('-');
+        string language=parts[0];
         foreach(string code in Codes)
             if(String.Equals(code.Split('-')[0],language,StringComparison.OrdinalIgnoreCase))return code;
         return "en";

@@ -1,10 +1,10 @@
 [NEXO BO1](../README.md) / [Player guide](play.md) / Gallery
 
-# NEXO BO1 1.3.12 in pictures
+# NEXO BO1 in pictures
 
 [Split-screen](#split-screen) · [LAN Party](#lan-party) · [Online P2P](#online-p2p) · [Bots](#multiplayer-bots) · [Player](#player) · [Controllers](#controllers) · [Graphics](#graphics) · [Installer](#installer)
 
-Select any screenshot to open the original PNG. The gameplay views come from the 1.3.12 tests. The [test results](validation-1.3.12.md) explain which network sessions ran on a single PC.
+Select any screenshot to open the original PNG. The [installer](#installer), Language and Player views show 1.4.0. The other captures illustrate features carried over from [1.3.12](validation-1.3.12.md).
 
 ## Split-screen
 
@@ -60,9 +60,13 @@ Open **Edit Game Options → Bot Settings** in the host lobby. Team modes have s
 
 Open **Settings → Player** for [per-profile records](play.md#saved-statistics) and the Multiplayer replay switch. In **My Playercard**, compare the full emblem and the saved thumbnail. The outline leaves the card background visible.
 
-| Settings · Local Replays | My Playercard · Saved emblem |
+| Player · Rank and local replays | My Playercard · Saved emblem |
 | :---: | :---: |
-| [![Local Replays enabled for the first local Multiplayer camera](media/v1312/player-replays.png)](media/v1312/player-replays.png) | [![A blue outline and a red anchor on the playercard and in the large preview](media/v1312/playercard.png)](media/v1312/playercard.png) |
+| [![Local Replays enabled for the first local Multiplayer camera](media/v140/player-es-419.png)](media/v140/player-es-419.png) | [![A blue outline and a red anchor on the playercard and in the large preview](media/v1312/playercard.png)](media/v1312/playercard.png) |
+
+[Settings → Language](languages.md) separates installed voices, game text and subtitles.
+
+[![Spanish menus with English voices and subtitles in Campaign](media/v140/language-es-419.png)](media/v140/language-es-419.png)
 
 ## Controllers
 
@@ -84,6 +88,6 @@ Use **Gamepad** for sensitivity, sticks and buttons. Choose **Controller Layout*
 
 [Install, repair or restore](install.md) · [All 14 languages](languages.md) · [Optional TURN settings](play.md#optional-turn)
 
-| English | Español |
+| Installer · English | Optional packs · Español Latino |
 | :---: | :---: |
-| [![Windows installer in English with local game detection](media/v1312/en.png)](media/v1312/en.png) | [![Instalador en español con la ruta del ejecutable seleccionado](media/v1312/es.png)](media/v1312/es.png) |
+| [![Select the original game executable](media/v140/en.png)](media/v140/en.png) | [![Paquetes de idioma opcionales de NEXO](media/v140/es-419-packs.png)](media/v140/es-419-packs.png) |

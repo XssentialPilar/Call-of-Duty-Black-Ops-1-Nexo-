@@ -9,6 +9,14 @@ static void drawVerification(const char *back);
 bool nativeBackdrop=false;
 #endif
 namespace Party {
+// Use the same filtered indices for pointer hit tests, pad navigation,
+// selection and drawing. Do not mutate the discovery cache or its serials.
+static const NexoLan::List &visibleRooms(){
+    static NexoLan::List visible;
+    visible=NexoLan::servers();
+    visible.retain([](const NexoLan::Server &r){return !*r.map || Content_MapPresent(r.map);});
+    return visible;
+}
 enum class Page { Closed, Local, Home, Find, Direct, Name, Settings, Inspect, Ready, HostKey, GuestKey, InputName, InputKey, Link };
 enum class Action { Create, Listed, Manual, Guest };
 static Page page=Page::Closed;
@@ -26,7 +34,7 @@ static bool submittedKey=false;
 static bool requestedRoom=false,hiddenLink=false,linkReady=false,initialLink=false;
 static DWORD queuedRoomCopy=0;
 static bool password(){return page==Page::HostKey || page==Page::GuestKey || page==Page::InputKey;}
-static bool spanish(){return Dvar_GetInt("loc_language")==LANGUAGE_SPANISH && !Dvar_GetBool("loc_forceEnglish");}
+static bool spanish(){return LocalLanguage::spanish() && !Dvar_GetBool("loc_forceEnglish");}
 #ifndef KISAK_SP
 static int child=-1;
 static bool returnToGuest=false;
@@ -35,7 +43,7 @@ static menuDef_t *lanParent=nullptr;
 #endif
 static NexoLan::Endpoint selected{};
 static NexoLan::Server chosen{};
-static char manual[32]{},draft[NexoLan::maxName+1]{},message[104]{};
+static char manual[32]{},draft[NexoLan::maxName+1]{},message[1024]{};
 static constexpr float left=-277, seam=-96, first=-158, listX0=-277, listW=554, firstRow=-125;
 static constexpr int visibleRows=13;
 static constexpr int backBtn=-2,refreshBtn=-3,directBtn=-4,okBtn=-5;
@@ -166,14 +174,14 @@ static const NexoLan::RoomInfo *currentRoom(){
 // Both advertised and direct joins, including a return from gameplay,
 // require an explicit selection on a fresh, authenticated room view.
 static bool canEnter(const NexoLan::RoomInfo *live){
-    return page==Page::Ready && live && !live->inLobby && live->server.players<NexoLan::seats &&
+    return page==Page::Ready && live && !live->inLobby && Content_MapPresent(live->server.map) && live->server.players<NexoLan::seats &&
            !NexoLan::roomClosed(selected) && NexoLan::secureReady(selected);
 }
 static void connectGuest(){
     const auto *live=currentRoom();
     if(!canEnter(live))return;
     const char *map=live->server.map;
-    if(!NexoLan::nearby(selected.ip)){error("Host is no longer on this network.");return;}
+    if(!NexoLan::nearby(selected.ip)){error(LocalLanguage::menu("Host is no longer on this network."));return;}
     auto peer=selected;
     char alias[sizeof draft],level[32]{};
     strcpy_s(alias,draft);
@@ -239,13 +247,13 @@ static void pollGuest(){
         typing.clear();page=Page::GuestKey;Osk::reset();return;
     }
     if(state==SecureState::Failed || state==SecureState::Off){
-        abortGuest(secureError());return;
+        abortGuest(LocalLanguage::menu(secureError()));return;
     }
     if(!secureReady(selected))return;
     if(!requestedRoom){
         if(!requestRoom(selected)){
             if(shared)leaveLink(Online::Notice::RosterFailed);
-            else abortGuest("Host is no longer on this network.");
+            else abortGuest(LocalLanguage::menu("Host is no longer on this network."));
             return;
         }
         requestedRoom=true;
@@ -254,19 +262,19 @@ static void pollGuest(){
     const auto *live=roomInfo(selected);
     if(roomClosed(selected)){
         if(shared){leaveLink(Online::Notice::JoiningClosed);return;}
-        abortGuest(spanish()?"Partida en curso. Ingreso cerrado.":"Joining in progress is disabled.");return;
+        abortGuest(LocalLanguage::caption("Joining in progress is disabled.","Partida en curso. Ingreso cerrado."));return;
     }
     if(!live){
         if(shared)leaveLink(Online::Notice::RosterFailed);
-        else abortGuest("No room response. Try again.");
+        else abortGuest(LocalLanguage::menu("No room response. Try again."));
         return;
     }
     if(action==Action::Listed && !chosen.sameMatch(live->server)){
-        abortGuest("Match changed. Choose again.");return;
+        abortGuest(LocalLanguage::menu("Match changed. Choose again."));return;
     }
     if(live->server.players>=NexoLan::seats){
         if(shared){leaveLink(Online::Notice::Full);return;}
-        abortGuest("Match full.");return;
+        abortGuest(LocalLanguage::menu("Match full."));return;
     }
     // Keep polling the authenticated host even if the player stays in the
     // editor for the entire round. This does not allocate a gameplay seat.
@@ -306,11 +314,11 @@ static void create(){
     auto *dc=&UI_GetInfo(0)->uiDC;
     auto *parent=Menu_GetFocused(dc);
     if(!parent)return;
-    if(*Dvar_GetString("g_password")){error(spanish()?"Borra la clave de servidor anterior.":"Clear the previous server password first.");return;}
-    if(!NexoLan::Lobby::host() && !NexoLan::prepare()){error(NexoLan::status());return;}
+    if(*Dvar_GetString("g_password")){error(LocalLanguage::caption("Clear the previous server password first.","Borra la clave de servidor anterior."));return;}
+    if(!NexoLan::Lobby::host() && !NexoLan::prepare()){error(LocalLanguage::menu(NexoLan::status()));return;}
     const bool opening=NexoLan::Ice::sharedHost() && !NexoLan::Lobby::host();
     if(opening && !NexoLan::secureHost("")){
-        NexoLan::secureStop();error("Unable to secure lobby.");return;
+        NexoLan::secureStop();error(LocalLanguage::menu("Unable to secure lobby."));return;
     }
     char alias[sizeof draft];
     strcpy_s(alias,draft);
@@ -320,14 +328,14 @@ static void create(){
     itemDef_s *item=nullptr;
     for(int i=0;i<parent->itemCount;i++)
         if(Named(parent->items[i]->window.name,lanButton)){item=parent->items[i];break;}
-    if(!item){NexoLan::Ice::reset();NexoLan::stop();enter(Page::Home);error("Could not open Zombies.");return;}
+    if(!item){NexoLan::Ice::reset();NexoLan::stop();enter(Page::Home);error(LocalLanguage::menu("Could not open Zombies."));return;}
     zombieSelection=true;
     begin();room.lan=true;records::chosen[0]=0;records::localProfiles::prompt=false;strcpy_s(room.aliases.text[0],alias);
     solo=options=false;
     Item_RunScript(0,dc,item,"setDvar menu_parent_3d_tv_name main_online ; "
         "setDvar next_menu_name levels_zombie ; open blackout_3d_tv ;");
 #else
-    if(!OpenSplitLobby(dc,true)){NexoLan::Ice::reset();NexoLan::stop();enter(Page::Home);error("Could not open the match lobby.");return;}
+    if(!OpenSplitLobby(dc,true)){NexoLan::Ice::reset();NexoLan::stop();enter(Page::Home);error(LocalLanguage::menu("Could not open the match lobby."));return;}
     begin();room.lan=true;records::chosen[0]=0;records::localProfiles::prompt=false;strcpy_s(room.aliases.text[0],alias);
     // The host controls an archived bot preset. Never reset it on reopen or rehost.
 #endif
@@ -348,26 +356,27 @@ static void confirm(){
     if(page==Page::HostKey){
         if(NexoLan::Ice::sharedHost()){
             if(NexoLan::Ice::count() || waitingPlayers()){
-                error(spanish()?"Ya hay una conexion. La clave no cambio.":"A player connected. Password unchanged.");
+                error(LocalLanguage::caption("A player connected. Password unchanged.","Ya hay una conexion. La clave no cambio."));
                 typing.clear();page=Page::Settings;focus=2;return;
             }
             if(!NexoLan::secureHost(typing.get())){
-                error("Unable to secure lobby.");return;
+                error(LocalLanguage::menu("Unable to secure lobby."));return;
             }
             NexoLan::Lobby::locked=typing.used!=0;
             typing.clear();hostSecret.clear();
             page=Page::Settings;focus=2;hovered=-1;return;
         }
+        if(!hostSecret.save(typing)){
+            error(LocalLanguage::menu("Unable to secure lobby."));return;
+        }
         NexoLan::Lobby::leave();
-        hostSecret.clear();hostSecret.bytes.swap(typing.bytes);
-        hostSecret.used=typing.used;typing.used=0;
         page=Page::Settings;focus=2;hovered=-1;return;
     }
     if(page==Page::GuestKey){
-        if(!typing.used){error(spanish()?"Escribe la clave.":"Enter the password.");return;}
+        if(!typing.used){error(LocalLanguage::caption("Enter the password.","Escribe la clave."));return;}
         if(!secureSubmit(typing.get())){
             if(Ice::sharedGuest())leaveLink(Online::Notice::SecureFailed);
-            else abortGuest("Unable to submit password.");
+            else abortGuest(LocalLanguage::menu("Unable to submit password."));
             return;
         }
         if(Ice::sharedGuest())joiningRoom.resume(GetTickCount());
@@ -375,48 +384,47 @@ static void confirm(){
     }
     if(page==Page::Direct){
         Endpoint addr{};
-        if(!parse(manual,addr)){error("Enter a private IPv4 address and optional port.");return;}
-        if(!nearby(addr.ip)){error("Choose a host on this local network.");return;}
-        const auto &known=servers();
+        if(!parse(manual,addr)){error(LocalLanguage::menu("Enter a private IPv4 address and optional port."));return;}
+        if(!nearby(addr.ip)){error(LocalLanguage::menu("Choose a host on this local network."));return;}
+        const auto &known=visibleRooms();
         const int idx=known.find(addr);
-        if(idx>=0 && known.rows[idx].players>=NexoLan::seats){error("Match full.");return;}
+        if(idx>=0 && known.rows[idx].players>=NexoLan::seats){error(LocalLanguage::menu("Match full."));return;}
         selected=addr;prompt(Action::Manual);return;
     }
     if(page==Page::InputName && Osk::edit.localProfile && !Osk::profileText(draft,true)){
-        error(spanish()?"Usa de 3 a 16 caracteres e incluye una letra o un numero.":
-                        "Use 3-16 characters with at least one letter or number.");
+        error(LocalLanguage::caption("Use 3-16 characters with at least one letter or number.","Usa de 3 a 16 caracteres e incluye una letra o un numero."));
         return;
     }
-    if(!validName(draft)){error("Use at least one letter or number. Check the spacing.");return;}
+    if(!validName(draft)){error(LocalLanguage::menu("Use at least one letter or number. Check the spacing."));return;}
     const auto *reserved=Dvar_GetString("sv_noname");
     if(I_stristr(draft,"unknown soldier") || I_stristr(draft,"democlient") || (*reserved && I_stristr(draft,reserved))){
-        error("That name is reserved. Choose another.");return;
+        error(LocalLanguage::menu("That name is reserved. Choose another."));return;
     }
     if(page==Page::InputName){
-        if(std::strchr(draft,'.')){error(spanish()?"Usa letras, numeros, guion o guion bajo.":"Use letters, numbers, hyphens or underscores.");return;}
+        if(std::strchr(draft,'.')){error(LocalLanguage::caption("Use letters, numbers, hyphens or underscores.","Usa letras, numeros, guion o guion bajo."));return;}
         finishInput(true);return;
     }
     if(action==Action::Create){create();return;}
     if(action==Action::Guest){
         for(int i=0;i<room.count;i++)if(Named(room.aliases.text[i],draft) && std::strcmp(draft,"NEXO")){
-            error("Another player on this PC already uses that name.");return;
+            error(LocalLanguage::menu("Another player on this PC already uses that name."));return;
         }
         strcpy_s(room.aliases.text[guest],draft);
         close();guests();return;
     }
     if(action==Action::Listed){
-        const auto *live=servers().current(chosen,GetTickCount());
-        if(!live){error("Match changed or expired. Go back and select again.");return;}
-        if(live->players>=NexoLan::seats){error("Match full. Go back to the list.");return;}
+        const auto *live=visibleRooms().current(chosen,GetTickCount());
+        if(!live){error(LocalLanguage::menu("Match changed or expired. Go back and select again."));return;}
+        if(live->players>=NexoLan::seats){error(LocalLanguage::menu("Match full. Go back to the list."));return;}
     }
-    if(!nearby(selected.ip)){error("Host is no longer on this network.");return;}
+    if(!nearby(selected.ip)){error(LocalLanguage::menu("Host is no longer on this network."));return;}
     if(Ice::sharedGuest()){
         // A pasted link authorizes the NEXO alias by default. If the player
         // opted into editing it, reuse the same secure session after entry.
         joiningRoom.resume(GetTickCount());
         I_strncpyz(Lobby::nick,draft,sizeof Lobby::nick);
     }else if(!secureBegin(selected,action==Action::Listed ? chosen.name : nullptr)){
-        error("Could not start a secure connection.");return;
+        error(LocalLanguage::menu("Could not start a secure connection."));return;
     }
     submittedKey=requestedRoom=false;
     page=Page::Inspect;hovered=-1;message[0]=0;
@@ -457,7 +465,7 @@ static void back(){
     }
 }
 static void selectRow(int index,bool user=false){
-    auto &list=NexoLan::servers();
+    auto &list=visibleRooms();
     if(index<0 || index>=list.count)return;
     const bool changed=user && list.find(selected)!=index;
     selected=list.rows[index].address;
@@ -478,7 +486,7 @@ static void openEditor(int option){
     if(option==5){
         if(!Menus_OpenByName(0,dc,"menu_playercard_self")){
             restoreChild();
-            error(spanish()?"Tarjeta no disponible.":"Playercard unavailable.");
+            error(LocalLanguage::caption("Playercard unavailable.","Tarjeta no disponible."));
         }
         return;
     }
@@ -494,7 +502,7 @@ static void choose(){
         if(!focus){
             close();
             if(OpenSplitLobby(dc))begin();
-            else {enter(Page::Local);error("Could not open the split screen lobby.");}
+            else {enter(Page::Local);error(LocalLanguage::menu("Could not open the split screen lobby."));}
         }else enter(Page::Home);
 #endif
     }else if(page==Page::Home){
@@ -513,10 +521,10 @@ static void choose(){
         else openEditor(focus+1);
 #endif
     }else if(page==Page::Find){
-        const auto &list=NexoLan::servers();
+        const auto &list=visibleRooms();
         int index=list.find(selected);
-        if(index<0)error("Select a live match.");
-        else if(list.rows[index].players>=NexoLan::seats)error("Match full.");
+        if(index<0)error(LocalLanguage::menu("Select a live match."));
+        else if(list.rows[index].players>=NexoLan::seats)error(LocalLanguage::menu("Match full."));
         else{chosen=list.rows[index];prompt(Action::Listed);}
     }else confirm();
 }
@@ -542,13 +550,13 @@ static void copyHostLink(DWORD sequence=0){
     const bool es=spanish();
     if(N4_BackgroundTest())return;
     if(!IN_IsForegroundWindow() || (sequence && sequence!=GetClipboardSequenceNumber())){
-        error(es?"Enlace listo. Pulsa Copiar enlace de sala.":"Link ready. Select Copy Room Link.");
+        error(LocalLanguage::caption("Link ready. Select Copy Room Link.","Enlace listo. Pulsa Copiar enlace de sala."));
         return;
     }
     error(ice::copyRoom(sequence)?
-        ((ice::publicRoute() || ice::bridgeState()!=ice::BridgeState::Off)?(es?"Copiado. Tu amigo solo tiene que pegarlo.":"Copied. Your friend only needs to paste it."):
-        (es?"Copiado. Solo funciona en una red compartida.":"Copied. This link needs a shared network.")):
-        (es?"No se copio. Vuelve a pulsar Copiar enlace de sala.":"Not copied. Select Copy Room Link again."));
+        ((ice::publicRoute() || ice::bridgeState()!=ice::BridgeState::Off)?(LocalLanguage::caption("Copied. Your friend only needs to paste it.","Copiado. Tu amigo solo tiene que pegarlo.")):
+        (LocalLanguage::caption("Copied. This link needs a shared network.","Copiado. Solo funciona en una red compartida."))):
+        (LocalLanguage::caption("Not copied. Select Copy Room Link again.","No se copio. Vuelve a pulsar Copiar enlace de sala.")));
 }
 static void linkAction(int action){
     namespace ice=NexoLan::Ice;
@@ -565,11 +573,11 @@ static void linkAction(int action){
     }
     if(!live && !linkReady && !ice::roomUnavailable() && ice::roomPort()!=ice::PortState::Changed){
         if(action==0 && !N4_BackgroundTest() && IN_IsForegroundWindow())queuedRoomCopy=GetClipboardSequenceNumber();
-        error(queuedRoomCopy?(es?"Espera la confirmacion de copia antes de enviar.":"Wait for the copy confirmation before sending."):
-            (es?"Espera a que se prepare el enlace.":"Wait for the link to be ready."));
+        error(queuedRoomCopy?(LocalLanguage::caption("Wait for the copy confirmation before sending.","Espera la confirmacion de copia antes de enviar.")):
+            (LocalLanguage::caption("Wait for the link to be ready.","Espera a que se prepare el enlace.")));
         return;
     }
-    if(action!=2 && !live){error(es?"Enlace no disponible. Genera otro enlace.":"Link unavailable. Generate a new link.");return;}
+    if(action!=2 && !live){error(LocalLanguage::caption("Link unavailable. Generate a new link.","Enlace no disponible. Genera otro enlace."));return;}
     if(action==0)copyHostLink();
     if(action==1)ice::setUnlimited(!ice::unlimited());
     if(action==2){
@@ -577,8 +585,8 @@ static void linkAction(int action){
             hiddenLink=linkReady=false;focus=0;message[0]=0;
         }else if(ice::renewRoom()){
             hiddenLink=false;linkReady=true;focus=0;
-            error(es?"Enlace nuevo. Copialo para compartir.":"New link ready. Copy it to share.");
-        }else error(es?"No se pudo generar el enlace.":"Unable to generate link.");
+            error(LocalLanguage::caption("New link ready. Copy it to share.","Enlace nuevo. Copialo para compartir."));
+        }else error(LocalLanguage::caption("Unable to generate link.","No se pudo generar el enlace."));
     }
     if(action==3)hiddenLink=!hiddenLink;
     sound(Cue::Click);
@@ -655,7 +663,7 @@ static int hitTest(int x,int y){
     }else if(page==Page::Find){
         if(px>=listX0 && px<listX0+listW && py>=firstRow && py<firstRow+visibleRows*rowStep){
             int i=top+int((py-firstRow)/rowStep);
-            if(i<NexoLan::servers().count)return i;
+            if(i<visibleRooms().count)return i;
         }
     }
     return -1;
@@ -747,8 +755,8 @@ static bool key(int k,int down){
                 if(NexoLan::Ice::active() && NexoLan::Lobby::host() &&
                    (!NexoLan::Ice::sharedHost() || NexoLan::Ice::count()))return true;
                 typing.clear();
-                if(hostSecret.used && !typing.append(hostSecret.get(),hostSecret.used)){
-                    error("Unable to allocate input.");return true;
+                if(!hostSecret.read(typing)){
+                    error(LocalLanguage::menu("Unable to allocate input."));return true;
                 }
                 page=Page::HostKey;Osk::reset();
                 sound(Cue::Click);return true;
@@ -757,7 +765,7 @@ static bool key(int k,int down){
                 bool back=prev;
                 if(hit==3){
                     PanelCanvas fit;
-                    const char *value=room.waitPlayers>1?va("%d",room.waitPlayers):(spanish()?"NO":"OFF");
+                    const char *value=room.waitPlayers>1?va("%d",room.waitPlayers):(LocalLanguage::caption("OFF","NO"));
                     back=NexoArrows::leftHit(pointX,154,value,115,.31f);
                 }
                 room.waitPlayers=1+(room.waitPlayers+(back?2:0))%4;
@@ -771,7 +779,7 @@ static bool key(int k,int down){
             sound(Cue::Click);enter(Page::Find);return true;
         }
         if(k==K_TAB || k==K_BUTTON_Y || hit==directBtn){sound(Cue::Click);page=Page::Direct;manual[0]=0;Osk::reset();return true;}
-        auto &list=NexoLan::servers();
+        auto &list=visibleRooms();
         int index=list.find(selected);
         if((up || dn) && list.count)selectRow(index<0?0:(index+(up?-1:1)+list.count)%list.count,true);
     }else if(up || dn)navigate(focus,(focus+(up?-1:1)+actions())%actions());
@@ -780,12 +788,18 @@ static bool key(int k,int down){
 }
 static void text(float x,float y,const char *s,float width,float scale=.30f,bool dark=false,
                  int face=0,bool right=false,float alpha=1.f){
-    auto *font=UI_GetFontHandle(&scrPlaceFull,face,scale);
-    if(!font || !s || !*s)return;
-    int w=UI_TextWidth(s,256,font,scale);
-    if(w>width){scale*=width/w;w=UI_TextWidth(s,256,font,scale);}
+    if(!s || !*s || width<=1 || scale<=0)return;
+    Font_s *font=nullptr;
+    int w=0;
+    for(int pass=0;pass<6;++pass){
+        font=UI_GetFontHandle(&scrPlaceFull,face,scale);
+        if(!font)return;
+        w=UI_TextWidth(s,0,font,scale);
+        if(w<=width)break;
+        scale*=(width-1.f)/w;
+    }
     const float t=dark?0.f:1.f,c[]={t,t,t,alpha};
-    UI_DrawText(&scrPlaceFull,const_cast<char*>(s),256,font,right?x-w:x,y,2,2,scale,c,dark?0:3);
+    UI_DrawText(&scrPlaceFull,const_cast<char*>(s),0x7fffffff,font,right?x-w:x,y,2,2,scale,c,dark?0:3);
 }
 static Material *stock(const char *key){
     auto *name=const_cast<char*>(key);
@@ -864,6 +878,19 @@ static void backdrop(){
 static void pointerMark(float x,float y){
     NexoArrows::draw(x,y,12,true,colorWhite);
 }
+static void drawHomeHelp(float x,float y,const char *label,int limit){
+    constexpr float scale=.28f;
+    auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale);
+    if(!font || !label)return;
+    const auto measure=[&](const char *v){return UI_TextWidth(v,0,font,scale);};
+    char first[512];
+    if(const char *tail=NexoFit::helpLines(label,first,limit,measure)){
+        const int widest=(std::max)(measure(first),measure(tail));
+        const float fit=widest>limit?scale*(limit-1.f)/widest:scale;
+        text(x,y,first,float(limit),fit);
+        text(x,y+14.f,tail,float(limit),fit);
+    }else text(x,y,label,float(limit),scale);
+}
 static void home(const char *a,bool pad){
     using namespace LobbyMetrics;
     const float half=scrPlaceFull.realViewportSize[0]*scrPlaceFull.scaleRealToVirtual[0]*.5f;
@@ -875,33 +902,30 @@ static void home(const char *a,bool pad){
         box(edge,-196,3,12,.3f,1);
         box(edge==seam?edge:edge-9,-196,12,3,.3f,1);
     }
-    text(seam-10,-171,localPage?"LOCAL":"LAN PARTY",175,.66f,false,6,true);
+    text(seam-10,-171,localPage?LocalLanguage::menu("LOCAL"):LocalLanguage::menu("LAN PARTY"),175,.66f,false,6,true);
     if(localPage){
-        const char *menu[]={"PLAY","LOCAL","OPTIONS","MAIN MENU"};
+        const char *menu[]={LocalLanguage::menu("PLAY"),LocalLanguage::menu("LOCAL"),LocalLanguage::menu("OPTIONS"),LocalLanguage::menu("MAIN MENU")};
         for(int i=0;i<4;i++){
             const float y=first-17+i*17;
             if(i==1)box(left,y,181,17,.54f);
             text(left+17,y+15,menu[i],160,actionScale,false,0,false,i==1?1.f:.40f);
         }
     }
-    const char *actionsText[]={"FIND MATCH","CREATE MATCH","CREATE A CLASS","KILLSTREAKS"};
+    const char *actionsText[]={LocalLanguage::menu("FIND MATCH"),LocalLanguage::menu("CREATE MATCH"),LocalLanguage::menu("CREATE A CLASS"),LocalLanguage::menu("KILLSTREAKS")};
     for(int i=0;i<actions();++i){
         float y=actionY(i);
         const bool hot=focus==i;
         if(hot)box(x,y,181,actionHeight,1,1);
         if(hot && pad)write(x+promptInset,y+promptBaseline,a,promptScale);
-        text(x+actionInset,y+actionBaseline-1,localPage?(i?"LAN PARTY":"SPLIT SCREEN"):actionsText[i],
+        text(x+actionInset,y+actionBaseline-1,localPage?(i?LocalLanguage::menu("LAN PARTY"):LocalLanguage::menu("SPLIT SCREEN")):actionsText[i],
              160,actionScale,hot);
     }
-    const char *hints[]={"Find a match on your local network.","Host a match on your local network.",
-                         "Customize your multiplayer classes.","Select your killstreak rewards."};
-    const char *help=localPage?(focus?"Play a custom game over the local network.":"Play together on this PC."):hints[focus];
+    const char *hints[]={LocalLanguage::menu("Find a match on your local network."),LocalLanguage::menu("Host a match on your local network."),
+                         LocalLanguage::menu("Customize your multiplayer classes."),LocalLanguage::menu("Select your killstreak rewards.")};
+    const char *help=localPage?(focus?LocalLanguage::menu("Play a custom game over the local network."):LocalLanguage::menu("Play together on this PC.")):hints[focus];
     const float y=localPage?-104.f:19.f;
     pointerMark(localPage?x+9:x-8,y-5);
-    if(localPage && focus){
-        text(x+17,y,"Play a custom game over the local",161,.28f);
-        text(x+17,y+13,"network.",161,.28f);
-    }else text(localPage?x+17:x,y,help,174,.28f);
+    drawHomeHelp(localPage?x+17:x,y,help,localPage?161:174);
     const float white[]={1,1,1,1};
     if(auto *bar=stock("menu_mp_bar_shadow"))
         UI_DrawHandlePic(&scrPlaceFull,seam,167,r-seam,15,2,2,white,bar);
@@ -917,32 +941,32 @@ static void home(const char *a,bool pad){
         const char *profile=CL_ControllerIndex_GetUsername();
 #ifndef KISAK_SP
         Roster::Line line;
-        line.draw(rx+1,-184,0,-1,profile && *profile?profile:"Player 1");
+        line.draw(rx+1,-184,0,-1,profile && *profile?profile:LocalLanguage::menu("Player 1"));
         text(rx+1+Roster::inset,-171,line.label,listWidth-Roster::inset-6,.27f);
 #else
-        text(rx+nameInset,-171,profile && *profile?profile:"Player 1",nameWidth,.27f);
+        text(rx+nameInset,-171,profile && *profile?profile:LocalLanguage::menu("Player 1"),nameWidth,.27f);
 #endif
-        text(rx+nameInset,-155,"Add controllers in Create Match",nameWidth,.265f);
+        text(rx+nameInset,-155,LocalLanguage::menu("Add controllers in Create Match"),nameWidth,.265f);
 
         text(r-16,159,va("1/%d %s",NexoLan::seats,UI_SafeTranslateString("OPENBLOPS_LOCAL_PLAYERS")),
              238,.62f,false,6,true,.48f);
     }
     if(localPage){
         write(seam+5,179,"COD",.246f,false,true);
-        text(seam+28,179,focus?"Play a custom game over the local network.":"Play together on this PC.",r-seam-34,.245f);
+        text(seam+28,179,help,r-seam-34,.245f);
     }
 }
 #include "bo1_lan_guest.inl"
 static void browser(){
     using namespace NexoLan;
-    const auto &list=servers();
+    const auto &list=visibleRooms();
     int current=list.find(selected);
     if(current<0){selected={};focus=top=0;if(list.count)selectRow(0);}
     else selectRow(current);
     modalFrame(-291,-201,582,385);
-    text(listX0,-161,"LAN PARTY",310,.60f,false,6);
+    text(listX0,-161,LocalLanguage::menu("LAN PARTY"),310,.60f,false,6);
     const float col[]={listX0,-101,23,98,listX0+listW};
-    const char *labels[]={"HOST","MAP","PLAYERS","TYPE"};
+    const char *labels[]={LocalLanguage::menu("HOST"),LocalLanguage::menu("MAP"),LocalLanguage::menu("PLAYERS"),LocalLanguage::menu("TYPE")};
     box(listX0,firstRow-17,listW,17,.21f);
     for(int j=0;j<4;j++){
         float x=col[j],w=col[j+1]-x;
@@ -957,7 +981,7 @@ static void browser(){
         const bool hot=i==focus;
         box(listX0,y,listW,rowStep-1,hot?1.f:i%2?.12f:.24f,hot?1.f:0.f);
         auto *title=UI_GetMapDisplayName(r.map);
-        const char *kind="ZOMBIES";
+        const char *kind=LocalLanguage::menu("ZOMBIES");
 #ifndef KISAK_SP
         kind=UI_GetGameTypeDisplayName(r.mode);
 #endif
@@ -967,52 +991,52 @@ static void browser(){
         text(col[3]+5,y+16,kind && *kind?kind:r.mode,158,.306f,hot);
     }
     if(!list.count){
-        if(!*message)text(listX0,169,*status()?status():"Looking for local matches...",500,.28f);
+        if(!*message)text(listX0,169,*status()?LocalLanguage::menu(status()):LocalLanguage::menu("Looking for local matches..."),500,.28f);
     }
     else if(!*message){
         char peer[32];selected.format(peer);
         write(listX0,169,peer,.282f,false,true);
-        text(270,169,list.rows[focus].players==NexoLan::seats?"FULL":va("%d / %d",focus+1,list.count),156,.282f,false,0,true);
+        text(270,169,list.rows[focus].players==NexoLan::seats?LocalLanguage::menu("FULL"):va("%d / %d",focus+1,list.count),156,.282f,false,0,true);
     }
 }
 static void optionsPanel(const char *a,const char *b){
     modalFrame(-183,-137,366,269);
-    text(-160,-111,NexoLan::Ice::active()?"NEXO P2P":"LAN PARTY",295,.51f,false,6);
-    const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH;
-    const char *labels[]={es?"PRIVACIDAD":"PARTY PRIVACY",es?"UNIRSE EN CURSO":"JOIN IN PROGRESS",
-        es?"CLAVE DE SALA":"PASSWORD",es?"ESPERAR A":"WAIT FOR"};
+    text(-160,-111,NexoLan::Ice::active()?"NEXO P2P":LocalLanguage::menu("LAN PARTY"),295,.51f,false,6);
+    const bool es=LocalLanguage::spanish();
+    const char *labels[]={LocalLanguage::caption("PARTY PRIVACY","PRIVACIDAD"),LocalLanguage::caption("JOIN IN PROGRESS","UNIRSE EN CURSO"),
+        LocalLanguage::caption("PASSWORD","CLAVE DE SALA"),LocalLanguage::caption("WAIT FOR","ESPERAR A")};
     for(int i=0;i<settingsRows;++i){
         const float y=settingsTop+settingsStep*i;
         const bool hot=focus==i;
         box(-160,y,320,settingsStep-2,hot?1.f:.30f,hot?1.f:0.f);
         text(-144,y+15,labels[i],177,.31f,hot);
-        const char *value=i==0 && NexoLan::Ice::sharedHost()?(es?"ENLACE":"ROOM LINK"):i==0 && NexoLan::Ice::active()?"P2P":i==0?(room.listed?(es?"ABIERTA":"OPEN"):(es?"SOLO IP":"UNLISTED")):
-            i==1?(room.joinInProgress?(es?"SI":"YES"):"NO"):
-            i==2?((hostSecret.used || retainedPassword())?(es?"ACTIVA":"SET"):(es?"NINGUNA":"NONE")):
-            (room.waitPlayers>1?va("%d",room.waitPlayers):(es?"NO":"OFF"));
+        const char *value=i==0 && NexoLan::Ice::sharedHost()?(LocalLanguage::caption("ROOM LINK","ENLACE")):i==0 && NexoLan::Ice::active()?"P2P":i==0?(room.listed?(LocalLanguage::caption("OPEN","ABIERTA")):(LocalLanguage::caption("UNLISTED","SOLO IP"))):
+            i==1?(room.joinInProgress?LocalLanguage::caption("YES","SI"):LocalLanguage::menu("NO")):
+            i==2?((hostSecret.used || retainedPassword())?(LocalLanguage::caption("SET","ACTIVA")):(LocalLanguage::menu("NO PASSWORD"))):
+            (room.waitPlayers>1?va("%d",room.waitPlayers):(LocalLanguage::caption("OFF","NO")));
         const bool toggle=(i==0 && !NexoLan::Ice::active()) || i==1 || i==3;
         optionValue(154,y+15,value,115,hot,toggle);
     }
-    const char *help=focus==3?(es?"Espera hasta 90 s. Incluye jugadores locales.":"Wait up to 90 seconds, including local players."):
+    const char *help=focus==3?(LocalLanguage::caption("Wait up to 90 seconds, including local players.","Espera hasta 90 s. Incluye jugadores locales.")):
         focus==2 && NexoLan::Ice::active() && NexoLan::Lobby::host() && (!NexoLan::Ice::sharedHost() || NexoLan::Ice::count())?
-            (es?"Crea otra sala para cambiar la clave.":"Create a new room to change this password."):
-        focus==2?(es?"Clave opcional. Deja el campo en blanco para quitarla.":"Optional. Confirm a blank password to remove it."):
+            (LocalLanguage::caption("Create a new room to change this password.","Crea otra sala para cambiar la clave.")):
+        focus==2?(LocalLanguage::caption("Optional. Confirm a blank password to remove it.","Clave opcional. Deja el campo en blanco para quitarla.")):
         focus==1?(room.joinInProgress?
-            (es?"Se puede entrar con la partida en curso.":"Allow new players after the match starts."):
-            (es?"Al empezar se cierran los ingresos.":"Block new players after the start.")):
-        NexoLan::Ice::sharedHost()?(es?"Abre el enlace para copiarlo, renovarlo o quitar el limite.":"Open the link to copy it, renew it or remove the time limit."):
-        NexoLan::Ice::active()?(es?"Solo PC vinculadas por invitacion.":"Only paired PCs can join."):
-        room.listed?(es?"La partida aparece en la lista LAN.":"Show this match in Find Match on the local network."):
-                    (es?"La partida solo se encuentra por IP.":"Hide from Find Match. Join by IP only.");
+            (LocalLanguage::caption("Allow new players after the match starts.","Se puede entrar con la partida en curso.")):
+            (LocalLanguage::caption("Block new players after the start.","Al empezar se cierran los ingresos."))):
+        NexoLan::Ice::sharedHost()?(LocalLanguage::caption("Open the link to copy it, renew it or remove the time limit.","Abre el enlace para copiarlo, renovarlo o quitar el limite.")):
+        NexoLan::Ice::active()?(LocalLanguage::caption("Only paired PCs can join.","Solo PC vinculadas por invitacion.")):
+        room.listed?(LocalLanguage::caption("Show this match in Find Match on the local network.","La partida aparece en la lista LAN.")):
+                    (LocalLanguage::caption("Hide from Find Match. Join by IP only.","La partida solo se encuentra por IP."));
     text(-160,19,help,320,.27f);
     char ip[32];NexoLan::address(ip,Dvar_GetInt("net_port"));
     box(-160,24,320,1,.2f,1);
-    write(-160,46,NexoLan::Ice::active()?(es?"SALA PRIVADA":"PRIVATE ROOM"):*ip?ip:"No local network",.335f,false,true);
-    text(-160,65,NexoLan::Ice::sharedHost()?(es?"Copia el enlace de sala para invitar.":"Copy the room link to invite players."):(NexoLan::Ice::active() || *ip)?(es?"Inicia la partida para recibir jugadores.":"Start Match to accept players."):
-        (es?"Conecta Ethernet o Wi-Fi para empezar.":"Connect Ethernet or Wi-Fi to start."),320,.273f);
-    text(-160,100,va("%s  %s",a,es?"Cambiar":"Change"),166,.30f);
+    write(-160,46,NexoLan::Ice::active()?(LocalLanguage::caption("PRIVATE ROOM","SALA PRIVADA")):*ip?ip:LocalLanguage::menu("No local network"),.335f,false,true);
+    text(-160,65,NexoLan::Ice::sharedHost()?(LocalLanguage::caption("Copy the room link to invite players.","Copia el enlace de sala para invitar.")):(NexoLan::Ice::active() || *ip)?(LocalLanguage::caption("Start Match to accept players.","Inicia la partida para recibir jugadores.")):
+        (LocalLanguage::caption("Connect Ethernet or Wi-Fi to start.","Conecta Ethernet o Wi-Fi para empezar.")),320,.273f);
+    text(-160,100,va("%s  %s",a,LocalLanguage::caption("Change","Cambiar")),166,.30f);
     box(49,83,111,25,.38f);
-    text(58,101,va("%s  %s",b,es?"Listo":"Done"),94,.30f);
+    text(58,101,va("%s  %s",b,LocalLanguage::caption("Done","Listo")),94,.30f);
 }
 #include "bo1_link_panel.inl"
 #include "bo1_lan_keyboard_draw.inl"
@@ -1034,23 +1058,23 @@ static void draw(){
     if(page==Page::Inspect){
         box(-172,-36,344,72,.67f);
         const bool es=spanish();
-        text(-147,-5,es?"UNIRSE A LA SALA":"JOIN ROOM",238,.48f,false,6);
-        text(-147,17,requestedRoom?(es?"Consultando la sala...":"Checking the lobby..."):
+        text(-147,-5,LocalLanguage::caption("JOIN ROOM","UNIRSE A LA SALA"),291,.48f,false,6);
+        text(-147,17,requestedRoom?(LocalLanguage::caption("Checking the lobby...","Consultando la sala...")):
             NexoLan::secureState()==NexoLan::SecureState::Discovering?
-            (es?"Esperando respuesta del anfitrion...":"Waiting for the host to respond..."):
-            (es?"Verificando la conexion...":"Verifying the connection..."),294,.30f);
-        text(-270,210,va("%s   Back",b),90,.31f);return;
+            (LocalLanguage::caption("Waiting for the host to respond...","Esperando respuesta del anfitrion...")):
+            (LocalLanguage::caption("Verifying the connection...","Verificando la conexion...")),294,.30f);
+        text(-270,210,va("%s   %s",b,LocalLanguage::menu("Back")),90,.31f);return;
     }
     if(page==Page::Ready)guestLobby(a,port>=0);
     else if(editing()){PanelCanvas fit;Osk::form(port);return;}
     else if(page==Page::Find)browser();
     else home(a,port>=0);
     if(*message)text(-271,161,message,533);
-    text(-270,210,va("%s   Back",b),90,.31f);
+    text(-270,210,va("%s   %s",b,LocalLanguage::menu("Back")),90,.31f);
     if(page==Page::Find){
-        text(-135,210,va("%s   Refresh",x),105,.31f);
-        text(18,210,va("%s   Select",a),94,.31f);
-        text(161,210,va("%s   Join by IP",y),119,.31f);
-    }else text(268,210,va("%s   Select",a),115,.31f,false,0,true);
+        text(-135,210,va("%s   %s",x,LocalLanguage::menu("Refresh")),105,.31f);
+        text(18,210,va("%s   %s",a,LocalLanguage::menu("Select")),94,.31f);
+        text(161,210,va("%s   %s",y,LocalLanguage::menu("Join by IP")),119,.31f);
+    }else text(268,210,va("%s   %s",a,LocalLanguage::menu("Select")),115,.31f,false,0,true);
 }
 }

@@ -3,6 +3,8 @@
 #include <cwchar>
 #include <cstring>
 #include "bo1_images.h"
+#include "bo1_locale_api.h"
+#include "bo1_startup.h"
 
 // One PC entry point. Each process owns just one engine and its C runtime.
 // Modules are never unloaded during a game, including during shutdown.
@@ -16,6 +18,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
     if (!slash) return 1;
     *slash=0;
     if (!SetCurrentDirectoryW(path)) return 1;
+    wchar_t bink[MAX_PATH]{};
+    if(_snwprintf_s(bink,MAX_PATH,_TRUNCATE,L"%s\\binkw32.dll",path)<0)return 1;
     const bool mp=!std::strncmp(args,"--local-peer ",13);
     // Put the local client's private imports next to its modules. The working
     // directory remains the game root for main, zone, video and localization.
@@ -24,27 +28,54 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
     NexoImages::VerifiedFiles verified;
     if(!verified.open(path)){
         if(!GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0))
-            MessageBoxW(nullptr,L"Unable to verify the NexoBO1 libraries. Close the game and repair this installation with the matching NEXO installer.",
-                        L"NEXO BO1",MB_OK|MB_ICONERROR);
+            MessageBoxW(nullptr,NexoStartup::recovery().integrity,L"NEXO BO1",MB_OK|MB_ICONERROR);
         return 5;
     }
     if(!SetEnvironmentVariableW(L"NEXO_VERIFIED_AUDIO",verified.spatialOK?L"1":L"0"))return 5;
     if(!std::strcmp(args,"--verify-audio") && GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0))
         return verified.spatialOK?0:6;
+    const NexoLocale::Provider *languages=nullptr;
+    if(verified.languagesOK){
+        wchar_t provider[MAX_PATH]{};
+        if(_snwprintf_s(provider,MAX_PATH,_TRUNCATE,L"%s\\BO1-Languages.dll",path)>=0){
+            // This module imports only Windows components.
+            HMODULE lib=LoadLibraryExW(provider,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+            auto get=lib?reinterpret_cast<NexoLocale::Connect>(GetProcAddress(lib,"NexoLanguages_v1")):nullptr;
+            const auto *api=get?get(NexoLocale::version):nullptr;
+            if(NexoLocale::accept(api))languages=api;
+        }
+    }
+    if(!std::strcmp(args,"--verify-languages") && GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0)){
+        if(!languages)return 7;
+        const bool valid=languages->verified()!=0;
+        languages->shutdown();
+        return valid?0:8;
+    }
+    if(languages){
+        languages->maps(0,1);
+        languages->voiceMask(1);
+        languages->refresh(1);
+    }
     const wchar_t *module=mp ? L"\\BO1-Multiplayer.dll" : L"\\BO1-Story.dll";
     if (std::wcslen(path)+std::wcslen(module)>=MAX_PATH) return 1;
     wcscat_s(path,module);
-    const DWORD flags=LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_APPLICATION_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32;
-    HMODULE image=LoadLibraryExW(path,nullptr,flags);
-    using Entry=int (__cdecl *)(HINSTANCE,char*,int);
+    // Bink belongs to the player's installation and is not one of NEXO's
+    // hashed DLLs. Resolve this single dependency explicitly, instead of
+    // trusting every DLL next to the executable for every engine import.
+    NexoImages::PinnedPath video;
+    const DWORD flags=LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32;
+    HMODULE image=video.open(bink,false) && LoadLibraryExW(bink,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)
+        ? LoadLibraryExW(path,nullptr,flags) : nullptr;
+    using Entry=int (__cdecl *)(HINSTANCE,char*,int,const NexoLocale::Provider *);
     auto run=image ? reinterpret_cast<Entry>(GetProcAddress(image,"BO1_RunLocal")) : nullptr;
     using Version=unsigned (__cdecl *)();
     auto version=image ? reinterpret_cast<Version>(GetProcAddress(image,"BO1_RuntimeVersion")) : nullptr;
-    if (!run || !version || version()!=(mp?0x01030C02u:0x01030C01u)) {
+    if (!run || !version || version()!=(mp?0x01040102u:0x01040101u)) {
         if (!mp && !GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0))
-            MessageBoxW(nullptr,L"No se pudo cargar el modo local. Verifica NexoBO1 y las dependencias con el instalador.",
-                        L"Call of Duty: Black Ops",MB_OK|MB_ICONERROR);
+            MessageBoxW(nullptr,NexoStartup::recovery().startup,L"NEXO BO1",MB_OK|MB_ICONERROR);
         return 3;
     }
-    return run(instance,args,show);
+    const int result=run(instance,args,show,languages);
+    if(languages)languages->shutdown();
+    return result;
 }

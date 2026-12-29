@@ -436,7 +436,7 @@ static void details(){
         else if(row==2)help=routerOnly && !personal?tr("Uses your PC and local router only. No external service.","Solo tu PC y el router local. Sin servicios externos."):
             stun && !personal?tr("Cloudflare STUN, optional TURN and itty.ws backup.","STUN de Cloudflare, TURN opcional e itty.ws de respaldo."):
             stun?tr("Internet uses Cloudflare STUN to find your address.","Internet usa STUN de Cloudflare para detectar tu direccion."):
-            tr("Use Direct only when both PCs can reach each other.","Usa Directa si las dos PC pueden comunicarse sin intermediarios.");
+            tr("Choose Local addresses only if both PCs can connect directly.","Elige Direcciones locales solo si ambas PC pueden conectarse directamente.");
         else if(personal)help=hosting?tr("Ask the guest to send a personal pass.","Pide al invitado que te envie un pase individual."):
             tr("Create a pass and send it privately to the host.","Crea un pase y envialo en privado al anfitrion.");
         else if(stun)help=hosting?

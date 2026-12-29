@@ -20,12 +20,67 @@ if(N4_BackgroundTest() && std::getenv("NEXO_QA_PLAYER")){
     if(check==1){
         if(!PlayerPage::active()){N4_TestFailure("Player menu lost focus");return;}
         BO1_CaptureMenu("player");
-        ++check;return;
+        check=std::getenv("NEXO_QA_NUMBERS")?51:2;return;
+    }
+    if(check==51 || check==52){
+        // This is the disposable menu view. Never pass synthetic values
+        // to storage, stats, online or session code.
+        static int previous=LocalLanguage::current(LocalLanguage::Game);
+        static int page=0;
+        static char tag[LocalLanguage::count][48]{};
+        if(check==52){
+            for(int j=0;j<PlayerPage::rows();++j){
+                PlayerPage::SettingLine line(j);
+                auto m=NexoArrows::measure(line.selection,line.valueSpace,line.scale);
+                const float w=line.font?float(UI_TextWidth(line.caption,0,line.font,line.scale)):0.f;
+                if(!line.font || w<.5f || m.h<1.f ||
+                   line.begin+w+line.gap>line.end-m.w-2*m.h+.01f ||
+                   !line.previous(line.end-m.w-1.5f*m.h) || line.previous(line.end-.5f*m.h)){
+                    N4_TestFailure("Player columns or arrows");return;
+                }
+            }
+            BO1_CaptureMenu(tag[page++]);check=51;return;
+        }
+        while(page<LocalLanguage::count && !LocalLanguage::bundled(page))++page;
+        if(page==LocalLanguage::count){
+            if(!LocalLanguage::choose(LocalLanguage::Game,previous)){N4_TestFailure("Restore UI locale");return;}
+            PlayerPage::open(menu,false);
+            BO1_Trace("Player columns, arrow hit tests and numeric stress PASS");
+            check=2;return;
+        }
+        if(!LocalLanguage::choose(LocalLanguage::Game,page)){N4_TestFailure("Load UI locale");return;}
+        snprintf(tag[page],sizeof tag[page],"numbers_%s",LocalLanguage::identifier(page));
+#ifdef KISAK_MP
+        PlayerPage::mpBalance=2147483647;PlayerPage::mpXP=4294967295u;PlayerPage::mpRank=50;
+#endif
+        for(int k=0;k<2;++k){
+            PlayerPage::available[k]=true;
+            auto &v=PlayerPage::stats[k][PlayerPage::id];
+            v.sessions=v.bestScore=v.kills=v.assists=v.deaths=k?4294967295u:1234567890u;
+        }
+        check=52;return;
     }
     if(check==2){
 #ifdef KISAK_MP
         static int replayStep=0;
         if(!replayStep){
+            pressPlayer(K_UPARROW);
+            const int wallet=LiveStats_GetCurrency(0),prestige=LiveStats_GetPrestige(0);
+            const auto xp=LiveStats_GetXp(0);
+            const bool previous=BG_UnlockablesHasFullAccess();
+            if(PlayerPage::cursor!=6 || PlayerPage::locked()) {N4_TestFailure("MP unlock row");return;}
+            pressPlayer(K_DPAD_RIGHT);
+            if(previous==BG_UnlockablesHasFullAccess() || BG_UnlockablesAllItemsUnlocked()!=!previous ||
+               BG_UnlockablesAllItemsFree()!=!previous){N4_TestFailure("MP unlock toggle");return;}
+            pressPlayer(K_LEFTARROW);
+            if(previous!=BG_UnlockablesHasFullAccess()){N4_TestFailure("MP unlock restore");return;}
+            if(wallet!=LiveStats_GetCurrency(0) || xp!=LiveStats_GetXp(0) || prestige!=LiveStats_GetPrestige(0)){
+                N4_TestFailure("MP unlock modified account");return;
+            }
+            int lockedCount=0;
+            for(int item=1;item<256;++item)
+                if(BG_UnlockablesIsItemValidNotNull(item) && BG_UnlockablesIsItemLocked(0,item))++lockedCount;
+            BO1_Trace(va("MP unlock override PASS on=%d xp=%u prestige=%d cp=%d locked=%d",previous,xp,prestige,wallet,lockedCount));
             pressPlayer(K_UPARROW);
             if(PlayerPage::cursor!=5 || PlayerPage::replaySetting()<0 || PlayerPage::locked()){
                 N4_TestFailure("Player local replay row");return;
@@ -43,6 +98,8 @@ if(N4_BackgroundTest() && std::getenv("NEXO_QA_PLAYER")){
         if(after!=1-before || PlayerPage::replaySetting()!=before){
             N4_TestFailure("Player local replay toggle");return;
         }
+        pressPlayer(K_DPAD_DOWN);
+        if(PlayerPage::cursor!=6){N4_TestFailure("Player unlock row");return;}
         pressPlayer(K_DPAD_DOWN);
         if(PlayerPage::cursor!=0){N4_TestFailure("Player replay wrap");return;}
         BO1_Trace("Player replays PASS");
@@ -75,7 +132,198 @@ if(N4_BackgroundTest() && std::getenv("NEXO_QA_PLAYER")){
         pressPlayer(K_BUTTON_B);
         if(PlayerPage::active()){N4_TestFailure("Player pad back");return;}
         BO1_Trace("Player page PASS");
-        ++check;return;
+        itemDef_s *lang=nullptr;
+        for(int i=0;i<menu->itemCount;++i){
+            auto *it=menu->items[i];
+            if(!it || !Named(it->window.name,"bo1_language"))continue;
+            if(lang){N4_TestFailure("Duplicate language row");return;}
+            lang=it;
+        }
+        if(std::getenv("NEXO_QA_NO_PROVIDER")){
+            if(lang || LocalLanguage::enabled()){N4_TestFailure("Unexpected language provider");return;}
+            for(int i=0;i<LocalLanguage::count;++i)
+                for(auto k:{LocalLanguage::Game,LocalLanguage::Voice,LocalLanguage::Subtitle})
+                    if(LocalLanguage::selectable(k,i)){N4_TestFailure("Unexpected selectable track");return;}
+            if(LocalLanguage::mapLanguage("zombie_moon")){N4_TestFailure("Unexpected DLC");return;}
+            BO1_CaptureMenu("no_provider");
+            BO1_Trace("No provider PASS");
+            check=5;return;
+        }
+        if(!lang || lang->window.rectClient.y!=entry->window.rectClient.y+19.f){N4_TestFailure("Language geometry");return;}
+        Item_SetFocus(0,dc,lang,dc->cursor.x,dc->cursor.y);
+        pressPlayer(K_BUTTON_A);
+        if(!PlayerPage::active() || !PlayerPage::language){N4_TestFailure("Language open");return;}
+        check=40;return;
+    }
+    if(check==40){
+        BO1_CaptureMenu("language");check=42;return;
+    }
+    if(check==42){
+        if(LocalLanguage::current(LocalLanguage::Game)==0 && !LocalLanguage::installed(LocalLanguage::Game,6)){
+            pressPlayer(K_RIGHTARROW);
+            if(LocalLanguage::selectable(LocalLanguage::Game,6) ||
+               LocalLanguage::current(LocalLanguage::Game)!=LocalLanguage::latinAmerica ||
+               !LocalLanguage::spanish() || strcmp(PlayerPage::tr("PLAYER","JUGADOR"),"JUGADOR")){
+                N4_TestFailure("English to Latin American Spanish without a Castilian pack");return;
+            }
+            check=46;
+        }else check=41;
+        return;
+    }
+    if(check==46){
+        BO1_CaptureMenu("language_419");check=44;return;
+    }
+    if(check==44){
+        pressPlayer(K_LEFTARROW);
+        if(LocalLanguage::current(LocalLanguage::Game)!=0){N4_TestFailure("Language restore");return;}
+        BO1_Trace("Live interface selection PASS");
+        if(std::getenv("NEXO_QA_ALL_LANGUAGES")){
+            using namespace LocalLanguage;
+            int voice=current(Voice),sub=current(Subtitle);
+            for(int i=1;i<count;++i)if(installed(Game,i)){
+                N4_TestFailure("Expected an English-only fixture");return;
+            }
+            unsigned seen=0;
+            for(int step=0;step<14;++step){
+                int lang=current(Game);
+                if(!bundled(lang) || (seen&(1u<<lang)) || current(Voice)!=voice || current(Subtitle)!=sub ||
+                   (lang!=0 && (!lookup("MENU_SETTINGS",false) || !strcmp(PlayerPage::tr("LANGUAGE","IDIOMA"),"LANGUAGE")))){
+                    N4_TestFailure("Language loop or track change");return;
+                }
+                seen|=1u<<lang;
+                pressPlayer(K_RIGHTARROW);
+            }
+            if(current(Game)!=0 || current(Voice)!=voice || current(Subtitle)!=sub){
+                N4_TestFailure("Language wrap");return;
+            }
+            BO1_Trace("All 14 text choices and independent audio tracks PASS");
+        }
+        check=41;return;
+    }
+    if(check==41){
+        if(PlayerPage::cursor!=1){N4_TestFailure("Language focus");return;}
+        pressPlayer(K_DPAD_UP);
+        for(int i=0;i<3;i++){
+            auto k=PlayerPage::tracks[i];
+            if(PlayerPage::hit(100,PlayerPage::trackTop(i)+9)!=i ||
+               PlayerPage::hit(100,PlayerPage::trackTop(i)+25)!=-1){
+                N4_TestFailure("Language mouse geometry");return;
+            }
+            const int current=LocalLanguage::current(k);
+            BO1_Trace(va("Language QA row %d %s",i,PlayerPage::value(i)));
+            if(!LocalLanguage::selectable(k,current) || PlayerPage::cursor!=i){N4_TestFailure("Installed language missing");return;}
+#ifdef KISAK_SP
+            if(k==LocalLanguage::Subtitle && getenv("NEXO_QA_MOVIE_TABLE")){
+                using namespace LocalLanguage;
+                const auto *movie=NexoMovie::source();
+                if(!movie || movie->rowCount!=155){N4_TestFailure("Missing video subtitle table");return;}
+                NexoMovie::Index index;
+                index.build(movie);
+                const bool canChange=selectable(Subtitle,latinAmerica);
+                if(canChange && !choose(Subtitle,latinAmerica)){N4_TestFailure("Switch subtitle track");return;}
+                int keyed=0,timed=0,resolved=0;
+                for(int row=0;row<movie->rowCount;row++){
+                    auto *a=&movie->values[row*4];
+                    auto *id=index.key(a[3].string);
+                    if(!id)continue;
+                    ++keyed;
+                    unsigned start=0,stop=0;
+                    if(!NexoMovie::millis(a[1].string,start) || !NexoMovie::millis(a[2].string,stop) || stop<=start)continue;
+                    ++timed;
+                    const auto *raw=canChange?lookup(id,true):a[3].string;
+                    const auto *line=NexoMovie::line(movie,index,a[0].string,start);
+                    if(line && raw && !strcmp(raw,line))++resolved;
+                }
+                if(canChange && !choose(Subtitle,current)){N4_TestFailure("Restore subtitle track");return;}
+                BO1_Trace(va("Cinematic refs=%u matched=%d times=%d resolved=%d es419=%d",index.count,keyed,timed,resolved,int(canChange)));
+                if(resolved!=155){N4_TestFailure("Video subtitle resolution");return;}
+            }
+#endif
+#ifdef KISAK_SP
+            if(k==LocalLanguage::Subtitle && getenv("NEXO_QA_SUBTITLE_FIT")){
+                using namespace LocalLanguage;
+                // Read only cue IDs. Exercise the real pack loader, speaker labels,
+                // font selection and channel 4 wrap boundaries in both aspect modes.
+                FILE *keys=fopen("nexo-qa-subtitles.keys","rb");
+                if(!keys)N4_TestFailure("Subtitle key fixture missing");
+                for(int id=1;id<LocalLanguage::count;++id){
+                    if(installed(Subtitle,id) || !selectable(Subtitle,id))continue;
+                    if(!choose(Subtitle,id))N4_TestFailure("Unable to select subtitle track");
+                    LocalLanguage::FontScope useSubtitle(true);
+                    auto *font=UI_GetFontHandle(&scrPlaceView[0],0,.25f);
+                    if(!font)N4_TestFailure("Subtitle font");
+                    const float scale=R_NormalizedTextScale(font,.25f);
+                    rewind(keys);
+                    int checked=0,maxLines=0,maxBytes=0,overflow=0;
+                    float widest=0.f;
+                    char key[128];
+                    while(fgets(key,sizeof key,keys)){
+                        key[strcspn(key,"\r\n")]=0;
+                        const char *cue=lookup(key,true);
+                        if(!cue || !*cue)N4_TestFailure("Missing dialogue");
+                        for(const char *s:{cue,bo1captions::withoutSpeaker(cue)}){
+                            int lines=0,bytes=0;
+                            while(*s){
+                                const char *end=R_TextLineWrapPosition(s,512,520,font,scale);
+                                if(!end || end<=s || end-s>=512 || ((*end&0xc0)==0x80))
+                                    N4_TestFailure("Invalid subtitle wrap");
+                                char row[512];
+                                int n=int(end-s);
+                                bytes+=n+1;
+                                memcpy(row,s,n);
+                                while(n>0 && (row[n-1]==' ' || row[n-1]=='\n'))--n;
+                                row[n]=0;
+                                const float width=R_TextWidth(row,0,font)*scale;
+                                if(width>widest)widest=width;
+                                ++lines;
+                                if(width>520.01f || bytes>=2048 || lines>7){
+                                    if(++overflow<8)BO1_Trace(va("Caption bounds key=%s width=%.1f rows=%d bytes=%d",key,width,lines,bytes));
+                                }
+                                s=end;
+                                while(*s==' ')++s;
+                            }
+                            if(lines>maxLines)maxLines=lines;
+                            if(bytes>maxBytes)maxBytes=bytes;
+                        }
+                        ++checked;
+                    }
+                    BO1_Trace(va("Subtitle fit %s cues=%d lines=%d maxwidth=%.1f bytes=%d overflow=%d",identifier(id),checked,maxLines,widest,maxBytes,overflow));
+                    if(checked!=3611 || overflow)N4_TestFailure("Subtitle bounds");
+                }
+                fclose(keys);
+                if(!choose(Subtitle,current))N4_TestFailure("Restore subtitle after fit check");
+            }
+#endif
+            if(k==LocalLanguage::Subtitle && getenv("NEXO_QA_ALL_SUBTITLES")){
+                using namespace LocalLanguage;
+                const int ui=LocalLanguage::current(Game),voice=LocalLanguage::current(Voice);
+                unsigned seen=0;
+                for(int step=0;step<14;++step){
+                    const int lang=LocalLanguage::current(k);
+                    if(unsigned(lang)>=count || lang==6 || (seen&(1u<<lang)) ||
+                       ui!=LocalLanguage::current(Game) || voice!=LocalLanguage::current(Voice) ||
+                       (lang && (!lookup("CUBA_VOX_CUB1_S01_001A_CARL_M",true) ||
+                                 !lookup("VIDSUBTITLES_CREEK_A_VIDEO11",false))) ||
+                       (lang>=14 && (installed(Voice,lang) || installed(Subtitle,lang)))){
+                        N4_TestFailure("Subtitle selection, independent track or cue failed");return;
+                    }
+                    seen|=1u<<lang;
+                    pressPlayer(K_RIGHTARROW);
+                }
+                if(selectable(Subtitle,6) || LocalLanguage::current(k)!=current){
+                    N4_TestFailure("Subtitle range or Castilian present in English fixture");return;
+                }
+                BO1_Trace("14 independent subtitle choices, SP and video cues PASS");
+            }
+            if(PlayerPage::nextLanguage(i,1)==current){
+                pressPlayer(K_RIGHTARROW);
+                if(LocalLanguage::current(k)!=current){N4_TestFailure("Language one option");return;}
+            }
+            pressPlayer(K_DPAD_DOWN);
+        }
+        pressPlayer(K_BUTTON_B);
+        if(PlayerPage::active()){N4_TestFailure("Language back");return;}
+        BO1_Trace("Language page PASS");check=5;return;
     }
     if(check>=5 && check<=10){
         itemDef_s *player=nullptr,*gamepad=nullptr,*layout=nullptr,*defaults=nullptr;

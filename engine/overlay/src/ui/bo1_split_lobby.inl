@@ -98,7 +98,7 @@ static void splitLayout(LobbyCopy &copy,bool lan)
         } else if (r.x==-266 && r.w==180 && r.h==30) {
             pos(-271,37);
             if (text) {
-                text->text=lan && NexoLan::Ice::active()?"NEXO P2P":lan?"LAN PARTY":"@MENU_SPLIT_SCREEN_CAPS";
+                text->text=lan && NexoLan::Ice::active()?"NEXO P2P":lan?"@PLATFORM_SYSTEM_LINK":"@MENU_SPLIT_SCREEN_CAPS";
                 text->textExpData=nullptr;
                 text->textscale=.62f;
             }

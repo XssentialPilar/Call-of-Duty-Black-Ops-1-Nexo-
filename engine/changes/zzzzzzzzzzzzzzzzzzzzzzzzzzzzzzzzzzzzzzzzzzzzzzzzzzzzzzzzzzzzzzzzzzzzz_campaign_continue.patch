@@ -1,0 +1,339 @@
+diff --git a/src/cgame_mp/cg_main_mp.cpp b/src/cgame_mp/cg_main_mp.cpp
+--- a/src/cgame_mp/cg_main_mp.cpp
++++ b/src/cgame_mp/cg_main_mp.cpp
+@@ -1889,6 +1889,7 @@
+     // Retail SP helper 0x005e6430, called by CG_RegisterDvars at 0x004a6b4b.
+     // The frontend Zombies action tests ui_sp_unlock before opening its next
+     // menu; without this registration UI_DvarValueTest rejects the action.
++    _Dvar_RegisterInt("nexo_campaignSkill", -1, -1, 3, 1u, "Campaign difficulty for Continue (-1 imports legacy progress)");
+     _Dvar_RegisterInt("mis_01", 0, 0, 50, 1u, "");
+     _Dvar_RegisterString("mis_difficulty", "0000000000000000000000000", 1u, "");
+     _Dvar_RegisterBool("mis_cheat", 0, 0, "");
+diff --git a/src/client/cl_main.cpp b/src/client/cl_main.cpp
+--- a/src/client/cl_main.cpp
++++ b/src/client/cl_main.cpp
+@@ -1,5 +1,6 @@
+ #include "cl_main.h"
+ #ifdef KISAK_SP
++#include <game_mp/bo1_campaign_continue.h>
+ #include <game_mp/g_checkpoint_sp.h>
+ #endif
+ #include <qcommon/com_clients.h>
+@@ -190,14 +191,6 @@
+ // completed levels retain the native mission-index fallback from _endmission.gsc.
+ namespace
+ {
+-const char *const s_campaignLevels_SP[] = {
+-    "cuba", "so_narrative1_frontend", "vorkuta", "pentagon", "flashpoint", "so_narrative2_frontend",
+-    "khe_sanh", "hue_city", "kowloon", "so_narrative3_frontend", "fullahead", "creek_1",
+-    "so_narrative4_frontend", "river", "wmd_sr71", "wmd", "pow", "so_narrative5_frontend",
+-    "rebirth", "int_escape", "underwaterbase", "outro",
+-};
+-constexpr int s_campaignLastMission_SP = 20;   // underwaterbase, once the campaign is finished
+-
+ int CL_CampaignProgress_SP()
+ {
+     return Dvar_FindVar("mis_01") ? Dvar_GetInt("mis_01") : 0;
+@@ -214,16 +207,14 @@
+         Com_Printf(14, "loadgame_continue: no campaign progress\n");
+         return;
+     }
+-    const int levelCount = static_cast<int>(sizeof(s_campaignLevels_SP) / sizeof(s_campaignLevels_SP[0]));
+-    const char *map = s_campaignLevels_SP[progress < levelCount ? progress : s_campaignLastMission_SP];
+-    Com_Printf(14, "loadgame_continue: campaign progress %i -> %s\n", progress, map);
+-    // The difficulty (g_gameskill) is not archived, so ask for it the way
+-    // mission select does: ui_load_level, then the difficulty popup, whose
+-    // choice sets the skill and sends the frontend level script "startlevel"
+-    // (DoStartLevelSequence -> ChangeLevel(ui_load_level)).
++    using namespace checkpoint::campaign;
++    const char *map = levels[mission(progress)];
++    const int saved = Dvar_FindVar("nexo_campaignSkill") ? Dvar_GetInt("nexo_campaignSkill") : -1;
++    const int skill = resumeSkill(saved, progress, Dvar_GetString("mis_difficulty"));
++    Com_Printf(14, "loadgame_continue: campaign progress %i -> %s skill=%i\n", progress, map, skill);
++    Dvar_SetIntByName("nexo_campaignSkill", skill);
+     Dvar_SetStringByName("ui_load_level", const_cast<char *>(map));
+-    Cbuf_AddText(0, "set newgame_difficulty 0\n");
+-    Cbuf_AddText(0, "openmenu popmenu_difficulty\n");
++    Cbuf_AddText(0, va("set newgame_difficulty 0\n%s\nspmap %s\n", skills[skill], map));
+ }
+ }
+
+diff --git a/src/game_mp/g_checkpoint_sp.cpp b/src/game_mp/g_checkpoint_sp.cpp
+--- a/src/game_mp/g_checkpoint_sp.cpp
++++ b/src/game_mp/g_checkpoint_sp.cpp
+@@ -25,6 +25,8 @@
+ #include <exception>
+ #include <cmath>
+ #include <client/client.h>
++#include <sound/snd_public_async.h>
++#include <cgame/cg_sound.h>
+ #include <cgame_mp/cg_main_mp.h>
+ #include <cgame_mp/cg_draw_mp.h>
+ #include <cgame_mp/cg_view_mp.h>
+@@ -95,27 +97,37 @@
+     if(!paths.pending.empty())DeleteFileA(paths.pending.c_str());
+ }
+ bool diskPrepared=false;
++bool legacyConfirmation=false;
++int AllocateCheckpointId() {
++    if(nextSaveId>0x3fffffff)nextSaveId=1;
++    return nextSaveId++;
++}
++void BindCommittedId(int id) {
++    committedId=id;
++    if(nextSaveId<=id)nextSaveId=id+1;
++}
++bool replayOnly=false;
++bool keepBackup=false;
+ bool diskResume=false;
+ checkpoint::disk::Saved coldSave;
+ unsigned resumeStarted=0;
+
+ checkpoint::disk::Slot DiskSlot(const checkpoint::Identity& identity,const float* origin) {
+     checkpoint::disk::Slot result;
+-    if (level.maxclients!=1 || zombiemode->current.enabled || !requestPending
++    if (replayOnly || level.maxclients!=1 || zombiemode->current.enabled || !requestPending
+         || saveCycle->current.enabled || automatic->current.enabled || deathTest->current.enabled
+         || restoreTest->current.enabled || probe->current.enabled) return result;
+     result.map=checkpoint::disk::MapIndex(Dvar_GetString("mapname"));
+     result.progress=Dvar_FindVar("mis_01") ? Dvar_GetInt("mis_01") : 0;
+     result.skill=Dvar_GetInt("g_gameskill");
++    result.saveId=requestedId;
+     result.identity=identity;
+     std::memcpy(result.origin,origin,sizeof(result.origin));
+     return result;
+ }
+ bool ReadDisk(int progress,checkpoint::disk::Saved& save) {
+     if(enabled && !enabled->current.enabled)return false;
+-    const auto paths=DiskPaths();
+-    return checkpoint::disk::Read(paths.current,progress,save)
+-        || checkpoint::disk::Read(paths.previous,progress,save);
++    return checkpoint::disk::Select(DiskPaths(),progress,save);
+ }
+ DWORD WINAPI EncodeJobMain(LPVOID param){
+     auto* job=static_cast<EncodeJob*>(param);
+@@ -145,9 +157,9 @@
+     if(!ReadDisk(progress,save))return false;
+     // Only trusted, compiled map names and the four existing difficulty commands
+     // can enter the command queue. Keep the exact checkpoint even in Cuba (index 0).
+-    static constexpr const char* difficulty[]={"difficultyEasy","difficultyMedium","difficultyHard","difficultyFu"};
+     const char* map=checkpoint::disk::levels[save.slot.map];
+-    const char* skill=difficulty[save.slot.skill];
++    const char* skill=checkpoint::campaign::skills[save.slot.skill];
++    Dvar_SetIntByName("nexo_campaignSkill",save.slot.skill);
+     Dvar_SetStringByName("ui_load_level",const_cast<char*>(map));
+     coldSave=std::move(save);
+     Com_Printf(15,"CHECKPOINT_DISK selected map=%s skill=%i\n",map,coldSave.slot.skill);
+@@ -156,18 +168,24 @@
+ }
+ void G_CheckpointDiskNewGame_SP() {
+     coldSave={};diskResume=false;
++    keepBackup=false;
+     if(!checkpoint::disk::Retire(DiskPaths()))
+         Com_Printf(15,"CHECKPOINT_DISK previous campaign could not be archived\n");
+ }
+ void G_CheckpointInit_SP(){
+     enabled=_Dvar_RegisterBool("campaign_checkpoints",true,0,"Solo campaign checkpoints");
+-    if(encodeJob){if(encodeJob->thread){WaitForSingleObject(encodeJob->thread,INFINITE);CloseHandle(encodeJob->thread);}encodeJob.reset();}
++    G_CheckpointDrain_SP();
++    legacyConfirmation=false;
+     diskPrepared=false;commitRequested=false;
+     DiscardDiskStage(preparedId);
+     if(requestedId!=preparedId)DiscardDiskStage(requestedId);
++    const int mapIndex=checkpoint::disk::MapIndex(Dvar_GetString("mapname"));
++    const int progress=Dvar_FindVar("mis_01") ? Dvar_GetInt("mis_01") : 0;
++    replayOnly=mapIndex>=0 && mapIndex<checkpoint::campaign::mission(progress);
+     diskResume=enabled->current.enabled && !coldSave.image.empty()
+         && coldSave.slot.map==checkpoint::disk::MapIndex(Dvar_GetString("mapname"));
+     if(!diskResume)coldSave={};
++    else keepBackup=coldSave.fromBackup;
+     resumeStarted=static_cast<unsigned>(level.time);
+     fallbackImage.clear();fallbackResources={};fallbackId=0;
+     requestPending=false;requestedId=preparedId=committedId=0;lastSaveSuccessful=true;loadedWallTime=0;preparedImage.clear();committedImage.clear();preparedResources={};committedResources={};
+@@ -195,10 +213,21 @@
+     if(!enabled||!enabled->current.enabled||automatic->current.enabled||probe->current.enabled||requestPending||restoreQueued||zombiemode->current.enabled||Com_IsMenuLevel(Dvar_GetString("mapname"))||Dvar_GetInt("g_reloading")||!g_entities[0].client||g_entities[0].health<=0)return -1;
+     if(diskResume)return -1;
+     if(saveCycle&&saveCycle->current.enabled&&std::strcmp(name?name:"","checkpoint_lifecycle_test"))return -1;
+-    requestedId=nextSaveId++;requestedName=name&&*name?name:"auto";if(requestedName.size()>128)requestedName.resize(128);requestPending=true;commitRequested=commit;lastSaveSuccessful=false;
++    legacyConfirmation=false;
++    requestedId=AllocateCheckpointId();requestedName=name&&*name?name:"auto";if(requestedName.size()>128)requestedName.resize(128);requestPending=true;commitRequested=commit;lastSaveSuccessful=false;
+     Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"requested\",\"id\":%i,\"time\":%i}\n",requestedId,level.time);return requestedId;
+ }
+ bool G_CheckpointCommit_SP(int id){
++    // NXS1 restored the suspended VM but omitted its checkpoint ID. Reconcile
++    // its first confirmation only while the restored image is the sole save.
++    // Never promote a pending or prepared save on behalf of the legacy script.
++    if(legacyConfirmation && !requestPending && !preparedId && !committedImage.empty()
++        && committedId>0 && id>0 && id<=0x3fffffff){
++        legacyConfirmation=false;
++        BindCommittedId(id);
++        Com_Printf(15,"CHECKPOINT_DISK legacy confirmation id=%i\n",id);
++        return true;
++    }
+     if(id==committedId&&id>0)return true;
+     if(requestPending&&id==requestedId){commitRequested=true;return true;}
+     if(id<=0||id!=preparedId)return false;
+@@ -206,8 +235,13 @@
+     if(!committedImage.empty()&&committedId!=id){fallbackImage=std::move(committedImage);fallbackResources=std::move(committedResources);fallbackId=committedId;std::memcpy(fallbackOrigin,committedOrigin,sizeof(fallbackOrigin));}
+     committedImage=preparedImage;committedResources=preparedResources;committedId=id;std::memcpy(committedOrigin,preparedOrigin,sizeof(committedOrigin));
+     Com_Printf(15,"CHECKPOINT_SAVE {\"stage\":\"committed\",\"id\":%i,\"time\":%i}\n",id,level.time);
+-    if(!saveCycle->current.enabled && !deathTest->current.enabled && !restoreTest->current.enabled){
+-        const bool persisted=diskPrepared && checkpoint::disk::Promote(DiskPaths(id));
++    if(!replayOnly && !saveCycle->current.enabled && !deathTest->current.enabled && !restoreTest->current.enabled){
++        const bool persisted=diskPrepared && checkpoint::disk::Promote(DiskPaths(id),keepBackup);
++        if(persisted){
++            keepBackup=false;
++            Dvar_SetIntByName("nexo_campaignSkill",Dvar_GetInt("g_gameskill"));
++        }
++        else DiscardDiskStage(id);
+         diskPrepared=false;
+         Com_Printf(15,"CHECKPOINT_DISK committed=%i id=%i\n",int(persisted),id);
+         if(!persisted || requestedName=="manual")
+@@ -249,6 +283,20 @@
+     return true;
+ }
+ }
++// A map shutdown can be the last opportunity to observe worker completion.
++// Drain only already-captured saves the script committed. Never promote an
++// unconfirmed savegamenocommit, including one abandoned during a death.
++void G_CheckpointDrain_SP(){
++    if(!encodeJob)return;
++    if(encodeJob->thread)WaitForSingleObject(encodeJob->thread,INFINITE);
++    if(encodeJob->generation==mapGeneration && requestPending && commitRequested){
++        FinishEncodeJob_SP();
++    }else{
++        if(encodeJob->thread)CloseHandle(encodeJob->thread);
++        encodeJob.reset();
++        DiscardDiskStage(requestedId);
++    }
++}
+ void G_CheckpointFrame_SP(){
+     if(!FinishEncodeJob_SP())return;
+     if(restoredAt){
+@@ -328,6 +376,7 @@
+     if(static_cast<unsigned>(std::strtoul(Cmd_Argv(1),nullptr,10))!=mapGeneration)return;
+     restoreQueued=false;Com_SyncThreads();std::string error;checkpoint::Image image;
+     checkpoint::Identity expected{checkpoint::MapIdentity(Dvar_GetString("mapname"),cm.checksum),Scr_CheckpointIdentity_SP(SCRIPTINSTANCE_SERVER),2};
++    int restoredId=0;
+     const bool fromDisk=diskResume;
+     if(fromDisk){
+         const auto& clientVM=gScrVmPub[SCRIPTINSTANCE_CLIENT];
+@@ -338,7 +387,7 @@
+             || clientVM.outparamcount || serverVM.inparamcount || serverVM.outparamcount)return;
+         diskResume=false;
+         committedImage=std::move(coldSave.image);committedResources=std::move(coldSave.refs);
+-        committedId=nextSaveId++;
++        restoredId=coldSave.slot.saveId;
+         std::memcpy(committedOrigin,coldSave.slot.origin,sizeof(committedOrigin));
+         coldSave={};
+     }
+@@ -354,11 +403,13 @@
+     if(fromDisk&&!valid){
+         Com_Printf(15,"CHECKPOINT_DISK rejected by preflight: %s\n",error.c_str());
+         checkpoint::disk::Saved previous;
+-        if(checkpoint::disk::Read(DiskPaths().previous,Dvar_GetInt("mis_01"),previous)
++        if(!keepBackup && checkpoint::disk::Read(DiskPaths().previous,Dvar_GetInt("mis_01"),previous)
+            && previous.slot.identity==expected && previous.slot.skill==Dvar_GetInt("g_gameskill")){
++            restoredId=previous.slot.saveId;
+             committedImage=std::move(previous.image);committedResources=std::move(previous.refs);
+             std::memcpy(committedOrigin,previous.slot.origin,sizeof(committedOrigin));
+             valid=preflight();
++            if(valid)keepBackup=true;
+         }
+         if(!valid){
+             committedImage.clear();committedResources={};committedId=0;
+@@ -375,6 +426,10 @@
+         valid=preflight();
+     }
+     if(!valid){Com_Printf(15,"CHECKPOINT_RESTORE_ERROR preflight: %s\n",error.c_str());Cbuf_AddText(0,test?"quit\n":"fast_restart\n");return;}
++    if(fromDisk){
++        legacyConfirmation=restoredId==0;
++        BindCommittedId(restoredId ? restoredId : AllocateCheckpointId());
++    }
+     restoreGeneration=mapGeneration;Com_Printf(15,"CHECKPOINT_RESTORE_PHASE client_retire\n");
+     // Discard packets and reliable commands from the abandoned timeline while
+     // preserving monotonically increasing transport sequence numbers.
+@@ -389,6 +444,10 @@
+         CG_FadeScreen_SP(0,0,0,0,255,static_cast<int>(Sys_Milliseconds()),0,false);
+         CG_StartTimeScale_SP(0,0,0.1f,0.1f);Com_SetTimeScale(0.1f);Dvar_SetBoolByName("hud_missionFailed",true);
+     }
++    // The restored VM replays ambient emitters. Retire the old audio scene
++    // just like a native map restart before any entity handle can be reused.
++    SND_GameReset();
++    CG_SndGameReset();
+     G_CheckpointRetireClient_SP();
+     const bool applied=G_CheckpointApplyServer_SP(image,savedRefs,error)&&G_CheckpointApplyClient_SP(client->bytes,error);
+     float originError=0;for(int i=0;i<3;++i)originError+=std::fabs(level.clients[0].ps.origin[i]-(snapshotTest?testOrigin[i]:committedOrigin[i]));
+@@ -503,3 +562,13 @@
+ }
+ }
+ #endif
++
++#ifdef BO1_LOCAL_MODULES
++#ifndef KISAK_SP
++#include "bo1_checkpoint_disk.h"
++#endif
++bool BO1_HasCampaignCheckpoint(const char* home) {
++    checkpoint::disk::Saved slot;
++    return home && *home && checkpoint::disk::Select(checkpoint::disk::Paths(home),0,slot);
++}
++#endif
+diff --git a/src/game_mp/g_checkpoint_sp.h b/src/game_mp/g_checkpoint_sp.h
+--- a/src/game_mp/g_checkpoint_sp.h
++++ b/src/game_mp/g_checkpoint_sp.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #ifdef KISAK_SP
++void G_CheckpointDrain_SP();
+ void G_CheckpointInit_SP();
+ bool G_CheckpointDiskAvailable_SP(int progress);
+ bool G_CheckpointDiskResume_SP(int progress);
+diff --git a/src/game_mp/g_main_mp.cpp b/src/game_mp/g_main_mp.cpp
+--- a/src/game_mp/g_main_mp.cpp
++++ b/src/game_mp/g_main_mp.cpp
+@@ -2774,6 +2774,9 @@
+     int i; // [esp+Ch] [ebp-8h]
+     int file; // [esp+10h] [ebp-4h]
+
++#ifdef KISAK_SP
++    G_CheckpointDrain_SP();
++#endif
+     for ( i = 0; i < 32; ++i )
+     {
+         p_proximity_data = &g_pmove[i].proximity_data;
+diff --git a/src/server_mp/sv_ccmds_mp.cpp b/src/server_mp/sv_ccmds_mp.cpp
+--- a/src/server_mp/sv_ccmds_mp.cpp
++++ b/src/server_mp/sv_ccmds_mp.cpp
+@@ -182,6 +182,7 @@
+         return;
+     Com_Printf(16, "NEW GAME: campaign progress mis_01 %i reset to 0\n", Dvar_GetInt("mis_01"));
+     G_CheckpointDiskNewGame_SP();
++    Dvar_SetIntByName("nexo_campaignSkill", Dvar_GetInt("g_gameskill"));
+     Dvar_SetIntByName("mis_01", 0);
+ }
+
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1140,9 +1140,20 @@
+             Cbuf_AddText(0,std::getenv("NEXO_QA_CHECKPOINT_REOPEN")?"loadgame_continue\n":"spmap cuba\n");
+         }
+         if(started && clients && clients[0].snap.valid && CL_GetLocalClientConnectionState(0)==CA_ACTIVE &&
+-           Named(Dvar_GetString("mapname"),"cuba")){
++           (Named(Dvar_GetString("mapname"),"cuba") ||
++            (std::getenv("NEXO_QA_CHECKPOINT_REOPEN") && !Com_IsMenuLevel(Dvar_GetString("mapname"))))){
+             if(!start) {start=GetTickCount();BO1_Trace("campaign active");}
+             const auto elapsed=GetTickCount()-start;
++            if(std::getenv("NEXO_QA_CHECKPOINT_REOPEN") && std::getenv("NEXO_QA_RESUME_SHORT")){
++                const unsigned duration=std::getenv("NEXO_QA_RESUME_LONG")?42000u:8500u;
++                if(elapsed>duration && !captured){
++                    captured=true;
++                    Com_Printf(15,"CHECKPOINT_QA map=%s skill=%i health=%i time=%i\n",
++                        Dvar_GetString("mapname"),Dvar_GetInt("g_gameskill"),clients[0].snap.ps.stats[0],clients[0].snap.serverTime);
++                    Cbuf_AddText(0,"quit\n");
++                }
++                return;
++            }
+             if(!paused && elapsed>27000 && !std::getenv("NEXO_QA_RESTORE")){
+                 paused=true;
+                 UI_SetActiveMenu(0,UIMENU_INGAME);

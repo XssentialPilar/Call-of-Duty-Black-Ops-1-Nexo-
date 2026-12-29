@@ -241,6 +241,10 @@ namespace LocalModes {
             "+set com_introPlayed 1 +set ui_autoContinue 1 +set ui_skipMainLockout 1 "
             "+set onlinegame 0 +set bo1_directory_publish 0 ";
         const char *qa="+set logfile 1 +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 40 +set snd_menu_cinematic 0 ";
+        if(N4_BackgroundTest() && std::getenv("NEXO_QA_43"))
+            qa="+set logfile 1 +set r_mode 1024x768 +set r_aaSamples 1 +set com_maxfps 40 +set snd_menu_cinematic 0 ";
+        if(N4_BackgroundTest() && std::getenv("NEXO_QA_FULLHD"))
+            qa="+set logfile 1 +set r_mode 1920x1080 +set r_aaSamples 1 +set com_maxfps 40 +set snd_menu_cinematic 0 ";
         if(N4_BackgroundTest() && std::getenv("NEXO_QA_MSAA"))
             qa="+set logfile 1 +set r_mode 1280x720 +set r_aaSamples 4 +set r_smaa 0 +set com_maxfps 40 +set snd_menu_cinematic 0 ";
         const char *scenario=std::getenv("BO1_MENU_TRACE");

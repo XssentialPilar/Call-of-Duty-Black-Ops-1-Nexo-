@@ -1,0 +1,462 @@
+diff --git a/src/client_mp/cl_cgame_mp.cpp b/src/client_mp/cl_cgame_mp.cpp
+--- a/src/client_mp/cl_cgame_mp.cpp
++++ b/src/client_mp/cl_cgame_mp.cpp
+@@ -1,3 +1,10 @@
++#ifdef BO1_LOCAL_MODULES
++#include <database/db_registry.h>
++#include <stringed/stringed_hooks.h>
++#endif
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
+ #include "cl_cgame_mp.h"
+ #ifdef KISAK_NX
+ #include <nx/nx_load_boost.h>
+@@ -677,7 +684,15 @@
+     const char *translation; // [esp+0h] [ebp-4h]
+     char *translationa; // [esp+0h] [ebp-4h]
+
+-    translation = SEH_StringEd_GetString((char*)text);
++#ifdef BO1_LOCAL_MODULES
++    translation=LocalLanguage::lookup(text,true);
++    if(!translation && LocalLanguage::current(LocalLanguage::Subtitle)!=LocalLanguage::current(LocalLanguage::Game)){
++        const auto *entry=text && *text?DB_FindXAssetHeader(ASSET_TYPE_LOCALIZE_ENTRY,const_cast<char*>(text),1,-1).localize:nullptr;
++        translation=entry?entry->value:text;
++    }
++    if(!translation)
++#endif
++        translation = SEH_StringEd_GetString((char*)text);
+     if ( translation )
+         goto LABEL_8;
+     if ( !loc_warnings->current.enabled )
+diff --git a/src/client_mp/sv_client_mp.cpp b/src/client_mp/sv_client_mp.cpp
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -287,6 +287,10 @@
+ #endif
+ }
+
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++extern void BO1_StageStat(const ddlState_t *,const char *);
++extern bool BO1_LocalEventsActive();
++#endif
+ void __cdecl SV_SetClientDIntStat(unsigned int clientNum, ddlState_t *searchState, unsigned int value)
+ {
+ #if defined(KISAK_DEDICATED) && defined(OPENBLOPS_NO_STEAM_AUTH)
+@@ -316,24 +320,27 @@
+     
+     if (cl->statPacketsReceived == ALL_STATS_PACKETS_RECEIVED && cl->header.state >= CS_RECONNECTING)
+     {
+-        if ( xblive_basictraining->current.enabled )
+-            buffer = (char *)svs.clients[clientNum].stats;
+-        else
+-            buffer = (char *)svs.clients[clientNum].globalStats;
+-        if ( !cl->statsValidated )
+-        {
++        // Match SV_GetClientDIntStat. Currency and other normal fields must
++        // not be written into the unrelated global record.
++        buffer = (char *)(xblive_basictraining->current.enabled || searchState->member->permission!=2
++            ? cl->stats : cl->globalStats);
++        if (!cl->statsValidated){
+             StatsDDL = LiveStats_GetStatsDDL();
+-            if ( !DDL_AssociateBuffer(buffer, STATS_BUFFER_SIZE, StatsDDL) )
+-            {
+-                DDL_PrintError("DDL: Could not get stat. Buffer error.");
++            if(!DDL_AssociateBuffer(buffer,STATS_BUFFER_SIZE,StatsDDL))return;
++            cl->statsValidated=1;
++        }
++        if ( !DDL_GetValue(searchState, &oldValue, buffer) || oldValue.intValue != value )
++        {
++            if (!DDL_SetInt(searchState,value,buffer))return;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++            if (BO1_LocalEventsActive() && SV_IsCustomMatchBotSession()){
++                // Never accept a remote stat command or let a bot/guest write P1.
++                if(clientNum==0 && cl->header.netchan.remoteAddress.type==NA_LOOPBACK &&
++                   !cl->bIsTestClient && !cl->bIsDemoClient)
++                    BO1_StageStat(searchState,buffer);
+                 return;
+             }
+-            cl->statsValidated = 1;
+-        }
+-        if ( !DDL_GetValue(searchState, &oldValue, buffer) || oldValue.intValue != value )
+-        {
+-            if ( !DDL_SetInt(searchState, value, buffer) )
+-                DDL_PrintError("DDL: Could not set stat. DDL set error.");
++#endif
+             SV_CacheClientStatChange(clientNum, searchState);
+         }
+     }
+@@ -1619,6 +1626,14 @@
+         if (const persistentStats *global = LiveStorage_GetPersStatsBuffer(0, STATS_LOCATION_GLOBAL, 1))
+             memcpy(client->globalStats, global->statsBuffer, sizeof(client->globalStats));
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++        // The menu debits NORMAL on purchases. Seed the server wallet from it
++        // on every new gamestate, even for older profiles with a stale GLOBAL.
++        if(SV_IsCustomMatchBotSession()){
++            ddlState_t cp{};
++            const auto *root=LiveStats_GetRootDDLState();
++            if(root && DDL_MoveTo(root,&cp,2,"PlayerStatsList","CODPOINTS"))
++                DDL_SetInt(&cp,DDL_GetInt(&cp,(char*)client->stats),(char*)client->globalStats);
++        }
+         LocalClasses::apply(client->header.netchan.remoteAddress.port,client->stats,client->globalStats);
+         LocalClasses::filter(client->stats,client->globalStats);
+         memset(client->purchasedItems,0,sizeof(client->purchasedItems));
+diff --git a/src/clientscript/cscr_main.cpp b/src/clientscript/cscr_main.cpp
+--- a/src/clientscript/cscr_main.cpp
++++ b/src/clientscript/cscr_main.cpp
+@@ -154,6 +154,10 @@
+
+ void __cdecl Scr_BeginLoadScripts(scriptInstance_t inst, int user)
+ {
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++    extern void BO1_ResetLocalEvents();
++    if(inst==SCRIPTINSTANCE_SERVER)BO1_ResetLocalEvents();
++#endif
+ #ifdef KISAK_SP
+     Scr_ResetCheckpointIdentity_SP(inst);
+ #endif
+diff --git a/src/clientscript/cscr_parser.cpp b/src/clientscript/cscr_parser.cpp
+--- a/src/clientscript/cscr_parser.cpp
++++ b/src/clientscript/cscr_parser.cpp
+@@ -1116,6 +1116,9 @@
+ #include <client/splitscreen.h>
+ #include <client/bo1_split_bots.h>
+ #include <client/bo1_lan.h>
++#endif
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_DEDICATED)
++#include "bo1_match_events.inl"
+ #endif
+ static char *Scr_AdjustCustomMatchBots(scriptInstance_t inst, const char *filename, char *source, int *length)
+ {
+@@ -1293,6 +1296,9 @@
+         sourceBuf[len] = 0;
+         FS_FCloseFile(f);
+ #ifdef KISAK_MP
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_DEDICATED)
++        sourceBuf = LocalEvents::prepare(inst,extFilename,sourceBuf,&len);
++#endif
+         sourceBuf = Scr_AdjustCustomMatchBots(inst, extFilename, sourceBuf, &len);
+ #endif
+ #if defined(KISAK_SP) && defined(OPENBLOPS_NO_STEAM_AUTH)
+@@ -1384,6 +1390,9 @@
+             }
+         }
+ #ifdef KISAK_MP
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_DEDICATED)
++        sourceBuf = LocalEvents::prepare(inst,extFilename,sourceBuf,&len);
++#endif
+         sourceBuf = Scr_AdjustCustomMatchBots(inst, extFilename, sourceBuf, &len);
+ #endif
+ #if defined(KISAK_SP) && defined(OPENBLOPS_NO_STEAM_AUTH)
+diff --git a/src/game_mp/g_scr_main_mp.cpp b/src/game_mp/g_scr_main_mp.cpp
+--- a/src/game_mp/g_scr_main_mp.cpp
++++ b/src/game_mp/g_scr_main_mp.cpp
+@@ -17427,6 +17427,13 @@
+             0);
+     }
+     type = Scr_GetInt(0, SCRIPTINSTANCE_SERVER);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    // Keep team mask, curve, radius, lifetime and score from the retail script.
++    if(type==7 && Scr_GetNumParam(SCRIPTINSTANCE_SERVER)==8 &&
++       Scr_GetType(5,SCRIPTINSTANCE_SERVER)==2 &&
++       !I_stricmp(Scr_GetString(5,SCRIPTINSTANCE_SERVER),"enemy_spawned,r,s"))
++        type=INFLUENCER_TYPE_NORMAL;
++#endif
+     if ( (unsigned int)type > 6 )
+     {
+         v0 = va("USAGE: addsphereinfluencer type must be a value from %i to %i\n", 0, 6);
+diff --git a/src/live/live_storage.cpp b/src/live/live_storage.cpp
+--- a/src/live/live_storage.cpp
++++ b/src/live/live_storage.cpp
+@@ -158,6 +158,24 @@
+ }
+ #endif
+ 
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++#include "bo1_stat_delta.h"
++#include <win32/native4_qa.h>
++#include <win32/bo1_local.h>
++static LocalStats::Journal<STATS_BUFFER_SIZE> s_matchStats;
++bool BO1_RewardPending(){return s_matchStats.pending();}
++void BO1_StageStat(const ddlState_t *s,const char *src){
++    const auto *m=s->member;
++    if(!m || m->type>2 || m->arraySize<=0 || s->absoluteOffset<0 ||
++       s->absoluteOffset>=STATS_BUFFER_SIZE*8-320)return;
++    const unsigned bits=m->size/m->arraySize;
++    // UI reads NORMAL for challenge tiers and purchases, GLOBAL for rank.
++    s_matchStats.push(false,320+s->absoluteOffset,bits,(const unsigned char*)src);
++    if(m->permission==2)
++        s_matchStats.push(true,320+s->absoluteOffset,bits,(const unsigned char*)src);
++}
++#endif
++
+ bool LiveStorage_SaveOfflineStats(int controllerIndex)
+ {
+ #if defined(KISAK_MP) && !defined(KISAK_DEDICATED)
+@@ -166,6 +184,11 @@
+ #endif
+     if (!LiveStorage_OfflineStatsReady(controllerIndex) || !s_offlineProfileLoaded)
+         return false;
++#ifdef BO1_LOCAL_MODULES
++    if(s_matchStats.apply((unsigned char*)LiveStorage_OfflineProfileRecord(0,0)->statsBuffer,
++                          (unsigned char*)LiveStorage_OfflineProfileRecord(0,1)->statsBuffer) && N4_BackgroundTest())
++        BO1_Trace(va("Local MP batch xp=%u cp=%d",LiveStats_GetXp(0),LiveStats_GetCurrency(0)));
++#endif
+     openblops::OfflineProfileSnapshot snapshot;
+     for (int index = 0; index < 3; ++index)
+     {
+diff --git a/src/qcommon/common.cpp b/src/qcommon/common.cpp
+--- a/src/qcommon/common.cpp
++++ b/src/qcommon/common.cpp
+@@ -3885,6 +3885,10 @@
+ #endif
+         const unsigned now=Sys_Milliseconds();
+         bo1Frames.frame(now,active && CL_GetLocalClientConnectionState(0)==CA_ACTIVE,stopped);
++#ifdef KISAK_MP
++        extern bool BO1_RewardPending();
++        if(now-schedule.lastStats>=1500u && BO1_RewardPending())schedule.statsDue=true;
++#endif
+         const auto work=schedule.frame(now,(dvar_modifiedFlags&1)!=0,active,stopped,mp);
+         if(work!=BO1SaveSchedule::Idle){
+             if(work==BO1SaveSchedule::Preferences)Com_WriteConfiguration(0);
+diff --git a/src/sound/snd_stream.cpp b/src/sound/snd_stream.cpp
+--- a/src/sound/snd_stream.cpp
++++ b/src/sound/snd_stream.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
+ #include "snd_stream.h"
+ #include <atomic>
+ #include <qcommon/threads.h>
+@@ -251,6 +254,14 @@
+     }
+     //tlAtomicMutex::Lock(&s->mutex);
+     s->mutex.Lock();
++#ifdef BO1_LOCAL_MODULES
++    // A streamed alias may have a primed header from the boot language.
++    // Mixing it with a different archive corrupts the decoder's first packet.
++    char dubbed[260];
++    if(LocalLanguage::dub(filename,dubbed,sizeof dubbed)){
++        filename=dubbed;prime_size=0;prime_data=nullptr;
++    }
++#endif
+     strncpy(s->filename, filename, 0x104u);
+     s->prime_size = prime_size;
+     s->looping = looping;
+diff --git a/src/stringed/stringed_hooks.cpp b/src/stringed/stringed_hooks.cpp
+--- a/src/stringed/stringed_hooks.cpp
++++ b/src/stringed/stringed_hooks.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
+ #include "stringed_hooks.h"
+ #include <universal/dvar.h>
+ #include <universal/com_files.h>
+@@ -61,6 +64,10 @@
+     static_assert(ARRAY_COUNT(columns) >= SEH_LANGUAGE_COUNT);
+     if (!loc_language || (loc_forceEnglish && loc_forceEnglish->current.enabled))
+         return 0;
++#ifdef BO1_LOCAL_MODULES
++    const int selected=LocalLanguage::current(LocalLanguage::Game);
++    if(unsigned(selected)<SEH_LANGUAGE_COUNT)return columns[selected];
++#endif
+     const unsigned int language = SEH_GetCurrentLanguage();
+     return language < ARRAY_COUNT(columns) ? columns[language] : 0;
+ }
+@@ -400,6 +407,9 @@
+     _Dvar_RegisterBool(loc_forceEnglish->name, 0, 0x21u, "Force english language");
+ #endif
+     SEH_UpdateCurrentLanguage();
++#ifdef BO1_LOCAL_MODULES
++    LocalLanguage::scan();
++#endif
+     iNumLanguages = 0;
+     for ( i = 0; i < SEH_LANGUAGE_COUNT; ++i )
+     {
+@@ -493,6 +503,9 @@
+     LocalizeEntry *localize; // [esp+8h] [ebp-8h]
+     const char *value; // [esp+Ch] [ebp-4h]
+
++#ifdef BO1_LOCAL_MODULES
++    if(const auto *live=LocalLanguage::lookup(psPackageAndStringReference,false))return live;
++#endif
+     value = GetString(psPackageAndStringReference);
+     if ( value )
+         return value;
+diff --git a/src/ui/ui_emblem.cpp b/src/ui/ui_emblem.cpp
+--- a/src/ui/ui_emblem.cpp
++++ b/src/ui/ui_emblem.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
+ #include "ui_emblem.h"
+ #include <client/cl_compositing.h>
+ #include <client/cl_main.h>
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
+ #include <ui/bo1_card_ui.h>
+@@ -10129,7 +10132,7 @@
+                 item = menu->items[ib];
+ #ifdef BO1_LOCAL_MODULES
+             if(item && item->window.name && (!strcmp(item->window.name,"bo1_player") ||
+-               !strcmp(item->window.name,"bo1_pad_layout"))){
++               !strcmp(item->window.name,"bo1_language") || !strcmp(item->window.name,"bo1_pad_layout"))){
+                 extern void BO1_DrawPlayerButton(itemDef_s *,int);
+                 if(!strcmp(item->window.name,"bo1_player"))afterPlayer=true;
+                 BO1_DrawPlayerButton(item,dc->contextIndex);
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
+ #include <bgame/bg_unlock_policy.h>
+ #include <gfx_d3d/filmic/camera_qa.h>
+ #if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
+@@ -421,7 +424,9 @@
+     if(paused(0))scrPlaceFull=scrPlaceView[0];
+     box(r.x,r.y,r.w,r.h,hot?1.f:.30f,hot?1.f:0.f);
+     const char *pad=guideRowTitle(it);
+-    write(r.x+17,r.y+16,pad?pad:PlayerPage::tr("PLAYER","JUGADOR"),.32f,hot,!pad && PlayerPage::parent==it->parent);
++    const bool lang=Named(it->window.name,"bo1_language");
++    const char *label=lang?PlayerPage::tr("LANGUAGE","IDIOMA"):PlayerPage::tr("PLAYER","JUGADOR");
++    write(r.x+17,r.y+16,pad?pad:label,.32f,hot,!pad && PlayerPage::parent==it->parent && PlayerPage::language==lang);
+     scrPlaceFull=before;
+ }
+ bool BO1_KeyboardActive(){return bo1pad::Party::editing();}
+@@ -443,8 +448,8 @@
+     if(slot || !BO1_Local() || !Named(event,"action") || !item || !item->parent)return false;
+     const char *parent=item->parent->window.name;
+     const char *id=item->window.name;
+-    if(Named(id,"bo1_player")){
+-        bo1pad::PlayerPage::open(item->parent);
++    if(Named(id,"bo1_player") || Named(id,"bo1_language")){
++        bo1pad::PlayerPage::open(item->parent,Named(id,"bo1_language"));
+         return true;
+     }
+     if(HasAction(item,"open options_gamepad ;")){bo1pad::ensureBindings();return false;}
+diff --git a/src/universal/com_files.cpp b/src/universal/com_files.cpp
+--- a/src/universal/com_files.cpp
++++ b/src/universal/com_files.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
+ #include "com_files.h"
+ #include <win32/bo1_local.h>
+ #include "assertive.h"
+@@ -737,6 +740,36 @@
+         ++extension;
+     return !I_stricmp(extension, "cfg") || I_stricmp(extension, ".dm_NETWORK_PROTOCOL_VERSION") == 0;
+ }
++
++#ifdef BO1_LOCAL_MODULES
++// Use the mounted IWD index. A language directory or an images-only archive
++// does not establish the presence of a dub. Never redirect unrelated files.
++bool LocalLanguage::hasVoice(int language,const char *name){
++    if(!fs_ignoreLocalized || fs_ignoreLocalized->current.enabled)return false;
++    for(auto *s=fs_searchpaths;s;s=s->next){
++        auto *z=s->iwd;
++        if(!s->bLocalized || s->language!=language || !z || !z->hashTable || !z->hashSize)continue;
++        if(name){
++            for(auto *f=z->hashTable[FS_HashFileName(name,z->hashSize)];f;f=f->next)
++                if(!FS_FilenameCompare(f->name,name))return true;
++        }else{
++            for(unsigned i=0;i<z->hashSize;++i)
++                for(auto *f=z->hashTable[i];f;f=f->next)
++                    if(f->name && (strstr(f->name,"/sound/vox/") || strstr(f->name,"\\sound\\vox\\")))return true;
++        }
++    }
++    return false;
++}
++static bool BO1_ReadPath(const searchpath_s *s,const char *file){
++    if(s->bLocalized && s->iwd && !fs_ignoreLocalized->current.enabled){
++        const int dub=LocalLanguage::voicePath(file);
++        if(dub>=0)return s->language==dub;
++    }
++    return FS_UseSearchPath(s);
++}
++#else
++#define BO1_ReadPath(search,file) FS_UseSearchPath(search)
++#endif
+
+ int __cdecl FS_FOpenFileRead(const char *filename, int *file)
+ {
+@@ -800,7 +833,7 @@
+             {
+                 for ( search = fs_searchpaths; search; search = search->next )
+                 {
+-                    if ( FS_UseSearchPath(search) )
++                    if ( BO1_ReadPath(search,sanitizedName) )
+                     {
+                         v14 = search->iwd;
+                         if ( v14 && v14->numFiles )
+@@ -990,7 +1023,7 @@
+         {
+             for ( search = fs_searchpaths; search; search = search->next )
+             {
+-                if ( FS_UseSearchPath(search) )
++                if ( BO1_ReadPath(search,sanitizedName) )
+                 {
+                     iwd = search->iwd;
+                     if ( iwd && iwd->numFiles )
+diff --git a/src/win32/win_localize.cpp b/src/win32/win_localize.cpp
+--- a/src/win32/win_localize.cpp
++++ b/src/win32/win_localize.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
+ #include "win_localize.h"
+ #include <universal/com_fileaccess.h>
+ #include <universal/assertive.h>
+@@ -39,15 +42,9 @@
+     }
+
+     size = FS_FileGetFileSize(fp);
+-    if (size >= 4096
+-        && !Assert_MyHandler(
+-            "C:\\projects_pc\\cod\\codsrc\\src\\win32\\win_localize.cpp",
+-            39,
+-            0,
+-            "%s",
+-            "size < LANGUAGE_BUF_SIZE"))
+-    {
+-        __debugbreak();
++    if(size<=0 || size>=int(sizeof language_buffer)){
++        FS_FileClose(fp);
++        return 0;
+     }
+     localization.language = language_buffer;
+     sizea = FS_FileRead(language_buffer, size, fp);
+@@ -64,9 +61,10 @@
+         sizea = wr;
+     }
+ #endif
+-    if (sizea)
++    if(sizea>0 && sizea<int(sizeof language_buffer))
+     {
+         localization.language[sizea] = 0;
++        if(sizea>=3 && !memcmp(language_buffer,"\xEF\xBB\xBF",3))localization.language+=3;
+         lang = 0;
+         for (i = 0; localization.language[i]; ++i)
+         {
+@@ -213,3 +211,7 @@
+     return localization.language;
+ }
+
++
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_languages.inl"
++#endif

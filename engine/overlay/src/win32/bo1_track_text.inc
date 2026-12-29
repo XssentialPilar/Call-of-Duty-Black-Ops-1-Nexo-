@@ -1,0 +1,8 @@
+    {"Spoken dialogue"},
+    {"Menus and HUD"},
+    {"Dialogue text"},
+    {"Plays new lines in the selected voice language."},
+    {"Changes on-screen text immediately. Audio stays the same."},
+    {"Enable subtitles in Game to see them during play."},
+    {"Only installed voice packs are available."},
+    {"Only installed subtitles are available."},

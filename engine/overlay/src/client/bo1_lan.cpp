@@ -561,7 +561,11 @@ void publish(const Server *s,const RoomInfo *room){
             }
             Server row;
             uint32_t ip=ntohl(peer.sin_addr.s_addr);
-            if(local(ip) && nearby(ip) && decode(buf,n,ip,zombies,row))list.update(row,now);
+            if(n!=int(Beacon{}.size()) || !local(ip) || !nearby(ip) || !decode(buf,n,ip,zombies,row))continue;
+#ifdef BO1_LOCAL_MODULES
+            if(!advertisedLabel(row.name))continue;
+#endif
+            list.update(row,now);
         }
     }else{
         const bool requested=roomWorkPending();

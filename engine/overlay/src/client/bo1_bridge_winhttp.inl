@@ -149,10 +149,16 @@
 #endif
         }
 #endif
+        // The relay sees an opaque release- and mode-specific channel. Even
+        // the same random room ID on a different build maps elsewhere.
         Secret channel{};
-        if(!digest(id,12,channel))return {};
+        Byte scope[17]{};
+        putRoomInt(scope,NexoVersion::release);
+        scope[4]=Byte(seats);
+        std::memcpy(scope+5,id,12);
+        if(!digest(scope,sizeof scope,channel))return {};
         auto pipe=std::make_shared<Pipe>(to);
-        pipe->path=zombies?L"/c/nx1z":L"/c/nx1m";
+        pipe->path=zombies?L"/c/nx4z":L"/c/nx4m";
         constexpr wchar_t alphabet[]=L"0123456789abcdef";
         for(unsigned i=0;i<16;++i){
             pipe->path+=alphabet[channel[i]>>4];pipe->path+=alphabet[channel[i]&15];

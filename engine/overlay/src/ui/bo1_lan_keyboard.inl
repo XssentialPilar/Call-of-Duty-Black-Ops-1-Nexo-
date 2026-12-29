@@ -44,8 +44,7 @@ static bool profileText(const char *s,bool complete){
     return !complete || (n>=3 && hasWord);
 }
 static const char *profileRule(){
-    return spanish()?"Usa de 3 a 16 caracteres (A-Z, a-z, 0-9, - o _). Sin espacios ni puntos.":
-                     "Use 3-16 characters (A-Z, a-z, 0-9, - or _). No spaces or periods.";
+    return LocalLanguage::caption("Use 3-16 characters (A-Z, a-z, 0-9, - or _). No spaces or periods.","Usa de 3 a 16 caracteres (A-Z, a-z, 0-9, - o _). Sin espacios ni puntos.");
 }
 static size_t limit(){return edit.localProfile?profileLimit:password()?LanSecret::capacity:nameInput()?NexoLan::maxName:21;}
 static void reset(){
@@ -88,9 +87,9 @@ static bool replace(const char *s,size_t n){
     const size_t first=(std::min)(edit.cursor,edit.anchor),last=(std::max)(edit.cursor,edit.anchor);
     const size_t used=length(),maximum=limit();
     if(last>used || used>maximum || n>maximum-(used-(last-first))){
-        error(edit.localProfile?profileRule():password()?(spanish()?"Maximo 1 MiB.":"Maximum 1 MiB."):
-              nameInput()?(spanish()?"Maximo 20 caracteres.":"Maximum 20 characters."):
-              (spanish()?"Direccion demasiado larga.":"Address too long."));
+        error(edit.localProfile?profileRule():password()?(LocalLanguage::caption("Maximum 1 MiB.","Maximo 1 MiB.")):
+              nameInput()?(LocalLanguage::caption("Maximum 20 characters.","Maximo 20 caracteres.")):
+              (LocalLanguage::caption("Address too long.","Direccion demasiado larga.")));
         return false;
     }
     if(!n && first==last)return false;
@@ -158,7 +157,7 @@ static void paste(){
         CloseClipboard();
     }
     if(added){message[0]=0;sound(Cue::Type);}
-    else if(!message[0])error(spanish()?"No se pudo pegar el texto completo.":"Could not paste the complete text.");
+    else if(!message[0])error(LocalLanguage::caption("Could not paste the complete text.","No se pudo pegar el texto completo."));
 }
 static bool writeChar(wchar_t c){
     if(c<32 || c==127)return false;
@@ -178,7 +177,7 @@ static void physical(int c){
         const std::string selection=a==b?value():std::string(value()+a,b-a);
         if(selection.empty())return;
         if(NexoOnline::copyName(selection.c_str()))sound(Cue::Click);
-        else error(spanish()?"No se pudo copiar.":"Could not copy.");
+        else error(LocalLanguage::caption("Could not copy.","No se pudo copiar."));
         return;
     }
     if(c==22){paste();return;}
@@ -188,7 +187,7 @@ static void physical(int c){
     const char byte=char(c);
     wchar_t wc=0;
     if(MultiByteToWideChar(CP_ACP,MB_ERR_INVALID_CHARS,&byte,1,&wc,1))writeChar(wc);
-    else error(spanish()?"Caracter no valido.":"Invalid character.");
+    else error(LocalLanguage::caption("Invalid character.","Caracter no valido."));
 }
 static bool direct(){return page==Page::Direct;}
 static const char *languageName(){
@@ -253,17 +252,16 @@ static int at(int row,int col){
 }
 static int count(){return edit.list==List::Language?4:direct()?4:password()?5:6;}
 static const char *option(int i){
-    const bool es=spanish();
     if(edit.list==List::Language){
         static const char *const names[]={"English    /    QWERTY","Espa\xf1ol    /    QWERTY","Fran\xe7" "ais    /    AZERTY","Deutsch    /    QWERTZ"};
         return names[i];
     }
-    if(!i)return es?"Seleccionar todo":"Select all";
-    if(i==1)return es?"Pegar":"Paste";
-    if(i==2)return es?"Borrar todo":"Clear";
-    if(i==3 && !direct())return es?"Idioma del teclado":"Keyboard language";
-    if(i==4 && !password())return es?"Copiar":"Copy";
-    return es?"Volver":"Back";
+    if(!i)return LocalLanguage::caption("Select all","Seleccionar todo");
+    if(i==1)return LocalLanguage::caption("Paste","Pegar");
+    if(i==2)return LocalLanguage::caption("Clear","Borrar todo");
+    if(i==3 && !direct())return LocalLanguage::caption("Keyboard language","Idioma del teclado");
+    if(i==4 && !password())return LocalLanguage::caption("Copy","Copiar");
+    return LocalLanguage::caption("Back","Volver");
 }
 static void menu(List which){
     edit.list=which;

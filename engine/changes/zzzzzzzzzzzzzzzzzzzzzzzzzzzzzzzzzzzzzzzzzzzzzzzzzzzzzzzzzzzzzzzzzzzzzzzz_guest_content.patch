@@ -1,0 +1,511 @@
+diff --git a/src/cgame_mp/cg_servercmds_mp.cpp b/src/cgame_mp/cg_servercmds_mp.cpp
+--- a/src/cgame_mp/cg_servercmds_mp.cpp
++++ b/src/cgame_mp/cg_servercmds_mp.cpp
+@@ -1441,6 +1441,13 @@
+     char text[152]; // [esp+1ECh] [ebp-A0h] BYREF
+     int argc; // [esp+288h] [ebp-4h]
+
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    if(!strcmp(Cmd_Argv(0),"nxpr")){
++        extern void BO1_ReceiveRewards(int,const char *);
++        if(Cmd_Argc()==2)BO1_ReceiveRewards(localClientNum,Cmd_Argv(1));
++        return;
++    }
++#endif
+     cmd = Cmd_Argv(0);
+     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+     switch ( *cmd )
+diff --git a/src/client/splitscreen_session.cpp b/src/client/splitscreen_session.cpp
+--- a/src/client/splitscreen_session.cpp
++++ b/src/client/splitscreen_session.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/win_content.h>
++#endif
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
+ #include "bo1_lan.h"
+@@ -183,6 +186,9 @@
+
+ bool CL_SplitScreenCanStartMap(const char *map)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if(!Content_MapPresent(map))return false;
++#endif
+     if (!map || !*map || std::strlen(map) >= sizeof(s_splitScreenMap))
+         return false;
+     for (const char *p = map; *p; ++p)
+diff --git a/src/client_mp/cl_main_mp.cpp b/src/client_mp/cl_main_mp.cpp
+--- a/src/client_mp/cl_main_mp.cpp
++++ b/src/client_mp/cl_main_mp.cpp
+@@ -2475,7 +2475,12 @@
+                 Info_SetValueForKey(info, "openblops_direct", OPENBLOPS_DIRECT_PROTOCOL);
+ #if defined(KISAK_MP) && defined(OPENBLOPS_NO_STEAM_AUTH) && !defined(KISAK_DEDICATED)
+                 if (CL_CustomClassSyncOffer(clc->serverAddress))
++                {
+                     Info_SetValueForKey(info, "openblops_classes", "1");
++#ifdef BO1_LOCAL_MODULES
++                    if(!localClientNum)Info_SetValueForKey(info,"nxp","1");
++#endif
++                }
+ #endif
+ #else
+                 Uid = LiveSteam_GetUid();
+diff --git a/src/client_mp/sv_client_mp.cpp b/src/client_mp/sv_client_mp.cpp
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -289,6 +289,8 @@
+
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
+ extern void BO1_StageStat(const ddlState_t *,const char *);
++extern bool BO1_OfferProgress(client_t *);
++extern void BO1_QueueReward(unsigned,const ddlState_t *,unsigned,unsigned);
+ extern bool BO1_LocalEventsActive();
+ #endif
+ void __cdecl SV_SetClientDIntStat(unsigned int clientNum, ddlState_t *searchState, unsigned int value)
+@@ -301,7 +303,7 @@
+     ddlDef_t *StatsDDL; // eax
+     client_t *cl; // [esp+8h] [ebp-50h]
+     char *buffer; // [esp+Ch] [ebp-4Ch]
+-    ddlResult_t oldValue; // [esp+10h] [ebp-48h] BYREF
++    ddlResult_t oldValue{}; // validated integer before the event
+
+     cl = &svs.clients[clientNum];
+     if ( clientNum >= com_maxclients->current.integer
+@@ -338,6 +340,8 @@
+                 if(clientNum==0 && cl->header.netchan.remoteAddress.type==NA_LOOPBACK &&
+                    !cl->bIsTestClient && !cl->bIsDemoClient)
+                     BO1_StageStat(searchState,buffer);
++                else if(cl->header.netchan.remoteAddress.type!=NA_LOOPBACK && !cl->bIsTestClient && !cl->bIsDemoClient)
++                    BO1_QueueReward(clientNum,searchState,oldValue.intValue,DDL_GetInt(searchState,buffer));
+                 return;
+             }
+ #endif
+@@ -1314,7 +1318,13 @@
+             svs.challenges[i].firstPing = 0;
+ #if defined(KISAK_MP) && defined(OPENBLOPS_NO_STEAM_AUTH) && !defined(KISAK_DEDICATED)
+             if (SV_CustomClassSyncConnect(newcl))
+-                NET_OutOfBandPrint(NS_SERVER, from, va("connectResponse \"%s\" obclasses1", fs_gameDirVar->current.string));
++                NET_OutOfBandPrint(NS_SERVER, from, va("connectResponse \"%s\" obclasses1%s", fs_gameDirVar->current.string,
++#ifdef BO1_LOCAL_MODULES
++                   BO1_OfferProgress(newcl)?" nxp1":""
++#else
++                   ""
++#endif
++                ));
+             else
+ #endif
+                 NET_OutOfBandPrint(NS_SERVER, from, va("connectResponse %s", fs_gameDirVar->current.string));
+diff --git a/src/game_mp/ui_gameinfo_mp.cpp b/src/game_mp/ui_gameinfo_mp.cpp
+--- a/src/game_mp/ui_gameinfo_mp.cpp
++++ b/src/game_mp/ui_gameinfo_mp.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/win_content.h>
++#endif
+ #include "ui_gameinfo_mp.h"
+ #include <universal/q_parse.h>
+ #include <ui/ui_utils.h>
+@@ -7,7 +10,7 @@
+
+ char *ui_arenaInfos[128];
+ int ui_numArenas;
+-const char *ui_browserMapNameTable[129];
++const char *ui_browserMapNameTable[130];
+
+ const dvar_t *ui_browserMap;
+
+@@ -73,7 +76,7 @@
+     }
+ }
+
+-void __cdecl UI_LoadArenas()
++static void UI_RebuildArenaList(bool cached)
+ {
+     char *v1; // eax
+     char *v2; // eax
+@@ -90,6 +93,7 @@
+     char *s0; // [esp+2030h] [ebp-4h]
+
+     sharedUiInfo.mapCount = 0;
++    if(!cached){
+     ui_numArenas = 0;
+     ModArenas = 0;
+     if (fs_gameDirVar && *(_BYTE *)fs_gameDirVar->current.string)
+@@ -102,10 +106,14 @@
+         UI_LoadModsMap(FFD_MOD_DIR);
+         UI_LoadModsMap(FFD_USER_MAP);
+     }
++    }else v6=false;
+     ui_browserMapNameTable[0] = UI_SafeTranslateString("MENU_ALL");
+     for (i = 0; i < ui_numArenas; ++i)
+     {
+         v1 = Info_ValueForKey(ui_arenaInfos[i], "map");
++#ifdef BO1_LOCAL_MODULES
++        if(!v6 && !Content_MapPresent(v1))continue;
++#endif
+         I_strncpyz(sharedUiInfo.mapList[sharedUiInfo.mapCount].mapLoadName, v1, 24);
+         v2 = Info_ValueForKey(ui_arenaInfos[i], "longname");
+         I_strncpyz(sharedUiInfo.mapList[sharedUiInfo.mapCount].mapName, v2, 32);
+@@ -153,6 +161,14 @@
+         1u,
+         "Map preferred in the server browser filter.");
+ }
++
++void __cdecl UI_LoadArenas(){UI_RebuildArenaList(false);}
++#ifdef BO1_LOCAL_MODULES
++void UI_RefreshAddons(){
++    if(ui_numArenas<=0 || (fs_gameDirVar && *fs_gameDirVar->current.string))return;
++    UI_RebuildArenaList(true);
++}
++#endif
+
+ char __cdecl UI_LoadModArenas()
+ {
+diff --git a/src/live/custom_class_sync.cpp b/src/live/custom_class_sync.cpp
+--- a/src/live/custom_class_sync.cpp
++++ b/src/live/custom_class_sync.cpp
+@@ -20,6 +20,9 @@
+ #include <cgame_mp/cg_main_mp.h>
+ #include <universal/local_client_limits.h>
+ 
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_guest_stats.inl"
++#endif
+ namespace
+ {
+ customclasses::Sender sending[MAX_LOCAL_CLIENTS];
+@@ -73,6 +76,17 @@
+     auto snapshot = customclasses::Pack(normal->statsBuffer, start, bits);
+     auto globalClasses = customclasses::Pack(global->statsBuffer, start, bits);
+     snapshot.insert(snapshot.end(), globalClasses.begin(), globalClasses.end());
++#ifdef BO1_LOCAL_MODULES
++    if(!localClientNum){
++        GuestStats::local.ready=false;
++        GuestStats::local.receiver={};
++        if(NexoLan::gameTransportOwned() && !NexoLan::hosting() && Cmd_Argc()>3 && !strcmp(Cmd_Argv(3),"nxp1") &&
++            GuestStats::append(snapshot,(const unsigned char*)normal->statsBuffer,(const unsigned char*)global->statsBuffer,schema)){
++            GuestStats::local.host=connection->serverAddress;
++            GuestStats::local.challenge=connection->challenge;
++        }
++    }
++#endif
+     sending[localClientNum].Begin(std::move(snapshot), connection->qport, connection->challenge, schema->version);
+     CL_SetLocalClientConnectionState(localClientNum, CA_SENDINGSTATS);
+     Com_Printf(14, "Synchronizing custom-class loadouts with the connected host\n");
+@@ -123,6 +137,12 @@
+         {
+             CL_SetLocalClientConnectionState(localClientNum, CA_CONNECTED);
+             connection->lastPacketSentTime = -9999;
++#ifdef BO1_LOCAL_MODULES
++            if(!localClientNum && !GuestStats::local.receiver.values.empty()){
++                GuestStats::local.receiver.session=GuestStats::sessionKey(sender.header);
++                GuestStats::local.ready=true;
++            }
++#endif
+             sender.data.clear();
+             Com_Printf(14, "Custom-class loadouts synchronized\n");
+         }
+@@ -132,6 +152,9 @@
+ 
+ void SV_CustomClassSyncReset(unsigned slot)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if(slot<32)GuestStats::peers[slot]={};
++#endif
+     if (slot < 32) receiving[slot] = RemoteClasses{};
+ }
+ 
+@@ -140,6 +163,10 @@
+     const unsigned slot = Slot(client);
+     SV_CustomClassSyncReset(slot);
+     if (slot >= 32) return false;
++#ifdef BO1_LOCAL_MODULES
++    GuestStats::peers[slot].requested=NexoLan::gameTransportOwned() && NexoLan::hosting()
++        && !strcmp(Info_ValueForKey(client->userinfo,"nxp"),"1");
++#endif
+     return receiving[slot].required = !client->bIsTestClient && !client->bIsDemoClient
+         && client->header.netchan.remoteAddress.type != NA_LOOPBACK
+         && !strcmp(Info_ValueForKey(client->userinfo, "openblops_classes"), "1");
+@@ -170,8 +197,12 @@
+             || !NET_CompareAdr(from, client.header.netchan.remoteAddress)) continue;
+         unsigned start, bits, classBytes;
+         auto *schema = LiveStats_GetStatsDDL();
++        unsigned extra=0;
++#ifdef BO1_LOCAL_MODULES
++        if(GuestStats::peers[slot].requested)extra=GuestStats::maxSeed;
++#endif
+         if (!schema || h.schema != unsigned(schema->version) || !ClassLayout(start, bits, classBytes)
+-            || h.size != 2 * classBytes)
++            || h.size < 2 * classBytes || h.size-2*classBytes>extra)
+         {
+             h.index = customclasses::Rejected;
+             auto ack = customclasses::Encode(true, h);
+@@ -184,7 +215,7 @@
+             return true;
+         }
+         auto &receiver = classes.receiver;
+-        if (!receiver.Receive(h, payload, bytes, 2 * classBytes)) return true;
++        if (!receiver.Receive(h, payload, bytes, h.size)) return true;
+         if (receiver.complete && !classes.ready)
+         {
+             // Server-owned DDL headers stay local. Only the fixed CAC bit range
+@@ -197,10 +228,19 @@
+             {
+                 customclasses::Unpack(client.stats, start, bits, receiver.data.data());
+                 customclasses::Unpack(client.globalStats, start, bits, receiver.data.data() + classBytes);
++#ifdef BO1_LOCAL_MODULES
++                if(h.size>2*classBytes && !GuestStats::seed(GuestStats::peers[slot],client,schema,h,
++                    receiver.data.data()+2*classBytes,h.size-2*classBytes)){
++                    receiver.failed=true;
++                }else
++#endif
++                {
+                 memcpy(client.globalStatsStable, client.globalStats, sizeof(client.globalStatsStable));
+                 client.statPacketsReceived = ALL_STATS_PACKETS_RECEIVED;
+                 client.statsValidated = true;
+                 classes.ready = true;
++                }
++                if(classes.ready)
+                 Com_Printf(15, "Custom classes ready for remote client %u (%s)\n", slot, client.name);
+             }
+         }
+diff --git a/src/live/live_storage.cpp b/src/live/live_storage.cpp
+--- a/src/live/live_storage.cpp
++++ b/src/live/live_storage.cpp
+@@ -163,6 +163,11 @@
+ #include <win32/native4_qa.h>
+ #include <win32/bo1_local.h>
+ static LocalStats::Journal<STATS_BUFFER_SIZE> s_matchStats;
++void BO1_StageRemote(const unsigned char *data,unsigned offset,unsigned bits){
++    if(offset<320)return;
++    s_matchStats.push(false,offset,bits,data);
++    s_matchStats.push(true,offset,bits,data);
++}
+ bool BO1_RewardPending(){return s_matchStats.pending();}
+ void BO1_StageStat(const ddlState_t *s,const char *src){
+     const auto *m=s->member;
+diff --git a/src/server_mp/sv_snapshot_mp.cpp b/src/server_mp/sv_snapshot_mp.cpp
+--- a/src/server_mp/sv_snapshot_mp.cpp
++++ b/src/server_mp/sv_snapshot_mp.cpp
+@@ -2868,6 +2868,10 @@
+     {
+         __debugbreak();
+     }
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP) && !defined(KISAK_DEDICATED)
++    extern void BO1_FlushRewards(unsigned);
++    BO1_FlushRewards(clientNum);
++#endif
+     SV_AddModifiedStats(clientNum);
+     MSG_Init(msg, tempSnapshotMsgBuf, 0x10000);
+     MSG_ClearLastReferencedEntity(msg);
+diff --git a/src/stringed/stringed_hooks.cpp b/src/stringed/stringed_hooks.cpp
+--- a/src/stringed/stringed_hooks.cpp
++++ b/src/stringed/stringed_hooks.cpp
+@@ -1013,7 +1013,11 @@
+
+     if ( !Language_IsAsian() )
+         goto LABEL_20;
++#ifdef BO1_LOCAL_MODULES
++    CurrentLanguage=LocalLanguage::display();
++#else
+     CurrentLanguage = SEH_GetCurrentLanguage();
++#endif
+     if ( CurrentLanguage != 10 )
+     {
+         if ((CurrentLanguage == 11
+diff --git a/src/ui/ui_main.cpp b/src/ui/ui_main.cpp
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -1,3 +1,6 @@
++#ifdef BO1_LOCAL_MODULES
++#include <win32/win_content.h>
++#endif
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
+ #include <ui/bo1_card_ui.h>
+@@ -802,6 +805,15 @@
+     int contextIndex; // [esp+40h] [ebp-Ch]
+     int savedregs; // [esp+4Ch] [ebp+0h] BYREF
+
++#ifdef BO1_LOCAL_MODULES
++    if(!localClientNum && CL_GetLocalClientConnectionState(0)==CA_DISCONNECTED && Content_RefreshMaps()){
++#ifndef KISAK_SP
++        extern void UI_RefreshAddons();
++        UI_RefreshAddons();
++        if(sharedUiInfo.mapCount>0 && ui_netGameType)UI_MapCountByGameType();
++#endif
++    }
++#endif
+     UI_Project_Refresh(localClientNum);
+     uiInfo = UI_GetInfo(localClientNum);
+     contextIndex = uiInfo->uiDC.contextIndex;
+diff --git a/src/universal/com_files.cpp b/src/universal/com_files.cpp
+--- a/src/universal/com_files.cpp
++++ b/src/universal/com_files.cpp
+@@ -749,6 +749,12 @@
+     for(auto *s=fs_searchpaths;s;s=s->next){
+         auto *z=s->iwd;
+         if(!s->bLocalized || s->language!=language || !z || !z->hashTable || !z->hashSize)continue;
++        if(!name){
++            WIN32_FILE_ATTRIBUTE_DATA a{};
++            if(!GetFileAttributesExA(z->iwdFilename,GetFileExInfoStandard,&a) ||
++               (a.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) ||
++               (!a.nFileSizeHigh && a.nFileSizeLow<22))continue;
++        }
+         if(name){
+             for(auto *f=z->hashTable[FS_HashFileName(name,z->hashSize)];f;f=f->next)
+                 if(!FS_FilenameCompare(f->name,name))return true;
+diff --git a/src/win32/win_content.cpp b/src/win32/win_content.cpp
+--- a/src/win32/win_content.cpp
++++ b/src/win32/win_content.cpp
+@@ -4,6 +4,43 @@
+ #include <universal/q_shared.h>
+ #include <database/db_registry.h>
+ #include <steam/steam_api.h>
++
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_addons.h"
++#include "bo1_languages.h"
++#include "win_common.h"
++static NexoContent::Inventory inventory;
++static bool inventoryReady=false;
++static bool Content_ScanMaps(bool force){
++    static HANDLE watch[2]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
++    static DWORD checked;
++    DWORD now=GetTickCount();
++    if(!force && now-checked<500u)return false;
++    checked=now;
++    const std::string root=Sys_DefaultInstallPath();
++    for(int i=0;i<2;i++){
++        auto &h=watch[i];
++        if(h==INVALID_HANDLE_VALUE){
++            h=FindFirstChangeNotificationA((root+(i?"/main":"/zone")).c_str(),TRUE,
++                FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_SIZE|FILE_NOTIFY_CHANGE_LAST_WRITE);
++            if(h!=INVALID_HANDLE_VALUE)force=true;
++        }
++        if(h!=INVALID_HANDLE_VALUE && WaitForSingleObject(h,0)==WAIT_OBJECT_0){
++            force=true;
++            if(!FindNextChangeNotification(h)){FindCloseChangeNotification(h);h=INVALID_HANDLE_VALUE;}
++        }
++    }
++    if(!force)return false;
++    auto next=inventory.detect([&](const auto &file){return NexoContent::matches(root,file);},LocalLanguage::mapLanguage);
++    bool changed=!inventoryReady || inventory.present!=next;
++    inventory.present=next;inventoryReady=true;
++    return changed;
++}
++bool Content_MapPresent(const char *map){
++    if(!inventoryReady)Content_ScanMaps(true);
++    return inventory.available(map);
++}
++#endif
+
+ struct contentPack_t // sizeof=0x9C
+ {
+@@ -65,6 +102,13 @@
+ // retail SP FUN_0044fe10
+ static bool Content_IsPackInstalled(int mask)
+ {
++#ifdef BO1_LOCAL_MODULES
++#ifdef KISAK_SP
++    return inventory.pack(mask,false);
++#else
++    return inventory.pack(mask,true);
++#endif
++#endif
+     unsigned int appId; // eax
+     const char *zone;
+
+@@ -96,7 +140,9 @@
+     case 0x20:
+         return _Dvar_RegisterBool("dlc4", 1, 0, "");
+     case 0x40:
++#ifndef BO1_LOCAL_MODULES
+         _Dvar_RegisterBool("dlc1", 1, 0, "");
++#endif
+         return _Dvar_RegisterBool("dlc5", 1, 0, "");
+     default:
+         return NULL;
+@@ -110,8 +156,15 @@
+     const char *label;
+     int i;
+
++#ifdef BO1_LOCAL_MODULES
++    const bool present=Content_IsPackInstalled(mask);
++    const auto *flag=Content_RegisterPackDvar(mask);
++    if(flag && flag->current.enabled!=present)Dvar_SetBool(flag,present);
++    if(!present)return;
++#else
+     if ( !Content_IsPackInstalled(mask) )
+         return;
++#endif
+     if ( s_contentPackCount >= (int)(sizeof(s_contentPacks) / sizeof(s_contentPacks[0])) )
+         return;
+
+@@ -119,7 +172,11 @@
+     pack->mask = mask;
+     pack->available = 1;
+     pack->enabled = 1;
++#ifdef BO1_LOCAL_MODULES
++    pack->dvar = flag;
++#else
+     pack->dvar = Content_RegisterPackDvar(mask);
++#endif
+
+     label = mask == 2 ? "ORIGINAL_MAPS" : "DLC_UNKNOWN";
+     for ( i = 1; i < 7; ++i )
+@@ -150,6 +207,9 @@
+     xblive_allmappacks = _Dvar_RegisterBool("xblive_allmappacks", 0, 0x40u, "");
+     xblive_contentpath = _Dvar_RegisterString("xblive_contentpath", "", 0x40u, "");
+
++#ifdef BO1_LOCAL_MODULES
++    Content_ScanMaps(true);
++#endif
+     Content_AddPack(4);
+     Content_AddPack(8);
+     Content_AddPack(0x10);
+@@ -157,6 +217,15 @@
+     Content_AddPack(0x40);
+ }
+
++#ifdef BO1_LOCAL_MODULES
++bool Content_RefreshMaps(){
++    if(!Content_ScanMaps(false))return false;
++    s_contentPackCount=1;
++    for(int m=4;m<=64;m*=2)Content_AddPack(m);
++    return true;
++}
++#endif
++
+ // retail SP FUN_00574510
+ int __cdecl Content_GetAvailableContentPacks()
+ {
+diff --git a/src/win32/win_content.h b/src/win32/win_content.h
+--- a/src/win32/win_content.h
++++ b/src/win32/win_content.h
+@@ -1,5 +1,9 @@
+ #pragma once
+
+ void __cdecl Content_Init();
++#ifdef BO1_LOCAL_MODULES
++bool Content_MapPresent(const char *map);
++bool Content_RefreshMaps();
++#endif
+ int __cdecl Content_GetAvailableContentPacks();
+ bool __cdecl Content_IsPackAvailable(int mask);
+diff --git a/src/win32/win_main.cpp b/src/win32/win_main.cpp
+--- a/src/win32/win_main.cpp
++++ b/src/win32/win_main.cpp
+@@ -1072,9 +1072,9 @@
+ extern "C" __declspec(dllexport) unsigned __cdecl BO1_RuntimeVersion()
+ {
+ #ifdef KISAK_MP
+-    return 0x01030C02u;
++    return 0x01040002u;
+ #else
+-    return 0x01030C01u;
++    return 0x01040001u;
+ #endif
+ }
+ extern "C" __declspec(dllexport) int __cdecl BO1_RunLocal(HINSTANCE instance, char *command, int show)

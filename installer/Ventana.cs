@@ -10,12 +10,17 @@ using System.Linq;
 [assembly:AssemblyTitle("Nexo BO1")]
 [assembly:AssemblyDescription("NEXO BO1 Setup")]
 [assembly:AssemblyProduct("Nexo BO1")]
-[assembly:AssemblyVersion("1.3.12.0")]
-[assembly:AssemblyFileVersion("1.3.12.0")]
+[assembly:AssemblyVersion("1.4.0.0")]
+[assembly:AssemblyFileVersion("1.4.0.0")]
 namespace Nexo {
 internal sealed partial class Ventana : PanelForm {
     readonly Picker choice=new Picker(true), language=new Picker(false);
-    readonly Label version,heading,locale,summary;
+    readonly Label version,heading,locale,summary,packsCount;
+    readonly TextBox packsHelp;
+    readonly Button packs;
+    bool available,hasBackup;
+    readonly System.Collections.Generic.Dictionary<string,uint> selections=
+        new System.Collections.Generic.Dictionary<string,uint>(StringComparer.OrdinalIgnoreCase);
     readonly TextBox status,detail;
     readonly Button find,browse,install,undo,close,turn;
     readonly ProgressBar progress=new ProgressBar();
@@ -25,22 +30,20 @@ internal sealed partial class Ventana : PanelForm {
     Msg headline=new Msg("Find"), notes=new Msg("Hint"), current=new Msg("Looking");
     string action="Install";
 
-    internal Ventana(bool autoScan=true):base(792,550){
+    internal Ventana(bool autoScan=true):base(876,648){
         StartPosition=FormStartPosition.CenterScreen;
         ShowInTaskbar=MinimizeBox=ShowIcon=true;
         try{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}
         catch(ArgumentException){ShowIcon=false;}
         catch(System.ComponentModel.Win32Exception){ShowIcon=false;}
-        Caption("CALL OF DUTY    /    BLACK OPS",29,15,267,24,13,Paper,true)
+        Caption("CALL OF DUTY    /    BLACK OPS",53,17,265,24,13,Paper,true)
             .TextAlign=ContentAlignment.MiddleLeft;
-        Caption("BO1",204,39,87,47,33,Amber,true).TextAlign=ContentAlignment.MiddleCenter;
-        version=Caption("",29,88,246,25,14,Muted,true);
+        Caption("BO1",205,39,106,49,33,Amber,true).TextAlign=ContentAlignment.MiddleCenter;
+        version=Caption("",31,88,246,26,14,Muted,true);
         version.TextAlign=ContentAlignment.MiddleLeft;
-        heading=Caption("",42,137,718,32,20,Paper,true);
-        heading.TextAlign=ContentAlignment.MiddleLeft;
-        locale=Caption("",587,26,173,25,14,Paper,true);
+        locale=Caption("",623,29,222,25,14,Paper,true);
         locale.TextAlign=ContentAlignment.MiddleLeft;
-        language.SetBounds(590,56,170,32);language.IntegralHeight=false;language.DropDownHeight=350;
+        language.SetBounds(626,59,218,32);language.IntegralHeight=false;language.DropDownHeight=350;
         foreach(string code in Languages.Codes)language.Items.Add(Languages.Native(code));
         language.SelectedIndex=Array.IndexOf(Languages.Codes,Languages.Code);
         language.SelectedIndexChanged+=(s,e)=>{
@@ -48,29 +51,38 @@ internal sealed partial class Ventana : PanelForm {
             Render();
         };
         Controls.Add(language);
-        choice.DropDownWidth=850;
-        choice.SetBounds(32,177,728,32);
+        Caption("01",32,148,45,30,16,Amber,true).TextAlign=ContentAlignment.MiddleLeft;
+        heading=Caption("",74,145,752,34,20,Paper,true);
+        heading.TextAlign=ContentAlignment.MiddleLeft;
+        choice.DropDownWidth=860;
+        choice.SetBounds(32,188,812,32);
         choice.SelectedIndexChanged+=(s,e)=>{if(!busy)Check();};Controls.Add(choice);
-        browse=ButtonAt("Browse",32,219,358,(s,e)=>Choose());
-        find=ButtonAt("Scan",402,219,358,(s,e)=>{
+        browse=ButtonAt("Browse",32,231,400,(s,e)=>Choose());
+        find=ButtonAt("Scan",444,231,400,(s,e)=>{
             if(searching){stop=true;ShowProgress(new Msg("Stopping"));find.Enabled=false;}
             else Scan(true);
         });
-        summary=Caption("",78,286,660,33,19,Amber,true);
+        Caption("02",32,306,45,32,16,Amber,true).TextAlign=ContentAlignment.MiddleLeft;
+        packsCount=Caption("",74,304,485,34,19,Paper,true);
+        packsCount.TextAlign=ContentAlignment.MiddleLeft;
+        packsHelp=Readout(77,342,482,48);packsHelp.TabStop=false;
+        packs=ButtonAt("Packs",584,320,260,(s,e)=>ChoosePacks());
+        packs.Enabled=false;
+        summary=Caption("",74,410,744,32,19,Amber,true);
         summary.TextAlign=ContentAlignment.MiddleLeft;
-        detail=Readout(52,328,686,44);
-        status=Readout(52,388,686,62);
+        detail=Readout(53,451,769,44);
+        status=Readout(53,503,769,48);
         if(!SystemInformation.HighContrast){
             detail.BackColor=status.BackColor=Surface;
-            status.ForeColor=Muted;
+            packsHelp.ForeColor=status.ForeColor=Muted;
         }
-        progress.SetBounds(32,454,728,4);progress.Visible=false;Controls.Add(progress);
-        undo=ButtonAt("Restore",32,484,187,(s,e)=>Perform(true));
-        turn=ButtonAt("Turn",231,484,116,(s,e)=>{
+        progress.SetBounds(32,553,812,5);progress.Visible=false;Controls.Add(progress);
+        undo=ButtonAt("Restore",32,587,182,(s,e)=>Perform(true));
+        turn=ButtonAt("Turn",226,587,133,(s,e)=>{
             using(var dialog=new TurnSettings())dialog.ShowDialog(this);
         });
-        close=ButtonAt("Close",385,484,152,(s,e)=>Close());
-        install=ButtonAt("Install",549,484,211,(s,e)=>Perform(false),true);
+        close=ButtonAt("Close",440,587,153,(s,e)=>Close());
+        install=ButtonAt("Install",605,587,239,(s,e)=>Perform(false),true);
         install.Enabled=undo.Enabled=false;
         FormClosing+=(s,e)=>{if(busy){stop=true;e.Cancel=true;}};
         var keys=new ToolTip();
@@ -133,7 +145,15 @@ internal sealed partial class Ventana : PanelForm {
         Text=T("Title");
         version.Text=new Msg("Version",typeof(Ventana).Assembly.GetName().Version.ToString(3)).ToString();
         heading.Text=T("Game");
-        language.AccessibleName=locale.Text=T("Language");
+        language.AccessibleName=locale.Text=T("PacksLanguage");
+        language.AccessibleDescription=T("Language");
+        packs.Text=T("Packs");
+        packs.Enabled=available && !busy;
+        packsCount.Text=available
+            ?new Msg("PacksCount",Packs.Count(target.Selection&target.Available),Packs.Count(target.Available)).ToString()
+            :T("Packs");
+        packs.AccessibleDescription=packsCount.Text;
+        Display(packsHelp,T("PacksHelp"));
         choice.AccessibleName=T("Exe");progress.AccessibleName=status.AccessibleName=T("Progress");
         browse.Text=T("Browse");find.Text=T(searching?"Stop":"Scan");
         undo.Text=T("Restore");close.Text=T("Close");install.Text=T(action);turn.Text=T("Turn");
@@ -141,7 +161,7 @@ internal sealed partial class Ventana : PanelForm {
         if(!SystemInformation.HighContrast)
             summary.ForeColor=Failure()?Color.FromArgb(255,144,119):
                 Verified()?Color.FromArgb(129,221,180):Amber;
-        Display(detail,notes==null?target.Root:notes.ToString());
+        Display(detail,notes==null?Path.GetDirectoryName(choice.SelectedItem as string):notes.ToString());
         Display(status,current.ToString());
         ResumeLayout();choice.Invalidate();Invalidate();
     }
@@ -153,7 +173,7 @@ internal sealed partial class Ventana : PanelForm {
     // machine-specific display font is needed for the wordmark.
     static void Wordmark(Graphics g,Color light,Color accent){
         var state=g.Save();
-        g.TranslateTransform(32,45);
+        g.TranslateTransform(34,45);
         using(var ink=new SolidBrush(light))
         using(var x=new SolidBrush(accent)){
             g.FillPolygon(ink,new Point[]{new Point(0,36),new Point(0,0),new Point(9,0),
@@ -182,7 +202,7 @@ internal sealed partial class Ventana : PanelForm {
         base.Dispose(disposing);
     }
     void Masthead(Graphics canvas){
-        int w=Px(792),h=Px(128);
+        int w=Px(876),h=Px(130);
         if(banner==null || banner.Width!=w || banner.Height!=h){
             if(banner!=null)banner.Dispose();
             banner=new Bitmap(w,h);
@@ -196,8 +216,8 @@ internal sealed partial class Ventana : PanelForm {
                 g.PixelOffsetMode=PixelOffsetMode.Half;
                 grade.SetWrapMode(WrapMode.TileFlipXY);
                 grade.SetColorMatrix(new ColorMatrix{Matrix00=1.1f,Matrix11=1.04f,Matrix22=.98f});
-                var frame=Rectangle.FromLTRB(Px(285),0,Px(595),h);
-                g.DrawImage(image,frame,544,0,714,295,GraphicsUnit.Pixel,grade);
+                var frame=Rectangle.FromLTRB(Px(271),0,Px(681),h);
+                g.DrawImage(image,frame,544,0,714,226,GraphicsUnit.Pixel,grade);
                 // Fade into a single dark surface beneath the logo and language
                 // selector. Always finish each fade inside the image bounds.
                 Color clear=Color.FromArgb(0,night);
@@ -224,22 +244,24 @@ internal sealed partial class Ventana : PanelForm {
         if(!high)Masthead(g);
         var state=g.Save();g.ScaleTransform(UiScale,UiScale);
         if(!high){
-            using(var b=new SolidBrush(Amber))g.FillRectangle(b,32,145,4,17);
-            using(var b=new SolidBrush(Surface))g.FillRectangle(b,32,276,728,182);
-            using(var b=new SolidBrush(Well))g.FillRectangle(b,0,471,792,80);
+            using(var b=new SolidBrush(Amber)){
+                for(int i=0;i<3;i++)g.FillRectangle(b,34+i*6,23,3,12);
+                g.FillRectangle(b,32,129,129,2);
+            }
+            using(var b=new SolidBrush(Surface))g.FillRectangle(b,32,399,812,158);
+            using(var b=new SolidBrush(Well))g.FillRectangle(b,0,569,876,79);
             using(var p=new Pen(Rule)){
-                g.DrawLine(p,0,128,792,128);g.DrawLine(p,0,470,792,470);
-                g.DrawLine(p,52,376,738,376);
-                g.DrawRectangle(p,32,276,727,181);
+                g.DrawLine(p,161,130,876,130);g.DrawLine(p,32,290,843,290);
+                g.DrawLine(p,0,569,876,569);g.DrawLine(p,53,494,820,494);
+                g.DrawLine(p,66,155,66,172);g.DrawLine(p,66,314,66,331);
             }
-            if(summary!=null){
-                using(var b=new SolidBrush(summary.ForeColor))g.FillRectangle(b,32,276,3,182);
-            }
+            if(summary!=null)using(var b=new SolidBrush(summary.ForeColor))
+                g.FillRectangle(b,32,399,3,158);
         }
         g.SmoothingMode=SmoothingMode.AntiAlias;
         Wordmark(g,high?ForeColor:Paper,high?ForeColor:Amber);
         if(summary!=null){
-            g.TranslateTransform(61,302);
+            g.TranslateTransform(56,427);
             using(var p=new Pen(summary.ForeColor,2f)){
                 if(busy)g.DrawArc(p,-10,-10,20,20,-95,270);
                 else{
@@ -263,9 +285,31 @@ internal sealed partial class Ventana : PanelForm {
         install.Enabled=undo.Enabled=false;
         find.Enabled=!value||searching;
     }
+    void ChoosePacks(){
+        if(busy || !available)return;
+        using(var dialog=new PackSelector(target,target.Selection)){
+            if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+            target.Selection=dialog.Mask;
+            selections[target.Exe]=dialog.Mask;
+        }
+        // A bitset and thirteen counters are enough for a new preview.
+        // No disk probes or DLL initialization on a selection change.
+        CheckedFiles(target.Pending(target.Selection),hasBackup,null);
+        Render();
+    }
     void ShowProgress(Msg message){current=message;Display(status,current.ToString());}
+    // A pack can update hundreds of small files. Keep at most one
+    // outstanding UI update rather than queuing one paint per file.
+    Msg latestProgress;
+    int posted;
     void Say(Msg message){
-        BeginInvoke(new Action(()=>{if(!searching||!stop)ShowProgress(message);}));
+        Interlocked.Exchange(ref latestProgress,message);
+        if(Interlocked.Exchange(ref posted,1)!=0)return;
+        BeginInvoke(new Action(()=>{
+            Interlocked.Exchange(ref posted,0);
+            var pending=Interlocked.Exchange(ref latestProgress,null);
+            if(busy && pending!=null && (!searching||!stop))ShowProgress(pending);
+        }));
     }
     void Work(Func<Action> job){
         Lock(true);Render();
@@ -273,13 +317,13 @@ internal sealed partial class Ventana : PanelForm {
             Action done;
             try{done=job();}catch(Exception ex){
                 var reason=Msg.Reason(ex);
-                done=()=>{current=reason;headline=new Msg("Interrupted");notes=new Msg("Retry");};
+                done=()=>{available=false;current=reason;headline=new Msg("Interrupted");notes=new Msg("Retry");};
             }
             BeginInvoke(new Action(()=>{searching=false;Lock(false);done();Render();}));
         });
     }
     void Scan(bool deep){
-        stop=false;searching=true;action="Install";
+        stop=false;searching=true;action="Install";available=false;
         current=new Msg("Looking");headline=new Msg("Find");notes=new Msg("Hint");
         var previous=choice.Items.Cast<string>().ToList();
         Work(()=>{
@@ -302,7 +346,7 @@ internal sealed partial class Ventana : PanelForm {
         try{path=GamePicker.Select(this,choice.SelectedItem as string);}
         catch(Exception ex){
             headline=new Msg("Invalid");current=Msg.Reason(ex);notes=new Msg("Hint");
-            target=null;install.Enabled=undo.Enabled=false;action="Install";Render();return;
+            target=null;available=false;install.Enabled=undo.Enabled=false;action="Install";Render();return;
         }
         if(path==null)return;
         var known=choice.Items.Cast<string>().FirstOrDefault(v=>Disco.Igual(v,path));
@@ -311,6 +355,7 @@ internal sealed partial class Ventana : PanelForm {
         else choice.SelectedItem=known??path;
     }
     void CheckedFiles(int pending,bool restore,Msg message){
+        hasBackup=restore;available=true;
         bool ready=pending==0&&!dx;
         headline=ready?new Msg("Ready"):new Msg("Pending",pending);
         notes=target.Steam?new Msg("SteamLaunch"):new Msg("Preserve",Path.GetFileName(target.Exe));
@@ -321,30 +366,42 @@ internal sealed partial class Ventana : PanelForm {
     void Check(Msg message=null){
         if(choice.SelectedItem==null)return;
         string path=choice.SelectedItem.ToString();
-        try{target=new Plan(path,Say);}
-        catch(Exception ex){
-            target=null;install.Enabled=undo.Enabled=false;action="Install";
-            headline=new Msg("Invalid");current=Msg.Reason(ex);notes=new Msg("Hint");
-            Render();return;
-        }
-        dx=false;
+        dx=false;available=false;target=null;
         current=new Msg("CheckingFiles");
         headline=new Msg("Checking",Path.GetFileName(path));notes=null;action="Install";
+        var preferred=Languages.WindowsLanguage();
         Work(()=>{
-            bool restore=target.Latest()!=null;
-            int pending;
-            try{pending=target.Check(out dx);}catch(Exception err){
+            bool restore=false,needsDx;
+            try{
+                var checkedPlan=new Plan(path,Say);
+                restore=checkedPlan.Latest()!=null;
+                try{checkedPlan.Check(out needsDx);}
+                catch(Exception err){
+                    var why=Msg.Reason(err);
+                    return ()=>{target=checkedPlan;headline=new Msg("Invalid");current=why;
+                        undo.Enabled=restore;notes=new Msg("Hint");};
+                }
+                return ()=>{
+                    target=checkedPlan;dx=needsDx;
+                    uint selection;
+                    if(!selections.TryGetValue(target.Exe,out selection))selection=target.Suggested(preferred);
+                    target.Selection=selection&target.Available;
+                    CheckedFiles(target.Pending(target.Selection),restore,message);
+                };
+            }catch(Exception err){
                 var why=Msg.Reason(err);
-                return ()=>{headline=new Msg("Invalid");current=why;undo.Enabled=restore;};
+                return ()=>{headline=new Msg("Invalid");current=why;notes=new Msg("Hint");};
             }
-            return ()=>CheckedFiles(pending,restore,message);
         });
     }
     void Perform(bool restore){
-        using(var prompt=new Confirmation(target.Launcher,restore,dx,target.Steam))
+        using(var prompt=new Confirmation(target.Launcher,restore,dx,target.Steam,Packs.Count(target.Selection&target.Available)))
             if(prompt.ShowDialog(this)!=DialogResult.OK)return;
         current=new Msg("Preparing");
-        Work(()=>{var msg=target.Run(restore,dx);return ()=>Check(msg);});
+        Work(()=>{var msg=target.Run(restore,dx);return ()=>{
+            if(restore)selections.Remove(target.Exe);
+            Check(msg);
+        };});
     }
     [STAThread]static void Main(){
         try{Disco.RestrictDllSearch();}

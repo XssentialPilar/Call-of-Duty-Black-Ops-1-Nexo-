@@ -109,7 +109,14 @@ static void privateJoin(){
     service(1);
     const NexoLan::Endpoint remote{host.ip+1,host.port};
     assert(live(remote.ip) && peers[1] && !peers[1]->agent && peers[1]->relayOnly);
-    established(remote);
+    const auto instance=generation(remote);
+    assert(instance && !generation({remote.ip,1}));
+    assert(!established(remote,0) && !established(remote,instance+1));
+    retire(remote,instance+1);
+    service(1);
+    assert(!bindKey(remote,root.data(),root.size(),instance+1));
+    assert(!send(remote,root.data(),root.size(),instance+1));
+    assert(generation(remote)==instance && established(remote,instance));
     assert(!peers[1]->paths.account && !peers[1]->paths.created);
     assert(routesInUse().web==1 && routesInUse().turn==0 && routesInUse().direct==0);
     Byte record[32]={23,0xfe,0xfd};
@@ -123,7 +130,13 @@ static void privateJoin(){
     hostPipe->online=false;
     assert(!roomCode() && !renewRoom() && !send(remote,record,sizeof record));
     hostPipe->online=true;
+    const NexoLan::Endpoint other{host.ip+2,host.port};
+    if(NexoLan::seats>2){
+        peers[2]=std::make_unique<LinkIce>();members[2].admitted=true;liveMask.fetch_or(4);
+        assert(generation(other) && generation(other)!=instance);
+    }
     assert(setUnlimited(true) && renewRoom() && roomCode() && url!=roomCode());
+    assert(generation(remote)==instance && !generation(other) && !live(other.ip));
     assert(live(remote.ip) && !shared.listener->agent && !shared.discovery);
     url=roomCode();
     reset();
@@ -144,6 +157,31 @@ static void privateJoin(){
     assert(!joinRoom(link,true) && linkIssue()==LinkIssue::Privacy && !pending);
     setBridgeOnly(false);
     std::puts("Bridge-only MP/ZM fixture PASS");
+}
+static void candidatePrivacy(){
+    using namespace NexoLan::Ice;
+    const char *description=
+        "a=ice-ufrag:brg1\r\na=ice-pwd:0000000000000000000000\r\n"
+        "a=candidate:1 1 UDP 1 10.1.2.3 3111 typ host\r\n"
+        "a=candidate:2 1 UDP 1 172.16.0.2 3111 typ host\r\n"
+        "a=candidate:3 1 UDP 1 fd12::1 3111 typ host\r\n"
+        "a=candidate:4 1 UDP 1 100.64.5.1 3111 typ host\r\n"
+        "a=candidate:5 1 UDP 1 1.1.1.1 3111 typ host\r\n"
+        "a=candidate:6 1 UDP 1 8.8.8.8 4312 typ srflx\r\n"
+        "a=candidate:7 1 UDP 1 2606:4700::12ff:fe56:7890 3111 typ host\r\n"
+        "a=candidate:8 1 UDP 1 2606:4700::1111 3111 typ host\r\n";
+    Secret key{1};Byte id[12]{4};Code data;unsigned len=0;
+    for(bool offer:{true,false})for(bool limited:{true,false}){
+        assert(encode(description,offer,id,key,data.bytes,len,limited));
+        char sdp[JUICE_MAX_SDP_STRING_LEN]{};
+        assert(decode(data.bytes,len,offer,id,key,sdp));
+        assert(std::strstr(sdp,"8.8.8.8 4312") && std::strstr(sdp,"2606:4700::1111 "));
+        assert(!std::strstr(sdp,"100.64.5.1"));
+        if(limited)assert(data.bytes[2]==2 && !std::strstr(sdp,"1.1.1.1") &&
+            !std::strstr(sdp,"fd12:") && !std::strstr(sdp,"10.1.") && !std::strstr(sdp,"ff:fe"));
+        else assert(std::strstr(sdp,"10.1.") && std::strstr(sdp,"172.16."));
+    }
+    std::puts("PASS minimum Internet candidates, public IPv4/IPv6, private LAN fallback");
 }
 static void invitationContract(){
     using namespace NexoLan::Ice;
@@ -166,7 +204,7 @@ static void invitationContract(){
         assert(!joinRoom(text.c_str(),false) && !pending && !sharedGuest() && !active());
     };
     const auto tail=url.substr(sizeof(NexoVersion::scheme)-1);
-    for(auto prefix:{"nexo://","nexo-bo1-1.3.11://","nexo-bo1-1.3.13://"}){
+    for(auto prefix:{"nexo://","nexo-bo1-1.3.11://","nexo-bo1-1.3.12://","nexo-bo1-1.3.13://","nexo-bo1-1.4.1://"}){
         rejectRoom(prefix+tail);
         assert(linkIssue()==LinkIssue::Version);
     }
@@ -233,11 +271,21 @@ int main(){
     while(q.pop()){}
     assert(q.lanes[Web].signals==0);
     unsigned char hello[120]{};
-    std::memcpy(hello,"T5P1NXD2",8);
+    hello[8]=NexoLan::seats;
+    for(auto previous:{"T5P1NXD2","T5P1NXD3","T5P1NXJ3"}){
+        std::memcpy(hello,previous,8);
+        for(auto release:{0x01030c00u,NexoVersion::release}){
+            NexoLan::putRoomInt(hello+52,release);
+            q.push(hello,sizeof hello,Primary,false,0);
+            assert(!q.used);
+        }
+    }
+    std::memcpy(hello,NexoVersion::hello,8);
+    hello[8]=NexoLan::limit(!NexoLan::zombies);
     q.push(hello,sizeof hello,Primary,false,0);
     assert(!q.used);
-    std::memcpy(hello,NexoVersion::hello,8);
-    for(auto wrong:{0u,NexoVersion::release-256u,NexoVersion::release+256u}){
+    hello[8]=NexoLan::seats;
+    for(auto wrong:{0u,0x01030c00u,NexoVersion::release-256u,NexoVersion::release+256u}){
         NexoLan::putRoomInt(hello+52,wrong);
         q.push(hello,sizeof hello,Primary,false,0);
         assert(!q.used);
@@ -247,6 +295,7 @@ int main(){
     std::memcpy(hello,NexoVersion::exchange,8);
     q.push(hello,sizeof hello,Alternate,false,1);
     assert(q.used==2 && q.pop()->path==Primary && q.pop()->path==Alternate);
+    candidatePrivacy();
     invitationContract();
     bridgeIngress();
     sharedJoin();

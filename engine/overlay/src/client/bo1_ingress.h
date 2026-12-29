@@ -64,8 +64,15 @@ class PeerTraffic {
     Bucket<48,24> negotiation;
     Bucket<1200,256> packets;
     Bucket<4*1024*1024,512*1024> bytes;
+    // These sublimits apply only after DTLS authentication. The lobby's
+    // fast join uses three queries in quick succession and up to five
+    // retries/s. Card transfers send at most one image per 80 ms.
+    Bucket<8,8> rosters;
+    Bucket<20,20> cosmetics;
 public:
     bool pending(uint32_t now){return negotiation.take(now);}
+    bool roster(uint32_t now){return rosters.take(now);}
+    bool cosmetic(uint32_t now){return cosmetics.take(now);}
     bool established(uint32_t now,uint32_t size){
         if(!size || !packets.has(now) || !bytes.take(now,size))return false;
         return packets.take(now);

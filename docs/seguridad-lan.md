@@ -1,14 +1,14 @@
-# Seguridad de LAN Party en NEXO BO1 1.3.12
+# Seguridad de LAN Party en NEXO BO1 1.4.0
 
 ## Antes de jugar
 
-Instala **NEXO BO1 1.3.12 en todas las PC**. Todos deben elegir el mismo modo, Multijugador (MP) o Zombis (ZM), y tener el mapa de la partida. El buscador descarta los anuncios de otras versiones. **Unirse por IP** omite la búsqueda y mantiene los mismos controles de versión, modo y acceso. Si el anfitrión no responde, comprueba primero estos datos y que ambos equipos estén en la misma subred.
+Instala **NEXO BO1 1.4.0 en todas las PC**. Todos deben elegir el mismo modo, Multijugador (MP) o Zombis (ZM), y tener el mapa de la partida. El buscador descarta los anuncios de otras versiones. **Unirse por IP** omite la búsqueda y mantiene los mismos controles de versión, modo y acceso. Si el anfitrión no responde, comprueba primero estos datos y que ambos equipos estén en la misma subred.
 
 El [directorio LAN](../engine/overlay/src/client/bo1_lan.cpp) usa IPv4 local. Ethernet y Wi-Fi pueden compartir subred. El aislamiento de clientes en una red de invitados puede impedir la comunicación incluso por IP. Mantén activo el firewall y revisa el permiso del juego para la red privada.
 
 | Opción | Efecto |
 | --- | --- |
-| Sala anunciada | El anfitrión envía una etiqueta, versión, mapa, modo, ocupación y puerto de juego en claro al grupo multicast `239.255.42.51`, puerto UDP `47741`. |
+| Sala anunciada | El anfitrión envía una etiqueta, versión, mapa, modo, ocupación y puerto de juego en claro al grupo multicast `239.255.42.52`, puerto UDP `47742`. |
 | Sala sin listar | El anfitrión omite el anuncio. Un equipo de la subred que conozca la dirección y el puerto aún puede solicitar acceso. |
 | Sin contraseña | Cada invitado establece su propio canal cifrado con el anfitrión. Los datos iniciales son públicos. La sala abierta carece de una prueba de identidad del anfitrión o del invitado. |
 | Con contraseña | Las partes deben demostrar que conocen el secreto compartido. Quien lo conoce puede tomar un alias o crear otra sala. Usa una contraseña larga y exclusiva y compártela por un canal de confianza. |
@@ -20,22 +20,24 @@ Los alias, las tarjetas de jugador de MP y las partidas viajan dentro del canal 
 
 ## Cómo se verifica la versión
 
-La [versión de red](../engine/overlay/src/client/bo1_network_version.h) de esta edición es `0x01030C00`. El número de protocolo del motor, `1044`, es común a varias versiones y por sí solo resulta insuficiente. El cliente y el anfitrión exigen una coincidencia exacta en estas etapas. Las posiciones cuentan desde cero y los enteros de red se envían con el byte más significativo primero.
+La [versión de red](../engine/overlay/src/client/bo1_network_version.h) de esta edición es `0x01040000`. El número de protocolo del motor, `1044`, es común a varias versiones y por sí solo resulta insuficiente. El cliente y el anfitrión exigen una coincidencia exacta en estas etapas. Las posiciones cuentan desde cero y los enteros de red se envían con el byte más significativo primero.
 
-| Etapa | Formato de 1.3.12 | Control de versión |
+| Etapa | Formato de 1.4.0 | Control de versión |
 | --- | --- | --- |
-| Descubrimiento | `NXL1`, 89 bytes, formato 3 en el byte 4 | Bytes 85–88 |
-| Saludo por el puerto UDP del juego | `T5P1NXD3`, 120 bytes, mensajes `Query`, `Offer` y `Confirm` | Bytes 52–55. En LAN los bytes 56–83 van en cero. |
-| Intercambio de claves | `T5P1NXJ3`, dos rondas y cuatro mensajes | La derivación incluye la versión del saludo y el contexto de 1.3.12. |
-| Sala y controles de MP | `T5P1NXLR`, 509 bytes antes del cifrado, formato 2 en el byte 8 | Bytes 505–508. Cada lista de jugadores también incluye un anuncio con su propia versión. |
+| Descubrimiento | `NXL1`, 89 bytes, formato 4 en el byte 4 | Bytes 85–88 |
+| Saludo por el puerto UDP del juego | `T5P1NXD4`, 120 bytes, mensajes `Query`, `Offer` y `Confirm` | Bytes 52–55. En LAN los bytes 56–83 van en cero. |
+| Intercambio de claves | `T5P1NXJ4`, dos rondas y cuatro mensajes | La derivación incluye la versión del saludo y el contexto de 1.4.0. |
+| Sala y controles de MP | `T5P1NXLR`, 509 bytes antes del cifrado, formato 3 en el byte 8 | Bytes 505–508. Cada lista de jugadores también incluye un anuncio con su propia versión. |
 
-Las versiones anteriores utilizaban anuncios de 85 bytes y tramas de sala de 501 bytes. Un saludo incompatible se descarta sin habilitar el canal de juego. La comprobación de versión separa protocolos incompatibles. No comprueba la integridad del ejecutable remoto.
+La edición 1.4.0 separa el descubrimiento LAN y también los pases locales de acceso. En Online el puente deriva el identificador de la ruta de la versión, el modo y la sala. Las rutas de MP y Zombis usan prefijos distintos, `nx4m` y `nx4z`, y se comprueba el formato `NX4`. No hay negociación para volver a la versión de red anterior.
+
+El formato y la longitud de una trama pueden coincidir con los de una edición anterior. También se verifica el identificador de la versión. Un saludo incompatible se descarta sin habilitar el canal de juego. La comprobación de versión separa protocolos incompatibles. No comprueba la integridad del ejecutable remoto.
 
 ## Canal entre el invitado y el anfitrión
 
 1. **Saludo.** El [transporte](../engine/overlay/src/client/bo1_secure.cpp) comprueba el modo, la versión y el destino. El invitado genera un valor aleatorio de 16 bytes. La oferta incluye la sal pública de la sala, también de 16 bytes. El anfitrión exige la devolución de una cookie HMAC-SHA256 vinculada a la oferta, la IP y el puerto de origen antes de reservar una negociación. Su validez es de 30 segundos.
-2. **Entrada de la negociación.** En una sala abierta se forma con `Nexo BO1 Open 2`, el terminador y la sal. Con contraseña, Windows CNG ejecuta PBKDF2-HMAC-SHA256 con 600 000 iteraciones y la sal de la sala para obtener 32 bytes. El transporte admite hasta 1 MiB de entrada sin contar el terminador. La contraseña y su derivación local quedan fuera del saludo.
-3. **Clave por conexión.** [J-PAKE sobre P-256 con SHA-256](../engine/overlay/src/client/bo1_pake.h) produce un secreto compartido. HKDF-SHA384 deriva una PSK temporal de 256 bits. Usa como sal los primeros 84 bytes de `Confirm`, que incluyen la versión y excluyen el tiempo de emisión y la cookie. El campo `info` vale `NEXO-BO1/1.3.12/DTLS1.2/PSK-AES256-GCM-SHA384`. La identidad PSK es `NEXO-BO1/1.3.12/DTLS`. Ambas cadenas identifican el protocolo y son públicas.
+2. **Entrada de la negociación.** En una sala abierta se forma con `Nexo BO1 Open 2`, el terminador y la sal. Con contraseña, Windows CNG ejecuta PBKDF2-HMAC-SHA256 con 600 000 iteraciones y la sal de la sala para obtener 32 bytes. El transporte admite hasta 1 MiB de entrada sin contar el terminador. La contraseña y su derivación local quedan fuera del saludo. Al cerrar el editor antes de crear una sala, [Windows protege la copia temporal en memoria](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectmemory) para este proceso. El juego necesita el texto al editarlo y durante la derivación. Quien controle el proceso todavía puede acceder a él.
+3. **Clave por conexión.** [J-PAKE sobre P-256 con SHA-256](../engine/overlay/src/client/bo1_pake.h) produce un secreto compartido. HKDF-SHA384 deriva una PSK temporal de 256 bits. Usa como sal los primeros 84 bytes de `Confirm`, que incluyen la versión y excluyen el tiempo de emisión y la cookie. El campo `info` vale `NEXO-BO1/1.4.0/DTLS1.2/PSK-AES256-GCM-SHA384`. La identidad PSK es `NEXO-BO1/1.4.0/DTLS`. Ambas cadenas identifican el protocolo y son públicas.
 4. **Confirmación.** El [adaptador DTLS](../engine/overlay/src/client/bo1_dtls.cpp) acepta únicamente [DTLS 1.2](https://www.rfc-editor.org/rfc/rfc6347.html) con [`TLS_PSK_WITH_AES_256_GCM_SHA384`, código `0x00A9` o 169](https://www.rfc-editor.org/rfc/rfc5487.html#section-2). Mbed TLS procesa su cookie y los mensajes `Finished`. El adaptador comprueba el perfil negociado antes de admitir datos de sala o partida. Activa la protección contra repeticiones y desactiva la renegociación y los tickets de sesión. Si falla la negociación, se cancela el acceso sin pasar a juego en claro.
 
 La compilación Win32 integra Mbed TLS 4.1.2 y TF-PSA-Crypto 1.1.2. El [preparador del SDK](../tools/prepare_dtls.py) verifica el archivo de distribución. El adaptador comprueba ambas versiones al compilar y al inicializar las bibliotecas.
@@ -70,8 +72,9 @@ El adaptador fija una MTU de 1 472 bytes durante la negociación DTLS. Después 
 
 ## Cómo comprobarlo
 
+- [Comparación con 1.3.12](../tools/qa/validate_release_isolation.py) en ambos sentidos con controles de la misma versión en los dos modos.
 - [Pruebas de versión](../tools/tests/lan_version.cpp) para anuncios, consultas por IP, respuestas de sala, controles y tarjetas en MP y ZM según corresponda.
 - [Pruebas de sala y retorno](../tools/tests/lan.cpp) y [pruebas de tiempos](../tools/tests/lan_timing.cpp) para ocupación, acceso, caducidad y reintentos.
 - [Prueba Win32 del transporte](../tools/qa/validate_secure_lan.py) y [guía de compilación](build.md#compile-the-modules) para comprobar el canal entre procesos locales. Para evaluar la red física, repite la partida en dos PC distintas.
 
-[Volver a la guía en español](guia-1.3.12.md)
+[Pruebas y límites de esta compilación](validacion-1.4.0.md)

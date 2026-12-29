@@ -14,6 +14,7 @@ struct Icon {
 static Icon icons[tiles];
 static void clearHD();
 void release() {
+    NexoType::release();
     clearHD();
     for (auto &i:icons) {
         if (i.texture) i.texture->Release();

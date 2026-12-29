@@ -24,7 +24,15 @@ static bool storeValue(const char *key,const char *value){
 }
 static bool privateOnline(){
     char ini[MAX_PATH];
-    return path(ini) && GetPrivateProfileIntA("Profiles","BridgeOnly",0,ini)!=0;
+    // A new player gets automatic routing. Do not treat an inaccessible
+    // profile or a damaged preference as permission to expose a direct IP.
+    if(!path(ini))return true;
+    HANDLE file=CreateFileA(ini,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE)return GetLastError()!=ERROR_FILE_NOT_FOUND;
+    char value[16]{};
+    GetPrivateProfileStringA("Profiles","BridgeOnly","0",value,sizeof value,ini);
+    CloseHandle(file);
+    return strcmp(value,"0")!=0;
 }
 static bool savesNames(){
     char ini[MAX_PATH];

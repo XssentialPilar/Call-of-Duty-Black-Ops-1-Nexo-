@@ -100,26 +100,23 @@ static const char *frontTitle(int index,int port) {
         if(Named(name,"DS4 Adapter"))return "DUALSHOCK 4  /  USB";
         if(Named(name,"Classic PS"))return "CLASSIC PS";
         if(Named(name,"Steam Input"))return "STEAM INPUT";
-        if(Named(name,"Xbox compatible"))return "XBOX COMPATIBLE";
+        if(Named(name,"Xbox compatible"))return LocalLanguage::menu("XBOX COMPATIBLE");
         if(Named(name,"Xbox Elite 2"))return "XBOX ELITE SERIES 2";
         if(Named(name,"Xbox Elite"))return "XBOX ELITE";
         if(Named(name,"Xbox Adaptive"))return "XBOX ADAPTIVE";
         if(Named(name,"Xbox One S"))return "XBOX ONE S";
         if(Named(name,"Joy-Con L") || Named(name,"Joy-Con R") ||
-           Named(name,"Joy-Con 2 L") || Named(name,"Joy-Con 2 R"))return "PAIR BOTH JOY-CON";
-        if(Named(name,"Controller") && index==0)return "STANDARD LAYOUT";
+           Named(name,"Joy-Con 2 L") || Named(name,"Joy-Con 2 R"))return LocalLanguage::menu("PAIR BOTH JOY-CON");
+        if(Named(name,"Controller") && index==0)return LocalLanguage::menu("STANDARD LAYOUT");
     }
     return fronts[index].title;
 }
-static void frontCaption(float x,float y,const char *title,float scale,bool right=false){
-    auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale);
-    if(!font)return;
-    float width=float(UI_TextWidth(title,0,font,scale));
-    write(x-(right?width:width*.5f),y,title,scale,false,true);
+static void frontCaption(float x,float y,const char *title,float scale,bool right=false,float span=510.f){
+    const float a=right?x-span:x-.5f*span;
+    cellText(a,a+span,y,title,scale,false,true,right?1.f:.5f);
 }
 static const char *guideRowTitle(const itemDef_s *item){
-    const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH && !Dvar_GetBool("loc_forceEnglish");
-    if(Named(item->window.name,"bo1_pad_layout"))return es?"ESQUEMA DEL MANDO":"CONTROLLER LAYOUT";
+    if(Named(item->window.name,"bo1_pad_layout"))return LocalLanguage::menu("CONTROLLER LAYOUT");
     return nullptr;
 }
 static bool guideMenu() {
@@ -199,7 +196,7 @@ static bool guideKey(int k,int down){
     return true;
 }
 static const char *actionTitle(const char *cmd) {
-    if(!cmd || !*cmd)return "Unassigned";
+    if(!cmd || !*cmd)return LocalLanguage::menu("Unassigned");
     static constexpr const char *titles[][2]={
         {"+gostand","Jump"},{"+stance","Stance"},{"+usereload","Use / Reload"},
         {"weapnext","Switch"},{"+scores","Scores"},{"togglemenu","Menu"},
@@ -207,8 +204,8 @@ static const char *actionTitle(const char *cmd) {
         {"+toggleads_throw","Toggle aim"},{"+attack","Fire"},{"+breath_sprint","Sprint"},
         {"+melee","Melee"},{"+actionslot 1","Slot 1"},{"+actionslot 2","Slot 2"},
         {"+actionslot 3","Slot 3"},{"+actionslot 4","Slot 4"}};
-    for(const auto &s:titles) if(match(cmd,s[0]))return s[1];
-    return "Custom";
+    for(const auto &s:titles) if(match(cmd,s[0]))return LocalLanguage::menu(s[1]);
+    return LocalLanguage::menu("Custom");
 }
 // Read focus from the native choice, including keyboard and D-pad focus.
 // The high-resolution front and the legend are one composition for all pads.
@@ -240,13 +237,13 @@ static void inlineDiagram(int source){
             const char *up=inverted?"Look down":"Look up",*down=inverted?"Look up":"Look down";
             char icon[12];buttonLabel(model,side?11:10,icon);
             write(x,78,icon,.39f);
-            write(x+25,76,side?"RIGHT STICK":"LEFT STICK",.29f,false,true);
+            cellText(x+25,x+142,76,LocalLanguage::menu(side?"RIGHT STICK":"LEFT STICK"),.29f,false,true);
             box(x,83,142,1,.45f,.75f);
             const char *dirs[]={"UP","DOWN","LEFT / RIGHT"};
             const char *desc[]={move?"Forward":up,move?"Back":down,strafe?"Strafe":"Turn"};
             for(int j=0;j<3;++j){
-                write(x,104+21.f*j,dirs[j],.24f,false,true);
-                write(x+65,104+21.f*j,desc[j],.27f);
+                cellText(x,x+62,104+21.f*j,LocalLanguage::menu(dirs[j]),.24f,false,true);
+                cellText(x+67,x+142,104+21.f*j,LocalLanguage::menu(desc[j]),.27f);
             }
         }else{
             constexpr int ids[2][8]={{6,8,10,4,12,13,14,15},{7,9,11,5,3,1,0,2}};
@@ -255,41 +252,37 @@ static void inlineDiagram(int source){
                 const float y=57.f+j*17.f;
                 char icon[12];buttonLabel(model,key,icon);
                 write(x,y+2,icon,.34f);
-                write(x+26,y,actionTitle(Key_GetBinding(0,buttons[key],0)),.27f);
+                cellText(x+26,x+142,y,actionTitle(Key_GetBinding(0,buttons[key],0)),.27f);
             }
         }
     }
 }
 namespace GuideHud {
 static void caption(float x,float baseline,float width,const char *s,float scale,bool selected=false){
-    auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale);
-    if(!font)return;
-    const float measured=float(UI_TextWidth(s,256,font,scale));
-    if(measured>width)scale*=width/measured;
-    write(x-.5f*UI_TextWidth(s,256,font,scale),baseline,s,scale,selected);
+    cellText(x-width*.5f,x+width*.5f,baseline,s,scale,selected,false,.5f);
 }
 static void choice(float x,float w,const char *key,const char *text,bool selected){
     box(x,top,w,height,1.f,selected?.94f:.14f);
     caption(x+w*.5f,top+17,w-12,va("%s   %s",key,text),.285f,selected);
 }
-static void draw(int source,int port,bool es){
+static void draw(int source,int port){
     box(left,top,manual-left-gap,height,1.f,.105f);
     caption((left+manual-gap)*.5f,top+17,manual-left-12,
-            es?"HUD DE BOTONES":"BUTTON HUD",.285f);
+            LocalLanguage::menu("BUTTON HUD"),.285f);
     if(source<0){
         box(manual,top,right-manual,height,1.f,.105f);
         caption((manual+right)*.5f,top+17,right-manual-12,
-                es?"Conecta un mando y pulsa un boton.":"Connect a controller and press a button.",.28f);
+                LocalLanguage::menu("Connect a controller and press a button."),.28f);
         return;
     }
     const int saved=promptPrefs().page[source];
     char apply[12]="Enter",reset[12]="F4";
     if(port==source){label(source,0,apply);label(source,9,reset);}
     choice(manual,automatic-manual-gap,apply,
-           guideSaveError?(es?"Error al guardar":"Save failed"):
-           saved==guideIndex?"MANUAL":(es?"MANUAL   /   Usar este modelo":"MANUAL   /   Use this model"),
+           guideSaveError?LocalLanguage::menu("Save failed"):
+           saved==guideIndex?LocalLanguage::menu("MANUAL"):va("%s   /   %s",LocalLanguage::menu("MANUAL"),LocalLanguage::menu("Use this model")),
            saved==guideIndex && !guideSaveError);
-    choice(automatic,right-automatic,reset,"AUTO",saved<0);
+    choice(automatic,right-automatic,reset,LocalLanguage::menu("AUTO"),saved<0);
 }
 }
 static void drawGuide(){
@@ -304,7 +297,6 @@ static void drawGuide(){
     if(!guideTarget(source))guidePageFor(source);
     PanelCanvas fitted;
     const Family guideModel=fronts[guideIndex].family;
-    const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH && !Dvar_GetBool("loc_forceEnglish");
     box(-289,-193,578,386,1.f,.045f);
     for(int i=0;i<4;++i){
         const float x=-276.f+i*138.f;
@@ -314,12 +306,12 @@ static void drawGuide(){
         if(font)write(x+68.5f-.5f*UI_TextWidth(padBrands[i],0,font,.295f),-134,padBrands[i],.295f,hot);
     }
     box(-276,131,552,1,.48f,.6f);
-    write(-268,-164,es?"ESQUEMA DEL MANDO":"CONTROLLER LAYOUT",.47f);
+    cellText(-268,source>=0?-72.f:72.f,-164,LocalLanguage::menu("CONTROLLER LAYOUT"),.47f);
     if(source>=0){
-        const char *state=guideIndex!=guideSource?(es?"VISTA PREVIA":"PREVIEW"):promptPrefs().page[source]<0?"AUTO":"MANUAL";
-        frontCaption(0,-165,va(es?"MANDO %d   /   %s":"PAD %d   /   %s",source+1,state),.255f);
+        const char *state=guideIndex!=guideSource?"PREVIEW":promptPrefs().page[source]<0?"AUTO":"MANUAL";
+        frontCaption(0,-165,va("%s %d   /   %s",LocalLanguage::menu("PAD"),source+1,LocalLanguage::menu(state)),.255f,false,128.f);
     }
-    frontCaption(266,-164,frontTitle(guideIndex,source),.36f,true);
+    frontCaption(266,-164,frontTitle(guideIndex,source),.36f,true,186.f);
     if(guideMore && guideModel>=SwitchPro){
         constexpr const char *extras[][8]={
             {"Home","Capture","Left","Right","ZL","ZR","Plus","Minus"},
@@ -333,17 +325,17 @@ static void drawGuide(){
             {"L4","R4","L5","R5","Left click","Right click","Quick access","Steam"}
         };
         box(-130,-108,260,190,.95f,.09f);
-        frontCaption(0,-86,"HARDWARE KEYS",.30f);
+        frontCaption(0,-86,LocalLanguage::menu("HARDWARE KEYS"),.30f,false,245.f);
         for(int i=0;i<8;++i){
             const float x=i%2?6.f:-120.f,y=-54+29.f*(i/2);
             char icon[12];buttonLabel(guideModel,24+i,icon);
-            write(x,y,icon,.39f);write(x+25,y-2,extras[guideModel-SwitchPro][i],.264f);
+            write(x,y,icon,.39f);cellText(x+25,x+114,y-2,LocalLanguage::menu(extras[guideModel-SwitchPro][i]),.264f);
         }
-        frontCaption(0,65,twinPads(guideModel)?"PAD CLICKS  /  L3 + R3":joyPair(guideModel)?"USE BOTH JOY-CON":"SYSTEM KEYS DEPEND ON DRIVER",.228f);
+        frontCaption(0,65,LocalLanguage::menu(twinPads(guideModel)?"PAD CLICKS  /  L3 + R3":joyPair(guideModel)?"USE BOTH JOY-CON":"SYSTEM KEYS DEPEND ON DRIVER"),.228f,false,246.f);
     }else frontPicture(guideIndex,0,-11,266);
     if(guideIndex==guideSource && motionState(source)>=0){
         char key[12]="F5";if(port>=0)label(port,11,key);
-        frontCaption(0,99,va("%s   GYRO ON LEFT TRIGGER   /   %s",key,motionState(source)?"ON":"OFF"),.25f);
+        frontCaption(0,99,va("%s   %s   /   %s",key,LocalLanguage::menu("GYRO ON LEFT TRIGGER"),LocalLanguage::menu(motionState(source)?"ON":"OFF")),.25f,false,264.f);
     }
     if(guideModel>=SwitchPro){
         const int count=rearKeys(guideModel);
@@ -352,11 +344,11 @@ static void drawGuide(){
                 const float x=(j-count*.5f)*125.f;
                 char icon[12];buttonLabel(guideModel,24+j,icon);
                 write(x,119,icon,.385f);
-                write(x+26,117,actionTitle(Key_GetBinding(0,buttons[rearAlias[j]],0)),.275f,false,true);
+                cellText(x+26,x+120,117,actionTitle(Key_GetBinding(0,buttons[rearAlias[j]],0)),.275f,false,true);
             }
         }else{
             const char *hint=guideModel==WiiUGamePad ? "GAMEPAD ADAPTER REQUIRED" : "B  /  SELECT       A  /  BACK";
-            frontCaption(0,117,hint,.26f);
+            frontCaption(0,117,LocalLanguage::menu(hint),.26f);
         }
     }
     if(fronts[guideIndex].chart==5){
@@ -375,34 +367,35 @@ static void drawGuide(){
         char icon[12]{};
         buttonLabel(guideModel,j,icon);
         write(x,y,icon,.43f);
-        write(x+29,y-2,actionTitle(Key_GetBinding(0,buttons[j],0)),.31f);
+        cellText(x+29,x+128,y-2,actionTitle(Key_GetBinding(0,buttons[j],0)),.31f);
     }
     constexpr float navScale=.30f,navBaseline=154.f,edge=265.f;
     if(auto *font=UI_GetFontHandle(&scrPlaceFull,0,navScale)){
-        char prev[48],next[48];
-        strcpy_s(prev,es?"Anterior":"Previous");
-        strcpy_s(next,es?"Siguiente":"Next");
+        const char *earlier=LocalLanguage::menu("Previous"),*later=LocalLanguage::menu("Next");
+        char prev[192],next[192];
+        snprintf(prev,sizeof prev,"%s",earlier);
+        snprintf(next,sizeof next,"%s",later);
         float inset=0.f;
         if(port>=0){
             // Retain the actual D-pad prompts on the active controller.
             char l[12],r[12];label(port,14,l);label(port,15,r);
-            snprintf(prev,sizeof prev,es?"%s   Anterior":"%s   Previous",l);
-            snprintf(next,sizeof next,es?"Siguiente   %s":"Next   %s",r);
+            snprintf(prev,sizeof prev,"%s   %s",l,earlier);
+            snprintf(next,sizeof next,"%s   %s",later,r);
         }else{
             const float color[]={1,1,1,1};
             inset=float(UI_TextHeight(font,navScale));
             NexoArrows::pair(-edge+inset,edge-inset,navBaseline-inset*.5f,inset,color);
         }
-        write(-edge+inset,navBaseline,prev,navScale);
-        write(edge-inset-UI_TextWidth(next,256,font,navScale),navBaseline,next,navScale);
+        cellText(-edge+inset,-152,navBaseline,prev,navScale);
+        cellText(152,edge-inset,navBaseline,next,navScale,false,false,1.f);
     }
     char back[12]="Esc",more[12]="F2";
     if(port>=0){label(port,1,back);label(port,2,more);}
     const bool extras=guideModel>=SwitchPro;
-    GuideHud::caption(extras?75.f:0.f,navBaseline,142,va(es?"%s   Volver":"%s   Back",back),navScale);
+    GuideHud::caption(extras?75.f:0.f,navBaseline,142,va("%s   %s",back,LocalLanguage::menu("Close")),navScale);
     if(extras){
-        const char *action=guideMore?(es?"Vista frontal":"Front view"):(es?"Botones extra":"Extra buttons");
+        const char *action=LocalLanguage::menu(guideMore?"Front view":"Extra buttons");
         GuideHud::caption(-75,navBaseline,142,va("%s   %s",more,action),navScale);
     }
-    GuideHud::draw(source,port,es);
+    GuideHud::draw(source,port);
 }

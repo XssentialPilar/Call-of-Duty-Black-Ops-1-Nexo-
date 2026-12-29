@@ -255,10 +255,28 @@ internal static class Disco {
     delegate bool SystemSearch(uint flags);
     [UnmanagedFunctionPointer(CallingConvention.Winapi,CharSet=CharSet.Unicode,SetLastError=true)]
     delegate bool LegacySearch(string directory);
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate bool SetPolicy(int policy,ref uint flags,uint size);
+    // Match the host's best-effort policies where supported. Older systems
+    // can lack the export, the policy or just the PreferSystem32Images bit.
+    static void RestrictImageLoads(){
+        var address=KernelAddress("SetProcessMitigationPolicy");
+        if(address==IntPtr.Zero)return;
+        var apply=(SetPolicy)Marshal.GetDelegateForFunctionPointer(address,typeof(SetPolicy));
+        const int extensionPoints=6,imageLoad=10;
+        const uint noRemote=1,noLowIntegrity=2,preferSystem=4;
+        uint disabled=1,images=noRemote|noLowIntegrity|preferSystem;
+        apply(extensionPoints,ref disabled,sizeof(uint));
+        if(!apply(imageLoad,ref images,sizeof(uint))){
+            images=noRemote|noLowIntegrity;
+            apply(imageLoad,ref images,sizeof(uint));
+        }
+    }
     // Only the setup process is affected. Its resources are embedded and it
     // has no native dependencies outside Windows. Older systems can still
     // browse and restore with the working directory removed from DLL search.
     internal static void RestrictDllSearch(){
+        RestrictImageLoads();
         var address=KernelAddress("SetDefaultDllDirectories");
         if(address!=IntPtr.Zero){
             var configure=(SystemSearch)Marshal.GetDelegateForFunctionPointer(address,typeof(SystemSearch));

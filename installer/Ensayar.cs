@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Collections.Generic;
 using System.Windows.Forms;
 using System.Drawing;
+using System.Runtime.InteropServices;
 namespace Nexo{
 internal class Ensayar {
     static void Assert(bool ok,string reason){if(!ok)throw new Exception(reason);Console.WriteLine("OK "+reason);}
@@ -16,7 +17,11 @@ internal class Ensayar {
                 VerifyPackage();
                 return 0;
             }
-            if(args.Length!=0)throw new ArgumentException("Expected --verify-package or no arguments");
+            if(args.Length==1 && args[0]=="--verify-retail"){
+                VerifyRetail();
+                return 0;
+            }
+            if(args.Length!=0)throw new ArgumentException("Expected an installer QA option or no arguments");
             RunTests();return 0;
         }catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
@@ -25,8 +30,20 @@ internal class Ensayar {
         catch(InvalidDataException){return true;}
         catch(IOException){return true;}
     }
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate bool GetPolicy(IntPtr process,int policy,out uint bits,uint size);
+    static void CheckImagePolicies(){
+        var address=Disco.KernelAddress("GetProcessMitigationPolicy");
+        if(address==IntPtr.Zero)return;
+        var read=(GetPolicy)Marshal.GetDelegateForFunctionPointer(address,typeof(GetPolicy));
+        uint flags;
+        IntPtr current=new IntPtr(-1);
+        if(read(current,6,out flags,sizeof(uint)))Assert((flags&1)!=0,"extension points disabled");
+        if(read(current,10,out flags,sizeof(uint)))Assert((flags&3)==3,"no remote or low integrity image loads");
+    }
     // Fully isolated. Do not scan for BO1, open a game, or invoke DXSETUP.
     static void VerifyPackage(){
+        CheckImagePolicies();
         Plan.CheckPackage();
         Console.WriteLine("OK hashes and lengths of "+(Contents.Game.Length+Contents.Ucrt.Length+Contents.Dx.Length)+" resources");
         foreach(var path in new[]{@"..\BlackOps.exe",@"C:BlackOps.exe",@"\\server\share\BlackOps.exe",@"C:\game\BlackOps.exe:extra.exe"})
@@ -39,9 +56,20 @@ internal class Ensayar {
                Rejects(()=>new Pieza(f.Name,f.Resource,"-",f.Length).Unpack(Stream.Null)) &&
                Rejects(()=>new Pieza(f.Name,f.Resource,f.Sha,f.Length-1).Unpack(Stream.Null)) &&
                Rejects(()=>new Pieza(f.Name,f.Resource,f.Sha,f.Length+1).Unpack(Stream.Null)),"missing, corrupt or incorrectly sized resource");
-        string pathTemp=Path.Combine(Path.GetTempPath(),"Nexo-Integrity-"+Guid.NewGuid().ToString("N")+".bin");
+        string dir=Path.Combine(Path.GetTempPath(),"Nexo-Integrity-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string pathTemp=Path.Combine(dir,"fixture.bin");
         try{
-            f.Extraer(pathTemp);
+            using(Plan.PinPath(dir,true)){
+                bool refused=false;
+                try{Directory.Move(dir,dir+"-moved");}
+                catch(IOException){refused=true;}
+                catch(UnauthorizedAccessException){refused=true;}
+                if(!refused)Directory.Move(dir+"-moved",dir);
+                Assert(refused,"temporary DLL directory is pinned");
+                f.Extraer(pathTemp);
+                Assert(Rejects(()=>Plan.PinPath(pathTemp,true).Dispose()),"a file cannot substitute for a directory");
+            }
             using(Plan.PinVerified(pathTemp,f)){
                 Assert(Plan.Hash(pathTemp)==f.Sha && Rejects(()=>File.OpenWrite(pathTemp).Dispose()),"verified read-only dependency");
             }
@@ -50,13 +78,119 @@ internal class Ensayar {
             }
             Assert(Rejects(()=>Plan.PinVerified(pathTemp,f).Dispose()),"changed dependency rejected");
             Assert(Rejects(()=>Disco.PE(pathTemp,true)),"invalid DLL header rejected");
-        }finally{File.Delete(pathTemp);}
+        }finally{File.Delete(pathTemp);Directory.Delete(dir);}
         Disco.PE(Assembly.GetExecutingAssembly().Location,false);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using(var v=new Ventana(false))
         using(var d=GamePicker.Create(null,true))
             Assert(v.Controls.Count>0 && d.RestoreDirectory,"WinForms initialization and native picker");
+    }
+    static void VerifyRetail(){
+        // Strictly isolated from every game path. The folder and its marker
+        // are created by tools/qa/validate_setup_languages.py for this test.
+        string root=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\Retail Test"));
+        if(File.ReadAllText(Path.Combine(root,"entorno.test"))!="synthetic-v1" ||
+           Directory.Exists(Path.Combine(root,"NexoBO1")))throw new Exception("Wrong fixture");
+        string file=Path.Combine(root,"Mi Black Ops.exe");
+        string sha=Plan.Hash(file);
+        const uint all=1u|2u|8u|32u|64u|256u|512u|2048u;
+        // French is subtitle-only. Germany is missing a chapter and has
+        // a correct UI. All the other six languages have both tracks.
+        const uint valid=(all&~2u)|((all&~8u)<<16);
+        uint actual=Plan.DetectRetail(root);
+        Assert(actual==valid,"original PC tracks "+actual);
+        string episode=Path.Combine(root,@"zone\italian\it_pentagon.ff");
+        string savedEpisode=Path.Combine(root,"clean-episode.ff");
+        string mixedEpisode=Path.Combine(root,"mixed-episode.ff");
+        File.Move(episode,savedEpisode);
+        try{
+            File.Copy(mixedEpisode,episode);
+            Assert(Plan.DetectRetail(root)==(valid&~(32u<<16)),"foreign chapter hidden without losing the UI");
+        }finally{
+            if(File.Exists(episode))File.Move(episode,Path.Combine(root,"checked-episode.ff"));
+            File.Move(savedEpisode,episode);
+        }
+        Assert(Plan.DetectRetail(root)==valid,"restored original Italian chapter");
+        Assert(Plan.Overlap(@"NexoBO1\Languages\es-419\localizedstrings\menu.str")==0 &&
+               Plan.Overlap(@"NexoBO1\Languages\es-419\subtitles\cuba.str")==0 &&
+               Plan.Overlap(@"NexoBO1\Languages\es-ES\localizedstrings\menu.str")==64 &&
+               Plan.Overlap(@"NexoBO1\Languages\fr-FR\extensions\menu.str")==0 &&
+               Plan.Overlap(@"NexoBO1\Languages\ru-RU\localizedstrings\menu.str")==256 &&
+               Plan.Overlap(@"NexoBO1\Languages\ja-JP\subtitles\cuba.str")==1u<<27,"track ids");
+        bool dx;
+        Plan plan=new Plan(file,x=>{});
+        int expected=Contents.Game.Count(f=>(Plan.Overlap(f.Name)&valid)==0);
+        Assert(plan.Check(out dx)==expected && !dx && expected<Contents.Game.Length,"selective plan size");
+        string original=Path.Combine(root,@"zone\spanish\sp_code_post_gfx.ff");
+        string before=Plan.Hash(original);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using(var selector=new PackSelector(plan,Packs.All)){
+            Assert(selector.Mask==plan.Available && selector.Mask!=Packs.All,"no duplicate native packs");
+            selector.SetAll(false);
+            Assert(selector.Mask==0,"clear available languages");
+            selector.SetAll(true);
+            Assert(selector.Mask==plan.Available,"native languages stay disabled");
+        }
+        uint latin=Packs.Bit(Array.IndexOf(Packs.Tags,"es-419"));
+        Assert(plan.Suggested("es-419")==latin && plan.Suggested("it")==0 &&
+               plan.Suggested("en")==0,"suggest only missing languages");
+        plan.Selection=0;
+        int core=plan.Check(out dx);
+        Assert(core<expected && core>0,"core only");
+        plan.Run(false,false);
+        string languageRoot=Path.Combine(root,Packs.Prefix);
+        Assert(plan.Check(out dx)==0 && plan.Present==0 &&
+               File.Exists(Path.Combine(languageRoot,@"it-IT\extensions\nexo.str")) &&
+               !Directory.Exists(Path.Combine(languageRoot,"es-419")),"base with native extensions");
+        plan.Selection=latin;
+        Assert(plan.Check(out dx)>0,"language-only update");
+        plan.Run(false,false);
+        Assert(plan.Check(out dx)==0 && plan.Complete==latin &&
+               File.Exists(Path.Combine(languageRoot,@"es-419\extensions\nexo.str")),"only Latin American Spanish");
+        plan.Selection=0;
+        Assert(plan.Check(out dx)==0 && plan.Suggested("en")==latin,"unchecking preserves existing files");
+        plan.Run(true,false);
+        Assert(plan.Check(out dx)==0 && plan.Present==0 && Plan.Hash(original)==before,"undo optional language only");
+        plan.Run(true,false);
+        Assert(sha==Plan.Hash(file) && !Directory.Exists(languageRoot),"undo core");
+        plan.Selection=Packs.All;
+        Assert(plan.Check(out dx)==expected,"reinstall all packs");
+        plan.Run(false,false);
+        Assert(plan.Check(out dx)==0,"nothing to repair after omission");
+        foreach(var f in Contents.Game){
+            string dest=f.Name=="BlackOps.exe"?file:Path.Combine(root,f.Name);
+            bool skip=(valid&Plan.Overlap(f.Name))!=0;
+            if(skip ? File.Exists(dest) : Plan.Hash(dest)!=f.Sha)
+                throw new Exception("Selective extraction "+f.Name);
+        }
+        foreach(string tag in new[]{"fr-FR","de-DE","pl-PL","ru-RU","ja-JP","it-IT","es-419","en-US"})
+            Assert(File.Exists(Path.Combine(root,@"NexoBO1\Languages",tag,@"extensions\nexo.str")),"extension "+tag);
+        string fr=Path.Combine(root,@"NexoBO1\Languages\fr-FR");
+        string de=Path.Combine(root,@"NexoBO1\Languages\de-DE");
+        Assert(Directory.Exists(Path.Combine(fr,"localizedstrings")) &&
+               !Directory.Exists(Path.Combine(fr,"subtitles")) &&
+               !Directory.Exists(Path.Combine(de,"localizedstrings")),"missing tracks only");
+        bool germanCaptions=Contents.Game.Any(f=>f.Name.Contains(@"\de-DE\subtitles\"));
+        Assert(Directory.Exists(Path.Combine(de,"subtitles"))==germanCaptions,
+               "German UI is independent of subtitles");
+        Assert(Directory.Exists(Path.Combine(root,@"NexoBO1\Languages\es-419\subtitles"))==
+               Contents.Game.Any(f=>f.Name.Contains(@"\es-419\subtitles\")),"No Castilian substitution");
+        Console.WriteLine("PASS retail mix: {0} bundled files, {1} omitted, {2} required",
+                          Contents.Game.Length,Contents.Game.Length-expected,expected);
+        Assert(!Directory.Exists(Path.Combine(root,@"NexoBO1\Languages\es-ES")) &&
+               Directory.Exists(Path.Combine(root,@"NexoBO1\Languages\es-419\localizedstrings")) &&
+               Plan.Hash(original)==before,"es-419 coexists with original Spanish");
+        string it=Path.Combine(root,@"zone\italian");
+        string other=Path.Combine(root,"temporarily-removed");
+        Directory.Move(it,other);
+        try{
+            Assert(plan.Check(out dx)>0,"missing retail track offers repair");
+            new Plan(file,x=>{}).Run(true,false);
+            Assert(sha==Plan.Hash(file) && !Directory.Exists(Path.Combine(root,"NexoBO1")) &&
+                   Plan.Hash(original)==before,"restore survives a changed inventory");
+        }finally{Directory.Move(other,it);}
     }
     static void RunTests(){
         string area=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\Control Final"));
@@ -155,9 +289,15 @@ internal class Ensayar {
         File.Copy(Path.Combine(area,@"..\Originales\DualShock4.jpg"),owned);
         File.WriteAllText(custom,"personal");
         string original=Plan.Hash(owned);
+        string locale=Path.Combine(area,"localization.txt");
+        byte[] localeBackup=File.ReadAllBytes(locale);
+        File.WriteAllText(locale,"english\r\nWIN_TEST\r\n\"Before\"\r\n");
         plan.Run(false,false);
         Assert(!File.Exists(owned) && File.ReadAllText(custom)=="personal","solo se retira el JPEG anterior verificado");
+        File.WriteAllText(locale,"spanish-419\r\n// [NEXO.Languages]\r\n// Voices=english\r\n// GameText=spanish-419\r\n// Subtitles=english\r\n// [/NEXO.Languages]\r\nWIN_TEST\r\n\"After\"\r\n");
         plan.Run(true,false);
+        Assert(File.ReadAllText(locale)=="english\r\nWIN_TEST\r\n\"After\"\r\n","restaurar solo la cabecera nativa");
+        File.WriteAllBytes(locale,localeBackup);
         Assert(Plan.Hash(owned)==original && File.ReadAllText(custom)=="personal","recuperacion exacta de diagramas antiguos");
         File.Delete(owned);File.Delete(custom);Directory.Delete(pads);Directory.Delete(Path.GetDirectoryName(pads));
         Console.WriteLine(plan.Run(false,false));
@@ -270,7 +410,7 @@ internal sealed partial class Ventana {
     internal static void CheckLanguages(string area,string game){
         Console.WriteLine("Windows UI: "+System.Globalization.CultureInfo.CurrentUICulture.Name+" -> "+Languages.Code);
         foreach(string code in Languages.Codes)Require(Languages.Resolve(code)==code,"locale "+code);
-        Require(Languages.Resolve("es-DO")=="es" && Languages.Resolve("fr-CA")=="fr" &&
+        Require(Languages.Resolve("es-DO")=="es-419" && Languages.Resolve("es-MX")=="es-419" && Languages.Resolve("es-ES")=="es-419" && Languages.Resolve("es")=="es-419" && Languages.Resolve("fr-CA")=="fr" &&
             Languages.Resolve("pt-PT")=="pt-BR" && Languages.Resolve("zh-Hant-TW")=="zh-CN" &&
             Languages.Resolve("ja-JP")=="ja" && Languages.Resolve("ar-EG")=="en" &&
             Languages.Resolve(null)=="en","regional and fallback");
@@ -293,11 +433,17 @@ internal sealed partial class Ventana {
                 Require(Languages.Code==code&&view.Text==Languages.T("Title")&&view.install.Enabled==canInstall&&
                     view.choice.SelectedItem.ToString()==game,"switch "+code);
                 SaveFrame(view,Path.Combine(path,code+".png"));
+                using(var dialog=new PackSelector(view.target,view.target.Selection){Opacity=0}){
+                    dialog.Show();SaveFrame(dialog,Path.Combine(path,code+"-packs.png"));
+                    Require(dialog.Mask==view.target.Selection,"initial languages");
+                    dialog.SetAll(true);Require(dialog.Mask==view.target.Available,"all languages");
+                    dialog.SetAll(false);Require(dialog.Mask==0,"clear languages");
+                }
                 using(var turn=new TurnSettings{Opacity=0}){
                     turn.Show();SaveFrame(turn,Path.Combine(path,code+"-turn.png"));
                     turn.CheckFields();
                 }
-                using(var confirm=new Confirmation(game,false,true){Opacity=0}){
+                using(var confirm=new Confirmation(game,false,true,false,13){Opacity=0}){
                     confirm.Show();SaveFrame(confirm,Path.Combine(path,code+"-install.png"));
                     Require(confirm.ActiveControl==confirm.CancelButton,"safe default");
                 }
@@ -335,7 +481,7 @@ internal sealed partial class Ventana {
                 Require(view.status.Text==failure.ToString()&&view.status.Text.Contains("{test}")&&
                     view.status.Text.Contains(Languages.T("Space"))&&view.find.Text==Languages.T("Stop")&&
                     view.progress.Visible&&view.progress.Style==ProgressBarStyle.Marquee&&view.find.Enabled&&
-                    !view.install.Enabled&&!view.choice.Enabled,"progress and errors");
+                    !view.install.Enabled&&!view.choice.Enabled&&!view.packs.Enabled,"progress and errors");
                 view.searching=false;view.Lock(false);view.install.Enabled=canInstall;
                 view.current=saved;view.language.SelectedIndex=i;view.Render();
                 Require(!view.progress.Visible&&view.choice.Enabled&&view.turn.Enabled&&

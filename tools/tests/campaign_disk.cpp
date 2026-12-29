@@ -42,6 +42,26 @@ int main(int argc,char** argv) {
     assert(disk::MapIndex("cuba")==0 && disk::MapIndex("VORKUTA")==2);
     assert(disk::MapIndex("frontend")==-1 && disk::MapIndex("zombie_theater")==-1);
     assert(disk::MapIndex("cuba;quit")==-1);
+    // Vorkuta with an old profile. An explicit Recruit choice is 0, not "missing".
+    using namespace checkpoint::campaign;
+    assert(resumeSkill(-1,2,"3300000000000000000000000")==2);
+    assert(resumeSkill(-1,2,"2004")==1); // Don't borrow a later mission's record.
+    assert(resumeSkill(-1,2,"0100")==0);
+    assert(resumeSkill(-1,2,"4")==3);
+    assert(resumeSkill(-1,2,nullptr)==1 && resumeSkill(-1,0,"4000")==1);
+    for(int skill=0;skill<4;++skill) {
+        assert(resumeSkill(skill,2,"4400")==skill);
+        assert(resumeSkill(skill,0,"")==skill);
+    }
+    for(int level=0;level<int(levelCount);++level) {
+        assert(mission(level)==level && canResume(level,level,level));
+        if(level) {
+            assert(!canResume(level-1,level,level)); // Earlier mission replay.
+            assert(canResume(level,level-1,level)); // Save preceded config update.
+            assert(canResume(level,level,level-1)); // Config recovered from backup.
+        }
+    }
+    assert(!canResume(2,2,3) && !canResume(2,2,-1) && !canResume(2,2,51));
     disk::Saved saved;
     Resources refs;
     refs.BindScript(423,19);
@@ -51,7 +71,13 @@ int main(int argc,char** argv) {
         assert(disk::Stage(paths,slot,fixture(refs,10),refs));
         assert(!disk::Read(paths.current,0,saved)); // No implicit commit
         assert(disk::Promote(paths));
-        assert(disk::Stage(paths,slot,fixture(refs,20),refs));
+        auto next=slot;
+        next.saveId=-1;
+        assert(!next.valid());
+        next.saveId=0x40000000;
+        assert(!next.valid());
+        next.saveId=6;
+        assert(disk::Stage(paths,next,fixture(refs,20),refs));
         assert(disk::Promote(paths));
         assert(disk::Stage(paths,slot,fixture(refs,30),refs)); // Simulate quit after prepare
         return 0;
@@ -60,7 +86,7 @@ int main(int argc,char** argv) {
     assert(!disk::Read(paths.current,1,saved)); // A completed mission wins
     assert(disk::Read(paths.current,0,saved));
     assert(saved.slot.map==0 && saved.slot.skill==3 && saved.slot.origin[1]==-2);
-    assert(saved.image==fixture(refs,20));
+    assert(saved.slot.saveId==6 && saved.image==fixture(refs,20));
     assert(saved.refs.entries.size()==1 && !saved.refs.entries[0].pointer);
     assert(saved.refs.entries[0].kind==ResourceKind::Entity);
     assert(saved.refs.DecodeScript(19)==1); // Never reuse the old VM's native ID
@@ -76,6 +102,16 @@ int main(int argc,char** argv) {
     auto invalid=slot;invalid.skill=4;
     assert(!disk::Stage(paths,invalid,fixture(refs,40),refs));
     assert(!disk::Promote(paths)); // A previous process cannot leave an armed save
+    assert(disk::Select(paths,0,saved) && saved.fromBackup);
+    assert(saved.slot.saveId==0 && saved.image==fixture(refs,10));
+    // Replacing the broken primary must leave the last good backup intact.
+    auto vorkuta=slot;
+    vorkuta.map=vorkuta.progress=vorkuta.skill=2;
+    assert(disk::Stage(paths,vorkuta,fixture(refs,40),refs));
+    assert(disk::Promote(paths,saved.fromBackup));
+    assert(disk::Select(paths,2,saved) && !saved.fromBackup);
+    assert(saved.slot.skill==2 && saved.slot.map==2 && saved.image==fixture(refs,40));
+    assert(disk::Read(paths.previous,0,saved) && saved.image==fixture(refs,10));
     assert(disk::Retire(paths));
     assert(!disk::Read(paths.current,0,saved)&&!disk::Read(paths.previous,0,saved));
     assert(disk::Read(paths.previous+".old",0,saved));

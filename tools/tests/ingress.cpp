@@ -32,6 +32,20 @@ int main() {
     CHECK(!table.allow(65,false,1999) && table.allow(65,false,2000));
 
     PeerTraffic a,b;
+    // A noisy roster or optional card cannot spend the other sublimit,
+    // prevent an immediate join on another peer or reduce its game credit.
+    for(unsigned i=0;i<8;++i)CHECK(a.roster(1));
+    CHECK(!a.roster(1) && b.roster(1));
+    for(unsigned i=0;i<20;++i)CHECK(a.cosmetic(1));
+    CHECK(!a.cosmetic(1) && b.cosmetic(1));
+    CHECK(!a.roster(125) && a.roster(126));
+    CHECK(!a.cosmetic(50) && a.cosmetic(51));
+    PeerTraffic normal;
+    CHECK(normal.roster(0) && normal.roster(0) && normal.roster(80));
+    for(unsigned ms=80;ms<60000;ms+=80){
+        CHECK(normal.cosmetic(ms));
+        if(ms%400==0) CHECK(normal.roster(ms));
+    }
     for(unsigned i=0;i<24;i++) CHECK(a.pending(1));
     CHECK(!a.pending(1) && b.pending(1) && a.pending(22));
     CHECK(!a.established(1,0));

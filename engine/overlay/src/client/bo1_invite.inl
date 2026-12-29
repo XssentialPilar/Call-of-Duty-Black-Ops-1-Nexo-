@@ -21,7 +21,7 @@ struct Device {
     ~Device(){if(key)NCryptFreeObject(key);if(provider)NCryptFreeObject(provider);}
     bool create(){
         if(NCryptOpenStorageProvider(&provider,MS_KEY_STORAGE_PROVIDER,0))return false;
-        const wchar_t *name=L"NexoBO1.Invites.v2";
+        const wchar_t *name=NexoVersion::deviceKey;
 #ifdef NEXO_TEST_KEY
         name=nullptr;
 #endif

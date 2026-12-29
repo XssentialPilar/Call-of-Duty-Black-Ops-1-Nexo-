@@ -157,19 +157,20 @@ internal class PanelForm : Form {
 }
 
 internal sealed class Confirmation : PanelForm {
-    internal Confirmation(string path,bool restore,bool dx,bool steam=false):base(706,384){
+    internal Confirmation(string path,bool restore,bool dx,bool steam=false,int packs=-1):base(706,424){
         Caption(T(restore?"AskRestore":"AskInstall"),38,17,644,55,21,Paper,true)
             .TextAlign=ContentAlignment.MiddleLeft;
         var file=Readout(42,89,622,50);
         if(!SystemInformation.HighContrast){file.BackColor=Surface;file.ForeColor=Paper;}
         file.AccessibleName=T("Exe");Display(file,path);
-        var notes=Readout(28,168,650,119);
+        var notes=Readout(28,168,650,159);
         string text=T(restore?"Keep":steam?"SteamKeep":"Replace");
+        if(!restore&&packs>=0)text+="\r\n\r\n"+new Msg("PacksConfirm",packs);
         if(!restore&&dx)text+="\r\n\r\n"+T("DirectX");
         if(!steam&&!Disco.Candidato(path,false))text+="\r\n\r\n"+T("Unknown");
         Display(notes,text);
-        var cancel=ButtonAt("Cancel",326,316,170,(s,e)=>DialogResult=DialogResult.Cancel);
-        ButtonAt("Confirm",508,316,170,(s,e)=>DialogResult=DialogResult.OK,true);
+        var cancel=ButtonAt("Cancel",326,356,170,(s,e)=>DialogResult=DialogResult.Cancel);
+        ButtonAt("Confirm",508,356,170,(s,e)=>DialogResult=DialogResult.OK,true);
         CancelButton=cancel;
         ActiveControl=cancel;
     }
@@ -181,7 +182,7 @@ internal sealed class Confirmation : PanelForm {
         using(var b=new SolidBrush(Surface))g.FillRectangle(b,28,76,650,74);
         using(var b=new SolidBrush(Amber))g.FillRectangle(b,28,36,4,18);
         using(var p=new Pen(Rule))g.DrawRectangle(p,28,76,649,73);
-        using(var p=new Pen(Rule))g.DrawLine(p,28,297,678,297);
+        using(var p=new Pen(Rule))g.DrawLine(p,28,337,678,337);
         g.Restore(state);
     }
 }

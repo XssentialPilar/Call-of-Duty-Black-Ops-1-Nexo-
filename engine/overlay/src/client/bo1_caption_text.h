@@ -8,7 +8,7 @@ inline const char *withoutSpeaker(const char *s) {
     const char *p=s;
     bool colored=false,lower=false;
     int letters=0;
-    for(;*p && p-s<64;++p) {
+    for(;*p && p-s<120;++p) {
         unsigned char c=*p;
         if(c=='^' && p[1]>='0' && p[1]<='9') {colored=true;++p;continue;}
         if(c==':') {

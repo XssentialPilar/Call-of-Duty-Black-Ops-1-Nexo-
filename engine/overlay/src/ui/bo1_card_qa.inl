@@ -5,6 +5,8 @@ if(Named(test,"mp") && std::getenv("NEXO_QA_PLAYERCARD")){
     char trace[160];
     std::snprintf(trace,sizeof trace,"QA card step=%d menu=%s",int(step),name);
     BO1_Trace(trace);
+    const bool paint=std::getenv("NEXO_QA_FACE_PAINT")!=nullptr;
+    if(step==1 && paint)step=8;
     if(step==0){
         if(!Named(name,"main_text") || !action(guestButton,nullptr))return;
         if(bo1pad::Party::page==bo1pad::Party::Page::Local)bo1pad::Party::key(K_ENTER,1);
@@ -94,6 +96,56 @@ if(Named(test,"mp") && std::getenv("NEXO_QA_PLAYERCARD")){
         static int change=0;
         if(!change++){
             BO1_CaptureMenu("classedit");
+            return;
+        }
+        if(paint){
+            static int priceBefore,paintBefore;
+            auto equipped=[](){
+                const char *path[]={"cacLoadouts",Dvar_GetString("ui_custom_name"),"facepaintpattern"};
+                return int(LiveStats_GetDDLIntStat(0,path,3));
+            };
+            if(change==2){
+                priceBefore=LiveStats_GetCurrency(0);paintBefore=equipped();
+                for(int i=0;i<menu->itemCount;i++){
+                    auto *it=menu->items[i];
+                    if(!HasAction(it,"facepaintpattern"))continue;
+                    Item_SetFocus(0,dc,it,dc->cursor.x,dc->cursor.y);
+                    if(getenv("NEXO_QA_FACE_LOCKED")){
+                        if(Window_HasFocus(0,&it->window))N4_TestFailure("paint focus on locked account");
+                        else BO1_Trace("Face paint gate PASS");
+                        Cbuf_AddText(0,"quit\n");return;
+                    }
+                    if(!Window_HasFocus(0,&it->window))N4_TestFailure("paint focus");
+                    UI_KeyEvent(0,K_ENTER,1);UI_KeyEvent(0,K_ENTER,0);
+                    return;
+                }
+                N4_TestFailure("face paint dropdown");
+                return;
+            }
+            if(change==4 || change==7 || change==10){
+                const auto item=sharedUiInfo.itemIndex;
+                BO1_Trace(va("Face paint row=%i item=%i pattern=%i",sharedUiInfo.itemNum,item,
+                    unsigned(item)<256 && BG_UnlockablesIsItemValidNotNull(item) &&
+                    BG_UnlockablesGetItemLoadoutSlot(item)==LOADOUTSLOT_FACEPAINT_PATTERN ?
+                    BG_UnlockablesGetFaceCamoNumFromItemIndex(item):0));
+                BO1_CaptureMenu(change==4?"face0":change==7?"face1":"face2");
+            }
+            if(change==5 || change==8){UI_KeyEvent(0,K_DOWNARROW,1);UI_KeyEvent(0,K_DOWNARROW,0);}
+            if(change==11){
+                const auto x=ScrPlace_ApplyX(&scrPlaceView[0],-160,2);
+                const auto y=ScrPlace_ApplyY(&scrPlaceView[0],-51,2);
+                UI_MouseEvent(0,int(x),int(y));
+            }
+            if(change==14 || change==17){
+                BO1_Trace(va("Face paint %s row=%i item=%i",change==14?"hover":"dpad",sharedUiInfo.itemNum,sharedUiInfo.itemIndex));
+                if(sharedUiInfo.itemNum!=(change==14?3:4) || equipped()!=paintBefore ||
+                   priceBefore!=LiveStats_GetCurrency(0)){
+                    N4_TestFailure("Face paint navigation changed purchase, loadout or focus");return;
+                }
+                BO1_CaptureMenu(change==14?"hover":"pad");
+            }
+            if(change==15){UI_KeyEvent(0,K_DPAD_DOWN,1);UI_KeyEvent(0,K_DPAD_DOWN,0);}
+            if(change==18){Cbuf_AddText(0,"quit\n");}
             return;
         }
         if(change==2){

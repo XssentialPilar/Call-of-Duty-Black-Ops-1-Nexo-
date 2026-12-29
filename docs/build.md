@@ -1,8 +1,8 @@
 [Nexo BO1](../README.md) / Developer guide
 
-# Build NEXO BO1 1.3.12
+# Build NEXO BO1 1.4.0
 
-To play without compiling, use the [Windows installer](install.md). Build from the 1.3.12 source tree to match the protocol on other PCs. Keep local test packages, symbols and user data separate from release assets.
+To play without compiling, use the [Windows installer](install.md). Build from the 1.4.0 source tree to match the protocol on other PCs. Keep local test packages, symbols and user data separate from release assets.
 
 The release uses a **pinned upstream tree plus Nexo's changes**. The preparation step retrieves [OpenBLOPS-NX at f4231e4](https://github.com/HDErick/OpenBLOPS-NX/tree/f4231e41fcef1cb565462d90a49d83ef75195a62), applies the subsystem patches in filename order and copies the added source files. This keeps both the precise base and the local changes identifiable.
 
@@ -21,7 +21,7 @@ The release was built on Windows with Visual Studio 2026, MSVC 19.51, Windows SD
 
 ## Compile the modules
 
-From the root of the 1.3.12 source tree, run these commands in PowerShell.
+From the root of the 1.4.0 source tree, run these commands in PowerShell.
 
 ```powershell
 $Out = 'C:\NexoBuild'
@@ -32,7 +32,7 @@ Use an empty destination. The initial Git fetch requires Internet access. For a 
 
 The Windows build prepares Mbed TLS 4.1.2 LTS with TF-PSA-Crypto 1.1.2 in the sibling directory `$Out\dtls\install` before compilation. See [the SDK preparation script](../tools/prepare_dtls.py) for the release archive digest and Win32 build options. Keep the SDK together with the binaries when packaging so that the build can include verified license notices. [LAN protocol and test procedure, in Spanish](seguridad-lan.md).
 
-The [network release header](../engine/overlay/src/client/bo1_network_version.h) sets `0x01030C00` and `nexo-bo1-1.3.12://`. Both modes require an exact release match for LAN discovery, joining by IP and game access. Create new Online invitations after updating. The per-peer transport negotiates DTLS 1.2 with `TLS_PSK_WITH_AES_256_GCM_SHA384`. Version matching separates incompatible protocols. It cannot attest to the remote binary or identify a player.
+The [network release header](../engine/overlay/src/client/bo1_network_version.h) sets `0x01040000` and `nexo-bo1-1.4.0://`. Both modes require an exact release match for LAN discovery, joining by IP and game access. Create new Online invitations after updating. The per-peer transport negotiates DTLS 1.2 with `TLS_PSK_WITH_AES_256_GCM_SHA384`. Version matching separates incompatible protocols. It cannot attest to the remote binary or identify a player.
 
 The build also runs [prepare_ice.py](../tools/prepare_ice.py) for the pinned Win32 [libjuice 1.7.6](https://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e) dependency. The installer includes the [MPL 2.0 license](libjuice-MPL-2.0.txt) in its notices. Keep the SDK folders together when running the transport fixture.
 
@@ -81,7 +81,7 @@ The suite runs in Multiplayer and Story (Zombies). A local UDP server issues rea
 
 Use `--reuse --case full --repeat 32` with the same work folder to stress simultaneous disconnects. Every participant must finish the authenticated exchange and exit successfully. On Windows, dedicated UDP sockets use the libjuice THREAD reader. It interrupts the wait and joins the reader before closing its socket. The host retains the shared MUX listener. The standalone fixture drains its background cleanup jobs before shutting down Winsock.
 
-The two stream tests generate 540 independent 1,264-byte payloads at 30, 60 and 120 updates per second. They interrupt one direction twice for 700 ms. The sender never retries application frames. The test rejects duplicates and measures arrival gaps separately from its final 48 request/reply checks. The refresh test lasts about eleven minutes per mode. It leaves the guest idle for 125 seconds and requires the original association to remain usable past the invitation and first TURN allocation lifetimes. These are loopback checks. See [the two-PC test guide](guia-1.3.12.md#online-p2p-de-nexo) for separate networks.
+The two stream tests generate 540 independent 1,264-byte payloads at 30, 60 and 120 updates per second. They interrupt one direction twice for 700 ms. The sender never retries application frames. The test rejects duplicates and measures arrival gaps separately from its final 48 request/reply checks. The refresh test lasts about eleven minutes per mode. It leaves the guest idle for 125 seconds and requires the original association to remain usable past the invitation and first TURN allocation lifetimes. These are loopback checks. See [the two-PC test guide](guia-1.4.0.md#online-p2p-de-nexo) for separate networks.
 
 Use `--case restart` to discard the host's allocations, restart the local relay on the same endpoint and verify a return from the backup on the original session. Run `python -I -B tools/qa/validate_turnix_free.py` to exercise the optional host credential issuer with synthetic API replies and a simulated Windows vault. It requires no external connection or account.
 
@@ -142,7 +142,13 @@ python .\tools\package.py $Out 'C:\NexoDependencies'
 Get-ChildItem -LiteralPath "$Out\package\Entrega"
 ```
 
-The [installer builder](../installer/Compilar.py) requires **47 game payload files** for 1.3.12. It counts DirectX and UCRT dependencies separately. Packaging checks dependency hashes, controller image headers and PE imports, then builds the installer and test harness. It writes `Nexo-BO1-1.3.12.exe` and `SHA256SUMS.txt` to the delivery directory. Package into a clean output tree. Build timestamps, compiler versions and paths can change the resulting digest. Compare the published checksum only with the published file.
+The [installer builder](../installer/Compilar.py) requires 48 core files plus the generated StringEd catalogs for 1.4.0. It counts DirectX and UCRT dependencies separately. Packaging checks dependency hashes, controller image headers and PE imports, then builds the installer and test harness. It writes `Nexo-BO1-1.4.0.exe` and `SHA256SUMS.txt` to the delivery directory. Package into a clean output tree. Build timestamps, compiler versions and paths can change the resulting digest. Compare the published checksum only with the published file.
+
+## Language provider and catalogs
+
+The build processes [the UTF-8 catalogs](../engine/text) with [compile_text.py](../tools/compile_text.py), writes the StringEd files below `bin/Languages` and builds the [private Win32 provider](../engine/languages). Rebuild the provider and launcher after changing any catalog so the embedded digests match. Include all optional packs in the installer. The player chooses which to install.
+
+Run [the text compiler checks](../tools/qa/validate_text_guard.py) and the [provider tests](validation-player-language.md) before packaging. Keep any inventory of original game assets outside the source tree.
 
 ## Audio and compatibility
 
@@ -269,7 +275,7 @@ The renderer integrates the embedded image in premultiplied alpha at the target 
 
 Build `tools/tests/player_badges.cpp` as C++17 with assertions enabled. Run it to check row alignment, separation, diagonal edges, transparency and padded texture rows. In both Zombies and Multiplayer QA runs, compare the reported `target` and `texture` sizes for each seat. A single mip level indicates the exact-size path. The PNG previews illustrate the source artwork. Use the in-game captures to inspect runtime filtering.
 
-Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See [installer validation results](validation-1.3.12.md).
+Run installation and restoration tests in an isolated, disposable game fixture. The developer harness `Ensayar.exe` expects a sibling `Control Final` test directory with a marker, matching binaries and a legacy diagram fixture. It writes and corrupts test files deliberately. **Never point it at a live game or a save folder.** It is excluded from the public installer. See [installer validation results](validacion-1.4.0.md).
 
 The harness also checks locale matching, interface changes during a simulated busy state, nested errors and manual file selection. It checks the settings of both system file dialogs without interacting with the shell. It captures the main window, TURN dialog and confirmations in all 14 languages. Treat the resulting screenshots as private until you check the paths and drive names.
 

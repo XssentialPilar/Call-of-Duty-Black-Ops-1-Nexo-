@@ -48,7 +48,11 @@ static void BO1_PlayerRow(menuDef_t *m)
         if(next.x!=r.x || next.w!=r.w || next.y>=y)break;
         ++insert;
     }
-    auto **items=(itemDef_s**)UI_NX_MenuAlloc(m,(m->itemCount+1)*sizeof(itemDef_s*));
+    // The private provider is verified once, before either engine starts.
+    // With no provider, keep the stock language and the native menu spacing.
+    const bool languagePage=!controls && LocalLanguage::enabled();
+    const int added=languagePage?2:1;
+    auto **items=(itemDef_s**)UI_NX_MenuAlloc(m,(m->itemCount+added)*sizeof(itemDef_s*));
     if(!items)return;
     static GenericEventScript hover{.action="play uin_navigation_over ; setLocalVarInt ui_highlight 0 ; setLocalVarString ui_choicegroup \"\" ;"};
     static GenericEventScript blur{.action="setLocalVarInt ui_highlight 0 ;"};
@@ -70,7 +74,22 @@ static void BO1_PlayerRow(menuDef_t *m)
     button->typeData.textDef->textExpData=nullptr;
     items[insert]=button;
     memcpy(items,m->items,insert*sizeof(*items));
-    memcpy(items+insert+1,m->items+insert,(m->itemCount-insert)*sizeof(*items));
+    if(languagePage){
+        auto *language=UI_NX_CloneItem(m,button,"bo1_language",pitch,false);
+        if(!language)return;
+        language->onEvent=&action;
+        items[insert+1]=language;
+        // Move only the remaining category buttons. Never shift tabs, video
+        // options, descriptions or the Back action in either menu tree.
+        for(int i=0;i<m->itemCount;++i){
+            auto *it=m->items[i];
+            if(!it)continue;
+            const auto &a=it->window.rectClient;
+            if(a.x==r.x && a.w==r.w && a.h==r.h && a.y>=y+pitch && a.y<28)
+                UI_NX_MoveItem(it,pitch);
+        }
+    }
+    memcpy(items+insert+added,m->items+insert,(m->itemCount-insert)*sizeof(*items));
     m->items=items;
-    ++m->itemCount;
+    m->itemCount+=added;
 }

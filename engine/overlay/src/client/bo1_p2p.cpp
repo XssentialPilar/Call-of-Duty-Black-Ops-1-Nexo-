@@ -81,12 +81,36 @@ struct Code {
 };
 bool digit(char c){return letterOrDigit(c) || c=='/' || c=='+';}
 bool addressOK(const Byte *a,unsigned n){
-    if(n==16)return (a[0]&0xe0)==0x20 || (a[0]&0xfe)==0xfc;
-    if(n!=4 || a[0]==0 || a[0]==127 || a[0]>=224 || a[3]==255 ||
-       (a[0]==169 && a[1]==254) || (a[0]==192 && a[1]==0 && a[2]==2))return false;
-    return true;
+    // Accept numeric public unicast and private LAN routes only. Never
+    // advertise the carrier's shared NAT space as a reachable LAN.
+    if(n==16){
+        if((a[0]&0xfe)==0xfc)return true;
+        if((a[0]&0xe0)!=0x20)return false;
+        return !(a[0]==0x20 && a[1]==1 && a[2]==0x0d && a[3]==0xb8);
+    }
+    if(n!=4 || a[3]==255)return false;
+    uint32_t ip=0;std::memcpy(&ip,a,4);
+    return RoomPort::internetAddress(ip) || a[0]==10 || (a[0]==172 && (a[1]&240)==16) ||
+        (a[0]==192 && a[1]==168);
 }
-bool encode(const char *sdp,bool offer,const Byte *id,const Secret &secret,Byte *out,unsigned &length){
+struct AdvertisedRoutes {
+    bool v4=false,v6=false;
+    // At most one externally useful endpoint per family. A mapped port
+    // wins over individual adapters. Offline links retain LAN discovery.
+    bool include(const Byte *a,unsigned len){
+        uint32_t ip=0;std::memcpy(&ip,a,4);
+        const bool publicAddress=len==4?RoomPort::internetAddress(ip):(a[0]&0xe0)==0x20;
+        if(!publicAddress)return !v4 && !v6;
+        bool &present=len==4?v4:v6;
+        if(present)return false;
+        // A modified EUI-64 can reveal a hardware-derived identifier.
+        if(len==16 && v4 && a[11]==0xff && a[12]==0xfe)return false;
+        present=true;
+        return true;
+    }
+};
+bool encode(const char *sdp,bool offer,const Byte *id,const Secret &secret,Byte *out,unsigned &length,
+            bool minimize=false){
     Code code;
     auto *b=code.bytes;
     b[0]=offer?1:2;b[1]=Byte(seats);
@@ -100,6 +124,7 @@ bool encode(const char *sdp,bool offer,const Byte *id,const Secret &secret,Byte 
     std::memcpy(b+used,user,4);std::memcpy(b+used+4,pwd,22);used+=26;
     // A machine with many adapters must not fill the link with private
     // addresses before its mapped port or native Internet routes are encoded.
+    AdvertisedRoutes routesOut;
     const auto first=used;
     for(int priority=0;priority<4;++priority){
         const bool reflexive=priority==0;
@@ -117,6 +142,8 @@ bool encode(const char *sdp,bool offer,const Byte *id,const Secret &secret,Byte 
             uint32_t v4=0;std::memcpy(&v4,address,4);
             if(!reflexive && priority!=(len==4 && RoomPort::internetAddress(v4)?1:
                                       len==16 && (address[0]&0xe0)==0x20?2:3))continue;
+            if(reflexive && !(len==4?RoomPort::internetAddress(v4):(address[0]&0xe0)==0x20))continue;
+            if(minimize && !routesOut.include(address,len))continue;
             bool duplicate=false;
             for(auto pos=first;pos<used;pos+=3+(b[pos]&~1u)){
                 if((b[pos]&~1u)==len && unsigned(b[pos+1])*256+b[pos+2]==port &&
@@ -236,7 +263,8 @@ struct ReceiveQueue {
             // every handshake, record, replay window and authenticated signal.
             const bool record=size>=13 && p[0]>=20 && p[0]<=23 && p[1]==0xfe &&
                               (p[2]==0xfd || p[2]==0xff);
-            if(!record && !(size==120 && !std::memcmp(p,NexoVersion::hello,8) && getRoomInt(p+52)==NexoVersion::release) &&
+            if(!record && !(size==120 && !std::memcmp(p,NexoVersion::hello,8) &&
+               p[8]==seats && !p[11] && getRoomInt(p+52)==NexoVersion::release) &&
                !Dtls::isExchange(p,size))return;
         }
         if(used==capacity){
@@ -306,7 +334,10 @@ struct Adaptive {
     Paths::Time created=0,next=0,inspect=0,attempt=0;
     ~Adaptive(){Turn::Leg::stop(leg);SecureZeroMemory(key.data(),key.size());}
 };
+// Local lifetime only. This counter never goes into a URL, packet or log.
+std::atomic<uint64_t> nextRouteInstance{1};
 struct LinkIce {
+    const uint64_t instance=nextRouteInstance.fetch_add(1,std::memory_order_relaxed);
     juice_agent_t *agent=nullptr;
     std::unique_ptr<Bridge::Peer> bridge;
     unsigned epoch=0;
@@ -557,8 +588,8 @@ static bool reject(LinkIssue reason){lastIssue=reason;return false;}
 const char *linkMessage(bool es){
     switch(lastIssue){
     case LinkIssue::Clipboard:return es?"Portapapeles ocupado o vacio. Copia el enlace otra vez.":"Clipboard busy or empty. Copy the link again.";
-    case LinkIssue::Version:return es?"Version incompatible. Usen NEXO 1.3.12 y generen otro enlace.":
-        "Version mismatch. Use NEXO 1.3.12 on both PCs and create a new link.";
+    case LinkIssue::Version:return es?"Version incompatible. Usen NEXO 1.4.0 y generen otro enlace.":
+        "Version mismatch. Use NEXO 1.4.0 on both PCs and create a new link.";
     case LinkIssue::Multiple:return es?"Copia un solo enlace de NEXO.":"Copy one NEXO link at a time.";
     case LinkIssue::WrongMode:return zombies?
         (es?"Enlace de Multijugador. Ambos deben estar en el mismo modo.":"Multiplayer link. Both players must use the same mode."):
@@ -701,7 +732,7 @@ static bool generateCode(char (&out)[maxCode]){
     if(juice_get_local_description(p.agent,sdp,sizeof sdp)!=JUICE_ERR_SUCCESS)return false;
     Ticket ticket;
     unsigned len=0;
-    if(!encode(sdp,p.hosting,p.id,p.secret,ticket.payload,len))return false;
+    if(!encode(sdp,p.hosting,p.id,p.secret,ticket.payload,len,p.stun))return false;
     if(p.hosting){
         if(len+16>sizeof ticket.payload)return false;
         std::memcpy(ticket.payload+len,x.reply.data(),16);
@@ -805,25 +836,31 @@ bool admissionTag(Endpoint ep,const Byte *message,Byte *out){
     if(!p || p->established || !p->connected() || !message || !out)return false;
     // Derive a purpose-specific MAC key. The authenticated fields contain
     // flight, mode, server endpoint, guest nonce, room salt and release.
-    constexpr Byte label[]="NEXO-BO1/1.3.12/admission";
+    constexpr auto &label=NexoVersion::admission;
     Secret key{},mac{};
     Wipe wipe{key.data(),key.size()},clean{mac.data(),mac.size()};
     if(!hash(p->secret,label,sizeof label-1,key) || !hash(key,message,56,mac))return false;
     std::memcpy(out,mac.data(),28);
     return true;
 }
-bool bindKey(Endpoint ep,Byte *key,size_t length){
+bool bindKey(Endpoint ep,Byte *key,size_t length,uint64_t instance){
     std::lock_guard<std::mutex> guard(routes);
     auto *p=route(ep);
     Secret mix{};Wipe wipe{mix.data(),mix.size()};
-    if(!p || p->established || !p->connected() || length!=mix.size() || !hash(p->secret,key,unsigned(length),mix))return false;
+    if(!p || (instance && p->instance!=instance) || !key || p->established || !p->connected() || length!=mix.size() || !hash(p->secret,key,unsigned(length),mix))return false;
     std::memcpy(key,mix.data(),length);return true;
 }
 // The DTLS association now owns this pair. Re-entering its retained lobby
 // uses the same association and does not require a second invitation key.
-void established(Endpoint ep){
+uint64_t generation(Endpoint ep){
+    std::lock_guard<std::mutex> guard(routes);
+    auto *p=route(ep);
+    return p && live(ep.ip)?p->instance:0;
+}
+bool established(Endpoint ep,uint64_t instance){
     std::lock_guard<std::mutex> guard(routes);
     if(auto *p=route(ep)){
+        if(!instance || instance!=p->instance || !live(ep.ip) || (retiredMask.load()&(1u<<slot(ep.ip))))return false;
         if(!p->relayOnly && !p->established && p->paths.eligible && Bridge::derive(p->secret,"poll",p->paths.key)){
             p->localHost=sharedHost();
             p->paths.created=Bridge::clockMs();
@@ -831,13 +868,15 @@ void established(Endpoint ep){
         }
         p->established=true;
         SecureZeroMemory(p->secret.data(),p->secret.size());
+        return true;
     }
+    return false;
 }
-bool send(Endpoint ep,const Byte *data,size_t n){
+bool send(Endpoint ep,const Byte *data,size_t n,uint64_t instance){
     if(!data || !n || n>maxWire)return false;
     std::lock_guard<std::mutex> guard(routes);
     auto *p=route(ep);
-    if(!p || !p->connected())return false;
+    if(!p || (instance && p->instance!=instance) || !p->connected())return false;
     return p->transmit(data,unsigned(n));
 }
 int receive(Endpoint &from,Byte *data,int capacity){
@@ -907,7 +946,12 @@ static bool copyLink(const char *code,unsigned expectedSequence=0){
                 ok=local && SetClipboardData(CF_UNICODETEXT,memory)!=nullptr;
             }
         }
-        if(!ok)GlobalFree(memory);
+        if(!ok){
+            if(auto data=GlobalLock(memory)){
+                SecureZeroMemory(data,GlobalSize(memory));GlobalUnlock(memory);
+            }
+            GlobalFree(memory);
+        }
     }
     CloseClipboard();
     return ok;

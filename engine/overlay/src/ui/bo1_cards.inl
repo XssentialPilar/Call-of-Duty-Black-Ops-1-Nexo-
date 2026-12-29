@@ -162,9 +162,9 @@ const char *BO1_CardNotice(){
     unsigned id=BO1_EditorProfileIndex();
     if(id>=8 || !s_emblemSet || !BO1_Home()[0])return nullptr;
     auto &p=profileCards[id];
-    const bool es=Dvar_GetInt("loc_language")==LANGUAGE_SPANISH;
-    if(!p.ready && p.retry)return es?"Tarjeta no disponible. Se conservan los archivos.":"Playercard unavailable. Existing files preserved.";
-    if(p.pending)return es?"Tarjeta sin guardar. Reintentando...":"Playercard not saved. Retrying...";
+    const bool es=LocalLanguage::spanish();
+    if(!p.ready && p.retry)return LocalLanguage::caption("Playercard unavailable. Existing files preserved.","Tarjeta no disponible. Se conservan los archivos.");
+    if(p.pending)return LocalLanguage::caption("Playercard not saved. Retrying...","Tarjeta sin guardar. Reintentando...");
     return nullptr;
 }
 bool BO1_SetCardClan(const char *tag){

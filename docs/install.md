@@ -13,7 +13,7 @@
 
 ## Updating from an earlier release
 
-Use **1.3.12 on every PC**. The installer checks 47 game files, including the launcher and both game modules. Mixing releases can prevent startup. If this happens after an installer update, close the game and run **Repair** with the same installer. Create a new lobby and send a fresh invitation. Older Online links and LAN rooms are incompatible, including when joining by IP.
+Use **1.4.0 on every PC**. The installer checks the launcher, game modules, dependencies and selected language files. Mixing releases can prevent startup. If this happens after an installer update, close the game and run **Repair** with the same installer. Create a new lobby and send a fresh invitation. Older Online links and LAN rooms are incompatible, including when joining by IP.
 
 Before updating or restoring, close both modes and back up your Windows profile and the entire `%LOCALAPPDATA%\BO1 Local` folder.
 
@@ -27,19 +27,19 @@ Windows protects the new campaign checkpoints and local statistics under the cur
 
 ## Verify the download
 
-Download the [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/Nexo-BO1-1.3.12.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.3.12/SHA256SUMS.txt) from the same release. Open PowerShell in your download folder and run the following command.
+Download the [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.0/Nexo-BO1-1.4.0.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.0/SHA256SUMS.txt) from the same release. Open PowerShell in your download folder and run the following command.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.3.12.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.4.0.exe'
 ```
 
-Compare the **Hash** value with the SHA-256 for `Nexo-BO1-1.3.12.exe` in `SHA256SUMS.txt`, ignoring letter case. If it differs, stop and download the installer again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
+Compare the **Hash** value with the SHA-256 for `Nexo-BO1-1.4.0.exe` in `SHA256SUMS.txt`, ignoring letter case. If it differs, stop and download the installer again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
 
 ## Choose a language
 
-Open the installer from outside the game directory. It reads your Windows display language on each launch. Change **Language** in the upper right at any time in the main window. Your game path and the current operation stay in place. The instructions below use the English button names.
+Open the installer from outside the game directory. It reads your Windows display language on each launch. Change **Installer language** in the main window. Your game path and the current operation stay in place. The instructions below use the English button names.
 
-[![NEXO BO1 1.3.12 installer with the optional TURN button](media/v1312/en.png)](languages.md)
+[![NEXO BO1 installer with game selection and language options](media/v140/en.png)](media/v140/en.png)
 
 [See all 14 languages and localized button names](languages.md). This setting only affects the installer. You can skip **TURN…** for split-screen, LAN and normal Online play. [Optional TURN setup and credential removal](play.md#optional-turn).
 
@@ -58,18 +58,26 @@ Select the original `BlackOps.exe` in the game's `steamapps\common` directory. S
 
 1. Wait for local detection to finish. If more than one copy appears, check the path in the list.
 2. Select **Choose executable…** to browse for the main game file, usually `BlackOps.exe`. Double-click a drive or folder, or paste the complete path and select **Open**. Ctrl+O opens the native Windows file dialog. Its navigation follows the system language. **Search drives** starts a broader search. Use **Stop search** to end it early. Never select the MP executable, a server, the installer or an uninstaller.
-3. Read the proposed changes. Select **Install Nexo** and verify the full destination in the confirmation dialog. Select **Confirm** only if it points to the right copy. **Cancel** is selected by default.
+3. Open **Game languages**, review the [optional packs](#choose-game-language-packs) and select **Apply selection**. Read the proposed changes. Select **Install Nexo** and verify the full destination in the confirmation dialog. Select **Confirm** only if it points to the right copy. **Cancel** is selected by default.
 4. If `d3dx9_43.dll` is missing, the installer can run the included Microsoft DirectX setup. Windows may ask for permission. Let the operation finish.
 5. **Verified** indicates that the expected files match. In a Steam library, open `NexoBO1.exe` from the game directory. Elsewhere, use your existing game shortcut. [Set up players](play.md) before starting a split-screen match.
 
-The example shows one installation. File counts and available actions depend on the selected copy.
+## Choose game language packs
+
+Choose the game directory first. Open **Game languages** and check the languages you want for menus and subtitles. Use **Clear selection** for just the base installation or **Select all** for all available translations. Select **Apply selection**, then check the destination and the number of optional packs before confirming the installation.
+
+[![Select individual interface and subtitle packs](media/v140/en-packs.png)](media/v140/en-packs.png)
+
+You can add or update packs later by reopening the installer and choosing the same game. Clearing a check mark leaves any files already installed in place. The installer gives original game text and subtitles priority separately. The number of files it needs varies with the selected packs and installed content.
+
+Once the game starts, open [Settings → Language](play.md#language) to choose which tracks to use. Changing the installer language alone leaves those choices intact.
 
 ## What changes
 
 | Location | Contents |
 | --- | --- |
 | Selected executable | Nexo keeps the same launch filename outside Steam. A Steam library uses a separate launcher. |
-| `<game>\NexoBO1` | Story and Multiplayer modules, input assets, notices and private dependencies. |
+| `<game>\NexoBO1` | Story and Multiplayer modules, input assets, the private language provider, selected files under `Languages`, notices and private dependencies. |
 | `%LOCALAPPDATA%\BO1 Local` | User settings, local statistics, cache and diagnostics. Keep this folder when cleaning up. |
 | `%LOCALAPPDATA%\Nexo BO1\Respaldos` | Recovery records and files for each executable path. Keep them until restoration is complete. |
 
@@ -89,7 +97,8 @@ If restoration reports a changed file, preserve it separately before proceeding.
 
 | Symptom | Check |
 | --- | --- |
-| The installer opens in English | Select your language in the upper right. English is the fallback for unsupported display languages. |
+| The installer opens in English | Change **Installer language**. English is the fallback for unsupported display languages. |
+| A language is missing in the game | Check which track is missing. [Inspect original content and optional packs](languages.md#troubleshooting). |
 | The game is missing from the list | Browse directly to the main executable. Make sure the content folders are local and complete. |
 | An incompatible video library is reported | Repair the original PC game so its own 32-bit Bink library and videos match. Avoid third-party DLL download sites. |
 | Access denied or file in use | Exit both game modes. Check folder permissions and whether another installation is running. |

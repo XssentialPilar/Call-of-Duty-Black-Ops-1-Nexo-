@@ -2,11 +2,11 @@
 
 # Play with NEXO Online P2P, LAN Party or split-screen
 
-[NEXO Online P2P](#nexo-online-p2p) · [Set up LAN Party](lan-party.md) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.3.12.md)
+[NEXO Online P2P](#nexo-online-p2p) · [Set up LAN Party](lan-party.md) · [Choose languages](#language) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.4.0.md)
 
 Start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam. [Installation and upgrades](install.md).
 
-**Use NEXO 1.3.12 on every PC.** LAN discovery filters out other releases, and joining by IP still checks the version. Online links from different releases are incompatible. After updating, create a new lobby and send a fresh link. [LAN security and version checks](lan-party.md)
+**Use NEXO 1.4.0 on every PC.** LAN discovery filters out other releases, and joining by IP still checks the version. Online links from different releases are incompatible. After updating, create a new lobby and send a fresh link. [LAN security and version checks](lan-party.md)
 
 | Mode | Local players | Where to start |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ Open **Play** in Multiplayer or **Online** on the Zombies TV. Choose the same mo
 | :---: | :---: |
 | [![Host Match in Multiplayer](media/v1312/online-host.png)](media/v1312/online-host.png) | [![Join by Link in Multiplayer](media/v1312/online-join.png)](media/v1312/online-join.png) |
 
-**Link Lifetime** offers one minute or **No expiry** while the room stays open. **Generate New Link** replaces the current invitation. Connected players stay in the room. If you plan to share a screenshot, use **Hide Link** first.
+**Link Lifetime** offers one minute or **No expiry** while the room stays open. **Generate New Link** replaces the current invitation. Players already admitted stay in the room. Pending guests using the old link need the replacement. If you plan to share a screenshot, use **Hide Link** first.
 
 ### Join a room
 
@@ -82,7 +82,7 @@ Check the route counts in **F1** and compare the ping on the same map before and
 
 ### Network options and privacy
 
-Open **Settings → Player → Online Route** before entering a room. **Automatic** allows direct connections. A direct peer can see the network address it connects to.
+Open **Settings → Player → Online Route** before entering a room. **Automatic** is the default for new profiles. It allows direct connections. NEXO keeps the route preference you previously saved. A direct peer can see the network address it connects to.
 
 For a private invitation without peer addresses, use **Bridge Only** on both PCs and create a fresh room link with this version. NEXO uses itty.ws for the session. The bridge sees network addresses and traffic metadata. If the bridge fails, this mode does not fall back to a direct connection. Relaying can increase latency. This choice is separate from LAN Party.
 
@@ -108,7 +108,7 @@ The first attempt lasts up to **30 seconds**. If the host does not answer, one a
 | :---: | :---: |
 | [![Room Link for a private network with the invitation hidden](media/v1312/room-link.png)](media/v1312/room-link.png) | [![Guest verifying the encrypted connection during the first attempt](media/v1312/online-verify.png)](media/v1312/online-verify.png) |
 
-If the host closed the room, ask for a new invitation. If you see no response, check the game mode, ask the host to confirm the link is still valid and try **Paste Link Again**. Network restrictions can prevent a direct connection even with a valid link. [Screenshots](gallery.md) · [What was tested](validation-1.3.12.md)
+If the host closed the room, ask for a new invitation. If you see no response, check that everyone has the same game mode and NEXO release, ask the host to confirm the link is still valid and try **Paste Link Again**. Network restrictions can prevent a direct connection even with a valid link. [Screenshots](gallery.md) · [What was tested](validacion-1.4.0.md)
 
 ## Join and choose profiles
 
@@ -132,6 +132,30 @@ Open **Settings → Player** to review your eight local slots. Select **Name Cha
 The game reads each player's own score even during a killcam. A map rotation starts a new record. Round restarts within a match keep the running totals. Watching a replay earns no progress. These records let you review results after a match ends. You cannot resume a Multiplayer or Zombies match from them.
 
 Windows protects new saves under the current user. The game alternates two generations, verifies writes and loads the most recent valid copy. It can read legacy profiles without deleting them. If both protected files are unreadable, it stops writing to preserve them. A sudden interruption can lose progress since the last checkpoint. [Backup guidance](install.md#updating-from-an-earlier-release).
+
+### Multiplayer unlocks and face paint
+
+**Multiplayer → Settings → Player → Unlock All** starts **Off**. Change it before entering a lobby. Turning it on gives local players access to equipment without raising rank, spending COD Points or recording permanent purchases. Turn it off to restore rank and purchase checks. The game falls back to starter equipment for unavailable items when preparing a match.
+
+Split-screen players keep their own classes and match records. They share the primary account's MP rank and purchases on this PC. **Settings → Player** in MP shows this account's rank, COD Points and XP above the selected slot's records.
+
+For eligible LAN and private Online matches, the host evaluates supported challenge and reward events. NEXO checks the guest slot and connection when applying updates. Ordinary match records, purchases and challenges are separate. A final score alone does not establish that a particular challenge was completed. The local tests cover selected events and tiers. Full parity with every original online reward remains unverified.
+
+Once **Create a Class → Face Paint** is available, hover over a row or use the arrow keys or D-pad to preview it. Confirm separately to equip or purchase the selected paint.
+
+### Language
+
+Leave the match and lobby. Open **Settings → Language**, highlight a row and use left or right to change it. **Original** identifies game files on your PC. **NEXO** identifies a translation pack. A row with only one available language has no arrows.
+
+| Row | What changes |
+| --- | --- |
+| Voices | Dialogue audio from installed game voice banks. No voice files come with NEXO. |
+| Game Text | Menus, settings and supported in-game text. Changes appear as the interface refreshes. |
+| Subtitles | Dialogue text, including supported cinematics. Turn on **Settings → Game → Subtitles** to display it. |
+
+For example, keep English voices, choose Latin American Spanish for Game Text and French for Subtitles. Install the two [optional packs](languages.md#game-language-packs) first. Some audio or text already on screen may finish in the previous language. If the selected language is missing, check the [language guide](languages.md#troubleshooting).
+
+The game writes the three choices together in `localization.txt` and keeps the first original as `localization.txt.nexo-original`. Keep both in your game folder. If saving fails, check that the file and folder are writable and close any editor holding the file open.
 
 ### Campaign checkpoints
 

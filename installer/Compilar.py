@@ -3,6 +3,9 @@ import gzip,hashlib,subprocess,json,os,pefile,sys
 import xml.etree.ElementTree as ET
 from check_locales import validate, CODES
 validate()
+if sys.argv[1:] not in ([], ["--test-only"]):
+    raise SystemExit("Expected --test-only or no arguments")
+test_only = bool(sys.argv[1:])
 base=Path(__file__).resolve().parent
 root=base.parent
 out=root/'Build'
@@ -20,7 +23,7 @@ def check_version(path):
         for high,low in ((info.FileVersionMS,info.FileVersionLS),(info.ProductVersionMS,info.ProductVersionLS)):
             assert (high>>16,high&65535,low>>16,low&65535)==parts,(path.name,version)
 check_version(game/'BlackOps.exe')
-for name,arch in [('bo1_audio_hook_x86.dll',0x14c),('bo1_spatial_daemon_x64.exe',0x8664),('libmysofa.dll',0x8664)]:
+for name,arch in [('BO1-Languages.dll',0x14c),('bo1_audio_hook_x86.dll',0x14c),('bo1_spatial_daemon_x64.exe',0x8664),('libmysofa.dll',0x8664)]:
     with pefile.PE(str(game/'NexoBO1'/name),fast_load=True) as image:
         assert image.FILE_HEADER.Machine==arch,(name,arch)
 def digest(data):return hashlib.sha256(data).hexdigest().upper()
@@ -29,7 +32,10 @@ def dependency(f):
     assert pe.FILE_HEADER.Machine==332
     pe.parse_data_directories(directories=[1])
     return {d.dll.decode().lower():[n.name.decode() for n in d.imports if n.name] for d in pe.DIRECTORY_ENTRY_IMPORT}
-deps=[dependency(f) for f in (game/'NexoBO1').glob('BO1-*.dll')]
+modes=('BO1-Story.dll','BO1-Multiplayer.dll')
+assert {f.name for f in (game/'NexoBO1').glob('BO1-*.dll')}=={*modes,'BO1-Languages.dll'}
+deps=[dependency(game/'NexoBO1'/f) for f in modes]
+assert set(dependency(game/'NexoBO1/BO1-Languages.dll'))=={'bcrypt.dll','kernel32.dll'}
 assert len(deps)==2 and all('xinput9_1_0.dll' in d and 'steam_api.dll' in d for d in deps)
 assert digest((game/'NexoBO1/steam_api.dll').read_bytes())=='FDAFB7C65EC7D4182B42BF92CC8671C68E4DC547CC6E613899D2618A47EB65DA'
 bink=sorted(set(n for d in deps for n in d['binkw32.dll']))
@@ -44,7 +50,24 @@ if header[:8]!=b'\x89PNG\r\n\x1a\n' or header[16:24]!=bytes.fromhex('00000500000
     raise SystemExit('Expected a 1280x720 MP capture for the setup header.')
 args.append('/resource:'+str(banner)+',setup.mp')
 for category,parent,files in [('Game',game,sorted(f for f in game.rglob('*') if f.is_file() and f.suffix!='.exe') + [game/'NexoBO1/bo1_spatial_daemon_x64.exe',game/'BlackOps.exe']),('Dx',dx,sorted(dx.iterdir())),('Ucrt',redist,sorted(redist.glob('*.dll')))]:
-    if category=='Game':assert len(files)==47, len(files)
+    if category=='Game':
+        folder=game/'NexoBO1/Languages'
+        catalogs=sorted(folder.rglob('*.str'))
+        assert len(files)==48+len(catalogs),len(files)
+        tags={'en-US','fr-FR','de-DE','it-IT','pt-BR','nl-NL','tr-TR','pl-PL','ru-RU','uk-UA','ko-KR','ja-JP','zh-CN','es-419'}
+        assert {f.parent.parent.name for f in catalogs}==tags
+        assert all(f.parent.name in ('localizedstrings','subtitles','extensions') and len(f.relative_to(folder).parts)==3 for f in catalogs)
+        sub_tags=tags-{'en-US'}
+        present={f.parent.parent.name for f in catalogs if f.parent.name=='subtitles'}
+        if test_only:
+            sub_tags=present
+        assert present==sub_tags
+        for lang in sub_tags:
+            directory=folder/lang/'subtitles'
+            assert len(list(directory.glob('*.str')))==17
+            assert all((directory/n).is_file() for n in ('vidsubtitles.str','cuba.str','frontend.str'))
+        assert all((folder/lang/'extensions/nexo.str').is_file() for lang in tags)
+        assert all((folder/lang/'localizedstrings/menu.str').is_file() for lang in tags-{'en-US'})
     if category=='Game':
         assert (game/'NexoBO1/BO1-Controls.bgra').stat().st_size==9*32*4*sum(n*n for n in (128,64,32,16))
         # Match the renderer's asset table, including the V2 light bar.
@@ -76,13 +99,18 @@ if not (ref/'mscorlib.dll').is_file():
 refs=['/noconfig','/nostdlib+']+['/reference:'+str(ref/(lib+'.dll')) for lib in
     ('mscorlib','System','System.Core','System.Windows.Forms','System.Drawing')]
 for name,entry,flags in [(f'Nexo-BO1-{release}.exe','Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
+    if test_only and entry!='Ensayar':continue
     file=(root/'Entrega' if entry=='Ventana' else out)/name
-    inputs=[base/(n+'.cs') for n in ['Motor','Disco',entry,'Localization','Dialogs','TurnSettings']]+[out/'Contenido.cs']
+    inputs=[base/(n+'.cs') for n in ['Motor','Disco',entry,'Localization','Dialogs','TurnSettings','Packs']]+[out/'Contenido.cs']
     if not inputs[2].exists():continue
     if entry=='Ensayar':inputs.extend([base/'Ventana.cs',base/'AudioTests.cs']);flags.append('/main:Nexo.Ensayar')
     cmds=[csc,'/nologo','/optimize+','/platform:x86','/codepage:65001','/out:'+str(file)]+refs
     if (base/'Nexo.ico').exists():cmds+=['/win32icon:'+str(base/'Nexo.ico')]
-    subprocess.run(cmds+flags+args+list(map(str,inputs)),check=True)
+    # Hundreds of loose StringEd resources exceed CreateProcess's command
+    # line limit. CSC expands a response file, including paths with spaces.
+    rsp=out/'payload.rsp'
+    rsp.write_text('\n'.join('"'+item+'"' for item in args)+'\n',encoding='utf-8-sig')
+    subprocess.run(cmds+flags+['@'+str(rsp)]+list(map(str,inputs)),check=True)
     check_version(file)
     with pefile.PE(str(file),fast_load=True) as pe:
         oh=pe.OPTIONAL_HEADER

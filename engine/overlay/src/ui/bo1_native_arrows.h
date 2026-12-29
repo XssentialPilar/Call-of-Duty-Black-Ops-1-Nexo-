@@ -23,16 +23,15 @@ inline void pair(float textLeft,float textRight,float centerY,float size,const f
 struct Metrics { float w,h,scale; };
 inline Metrics measure(const char *text,float width,float scale){
     if(!text || !*text || width<=2.f || scale<=0.f)return {};
-    auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale);
-    if(!font)return {};
-    float w=float(UI_TextWidth(text,256,font,scale));
-    float h=float(UI_TextHeight(font,scale));
-    if(w+2*h>width){
-        scale*=width/(w+2*h);
-        w=float(UI_TextWidth(text,256,font,scale));
-        h=(std::min)(float(UI_TextHeight(font,scale)),(width-w)*.5f);
+    for(int i=0;i<6;++i){
+        auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale);
+        if(!font)return {};
+        const float w=float(UI_TextWidth(text,0,font,scale));
+        const float h=float(UI_TextHeight(font,scale));
+        if(w+2*h<=width)return {w,h,scale};
+        scale*=(width-1.f)/(w+2*h);
     }
-    return {w,h,scale};
+    return {};
 }
 inline bool leftHit(float mouse,float right,const char *text,float width,float scale){
     const auto m=measure(text,width,scale);
@@ -49,6 +48,6 @@ inline void value(float x,float baseline,const char *text,float width,float scal
     if(!font)return;
     const float left=centered?x-w*.5f:x-w-h;
     if(enabled)pair(left,left+w,baseline-h*.5f,h,color);
-    UI_DrawText(&scrPlaceFull,const_cast<char*>(text),256,font,left,baseline,2,2,scale,color,style);
+    UI_DrawText(&scrPlaceFull,const_cast<char*>(text),0x7fffffff,font,left,baseline,2,2,scale,color,style);
 }
 }

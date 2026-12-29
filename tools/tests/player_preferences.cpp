@@ -10,6 +10,18 @@
 #define MAX_PATH 260
 static std::map<std::string,std::string> fakeValues;
 static bool locked;
+using HANDLE=int;
+enum {INVALID_HANDLE_VALUE=-1, GENERIC_READ=1,FILE_SHARE_READ=1,OPEN_EXISTING=3,
+      FILE_ATTRIBUTE_NORMAL=128,ERROR_FILE_NOT_FOUND=2};
+static unsigned fileError;
+static int openCount;
+static HANDLE CreateFileA(const char*,int,int,void*,int,int,void*){
+    if(fileError)return INVALID_HANDLE_VALUE;
+    ++openCount;
+    return 1;
+}
+static unsigned GetLastError(){return fileError;}
+static void CloseHandle(HANDLE h){assert(h==1 && openCount==1);--openCount;}
 static const char *BO1_Home(){return "sandbox";}
 static const char *Dvar_GetString(const char *){return "PlayerHost";}
 static unsigned GetPrivateProfileIntA(const char *,const char *k,int d,const char *){
@@ -32,7 +44,13 @@ int main(){
     using namespace localProfiles;
     assert(!privateOnline());
     assert(storeValue("BridgeOnly","1") && privateOnline());
-    assert(storeValue("BridgeOnly","0") && !privateOnline());
+    fileError=5;
+    assert(privateOnline() && !openCount);
+    fileError=ERROR_FILE_NOT_FOUND;
+    assert(!privateOnline() && !openCount);
+    fileError=0;
+    assert(storeValue("BridgeOnly","0x") && privateOnline());
+    assert(storeValue("BridgeOnly","0") && !privateOnline() && !openCount);
     setup();assert(chosen[0]==0 && !prompt && !strcmp(names[0],"PlayerHost"));
     for(int i=1;i<=8;++i){
         assert(setDefault(i));setup();assert(!prompt && chosen[0]==i-1);

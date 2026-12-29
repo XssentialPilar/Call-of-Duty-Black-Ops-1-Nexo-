@@ -199,6 +199,7 @@ void start(const char *map,int localSeats){
 }
 void join(Endpoint peer,const char *map,const char *name){
     if(!validName(name) || !secureReady(peer))return;
+    if(map && *map && !CL_SplitScreenCanStartMap(map))return;
     if(!nearby(peer.ip) || !peer.port || peer.port>65535)return;
     char dest[32];
     peer.format(dest);

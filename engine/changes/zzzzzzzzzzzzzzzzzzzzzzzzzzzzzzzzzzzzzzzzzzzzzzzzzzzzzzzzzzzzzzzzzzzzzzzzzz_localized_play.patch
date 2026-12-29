@@ -1,0 +1,380 @@
+diff --git a/src/client/cl_console.cpp b/src/client/cl_console.cpp
+--- a/src/client/cl_console.cpp
++++ b/src/client/cl_console.cpp
+@@ -5,6 +5,9 @@
+ #include <win32/bo1_local.h>
+ #endif
+ #include "cl_console.h"
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_utf.h>
++#endif
+
+ #include "cl_main.h"
+ #include "client.h"
+@@ -1151,6 +1154,17 @@
+                     LABEL_63:
+                         if (c != 32 || !atStartOfBrokenLine)
+                         {
++#ifdef BO1_LOCAL_MODULES
++                            if(c>=NexoUtf::mark){
++                                char bytes[3];const int n=NexoUtf::encode(c,bytes);
++                                if(con.lineOffset+n<int(sizeof con.textTempLine)){
++                                    memcpy(con.textTempLine+con.lineOffset,bytes,n);
++                                    con.lineOffset+=n;
++                                }
++                                atStartOfBrokenLine=0;
++                                goto LABEL_79;
++                            }
++#endif
+                             if (c > 255)
+                             {
+                                 bcassert(con.lineOffset, sizeof(con.textTempLine));
+@@ -1656,6 +1670,12 @@
+     {
+         c[0] = msgwnd->circularTextBuffer[(msgwnd->textBufSize - 1) & (idx + line->textBufPos)];
+         c[1] = msgwnd->circularTextBuffer[(msgwnd->textBufSize - 1) & (line->textBufPos + idx + 1)];
++#ifdef BO1_LOCAL_MODULES
++        const unsigned cp=NexoUtf::decode((unsigned char)c[0],idx+1<line->textBufSize?(unsigned char)c[1]:0,
++            idx+2<line->textBufSize?(unsigned char)msgwnd->circularTextBuffer[(msgwnd->textBufSize-1)&(line->textBufPos+idx+2)]:0,usedCharCnt);
++        if(cp)letter=NexoUtf::tagged(cp);
++        else
++#endif
+         letter = SEH_DecodeLetter(c[0], c[1], &usedCharCnt, 0);
+         idx += usedCharCnt;
+         ++printedCnt;
+diff --git a/src/gfx_d3d/r_font.cpp b/src/gfx_d3d/r_font.cpp
+--- a/src/gfx_d3d/r_font.cpp
++++ b/src/gfx_d3d/r_font.cpp
+@@ -2,6 +2,9 @@
+ #include <ui/bo1_buttons.h>
+ #endif
+ #include "r_font.h"
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_type.h"
++#endif
+ #include <atomic>
+ #include <universal/assertive.h>
+ #include <universal/com_math.h>
+@@ -100,6 +103,10 @@
+     if (letter >= 1 && letter <= 4)
+         letter = ((letter - 1) ^ 1u) + 1;
+ #endif
++#ifdef BO1_LOCAL_MODULES
++    if(letter>=NexoUtf::mark)
++        if(const Glyph *extra=NexoType::scaled(font,letter))return extra;
++#endif
+     if ( letter < 0x20 || letter > 0x7F )
+     {
+         top = font->glyphCount - 1;
+@@ -345,6 +352,10 @@
+             {
+                 if ( font )
+                     pixelsUsed += R_LetterWidth(letter, font);
++#ifdef BO1_LOCAL_MODULES
++                if(preLetterPos!=text && NexoUtf::wide(letter) && !NexoUtf::closing(letter&65535))
++                    wrapPos=preLetterPos;
++#endif
+                 if ( preLetterPos != text && letter < 0x100 && isspace(letter) )
+                     wrapPos = parsePos;
+             }
+@@ -394,7 +405,18 @@
+     width = 0;
+     while ( parsePos != stopPos )
+     {
++#ifdef BO1_LOCAL_MODULES
++        const int span=(stopPos-parsePos)&indexMask;
++        const unsigned cp=NexoUtf::decode((unsigned char)textPool[parsePos],
++            span>1?(unsigned char)textPool[indexMask&(parsePos+1)]:0,
++            span>2?(unsigned char)textPool[indexMask&(parsePos+2)]:0,usedCharCount);
++        if(cp)letter=NexoUtf::tagged(cp);
++        else
++#endif
+         letter = SEH_DecodeLetter(textPool[parsePos], textPool[indexMask & (parsePos + 1)], &usedCharCount, 0);
++#ifdef BO1_LOCAL_MODULES
++        if(usedCharCount>span)break;
++#endif
+         parsePos = indexMask & (usedCharCount + parsePos);
+         if ( letter == 94
+             && (&textPool[parsePos] && textPool[parsePos] != 94 && textPool[parsePos] >= 48 && textPool[parsePos] <= 64
+diff --git a/src/gfx_d3d/rb_backend.cpp b/src/gfx_d3d/rb_backend.cpp
+--- a/src/gfx_d3d/rb_backend.cpp
++++ b/src/gfx_d3d/rb_backend.cpp
+@@ -476,6 +476,7 @@
+ }
+
+ #ifdef BO1_LOCAL_MODULES
++#include "bo1_type.inl"
+ #include "bo1_buttons.inl"
+ #include "bo1_sampling.inl"
+ #endif
+@@ -3531,7 +3532,11 @@
+                                                     finalColor.packed);
+                                             else
+                                                 RB_DrawStretchPicRotate(
++#ifdef BO1_LOCAL_MODULES
++                                            NexoType::sheet(letter,glowMaterial),
++#else
+                                                     glowMaterial,
++#endif
+                                                     xRot,
+                                                     yRot,
+                                                     w,
+@@ -3574,7 +3579,11 @@
+                                                 dropShadowColor.packed);
+                                         else
+                                             RB_DrawStretchPicRotate(
++#ifdef BO1_LOCAL_MODULES
++                                            NexoType::sheet(letter,material),
++#else
+                                                 material,
++#endif
+                                                 xRot,
+                                                 yRot,
+                                                 w,
+@@ -3614,7 +3623,11 @@
+                                             finalColor.packed);
+                                     else
+                                         RB_DrawStretchPicRotate(
++#ifdef BO1_LOCAL_MODULES
++                                            NexoType::sheet(letter,material),
++#else
+                                             material,
++#endif
+                                             xRot,
+                                             yRot,
+                                             w,
+@@ -4651,7 +4664,11 @@
+     dy[0] = pixelHeight * *yPixelStep;
+     dy[1] = pixelHeight * yPixelStep[1];
+     dy[2] = pixelHeight * yPixelStep[2];
++#ifdef BO1_LOCAL_MODULES
++    RB_DrawCharInSpace(NexoType::sheet(letter,material),xyz,v14,dy,glyph,newColor);
++#else
+     RB_DrawCharInSpace(material, xyz, v14, dy, glyph, newColor);
++#endif
+     dx = (float)glyph->dx;
+     curOrg = (float)(dx * *xPixelStep) + curOrg;
+     curOrg_4 = (float)(dx * xPixelStep[1]) + curOrg_4;
+diff --git a/src/stringed/stringed_hooks.cpp b/src/stringed/stringed_hooks.cpp
+--- a/src/stringed/stringed_hooks.cpp
++++ b/src/stringed/stringed_hooks.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <win32/bo1_languages.h>
++#include <win32/bo1_utf.h>
+ #endif
+ #include "stringed_hooks.h"
+ #include <universal/dvar.h>
+@@ -75,8 +76,11 @@
+
+ const char *SEH_GetPortString(const char *reference, bool utf8)
+ {
+-    if (strncmp(reference, "OPENBLOPS_", 10))
++    if (!reference || strncmp(reference, "OPENBLOPS_", 10))
+         return nullptr;
++#ifdef BO1_LOCAL_MODULES
++    if(const auto *translated=LocalLanguage::lookup(reference,false))return translated;
++#endif
+     for (const PortString &entry : portStrings)
+         if (!strcmp(reference, entry.reference))
+             return (utf8 ? entry.utf8 : entry.game)[SEH_PortLanguage()];
+@@ -1065,6 +1069,17 @@
+     int usedCount; // [esp+0h] [ebp-8h] BYREF
+     unsigned int letter; // [esp+4h] [ebp-4h]
+
++#ifdef BO1_LOCAL_MODULES
++    const auto *p=reinterpret_cast<const unsigned char*>(*text);
++    if(p[0]>=0xc2 && p[0]<0xf0 && p[1]){
++        const unsigned cp=NexoUtf::decode(p[0],p[1],p[0]>=0xe0?p[2]:0,usedCount);
++        if(cp){
++            *text+=usedCount;
++            if(isTrailingPunctuation)*isTrailingPunctuation=NexoUtf::closing(cp);
++            return NexoUtf::tagged(cp);
++        }
++    }
++#endif
+     letter = SEH_DecodeLetter(**text, (*text)[1], &usedCount, isTrailingPunctuation);
+     *text += usedCount;
+     return letter;
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -10110,6 +10110,10 @@
+             preview->window.rect.y = menu->window.rect.y;
+         }
+ #endif
++#ifdef BO1_LOCAL_MODULES
++        bo1action::Frame actions;
++        if(paintItemCount)bo1action::arrange(localClientNum,dc,menu,actions);
++#endif
+         for (ib = 0; ib < paintItemCount; ++ib)
+         {
+             if (menu->fadeTimeCounter == -3)
+@@ -10243,10 +10247,6 @@
+     float newColor[4]; // [esp+F4h] [ebp-10h] BYREF
+
+     origRect = Window_GetRect(w);
+-#ifdef BO1_LOCAL_MODULES
+-    bo1action::Group action;
+-    if (item && &item->window==w && action.layout(dc->contextIndex,item)) origRect=&action.box;
+-#endif
+     fillRect = *origRect;
+     borderRect.x = origRect->x;
+     borderRect.y = fillRect.y;
+@@ -10767,7 +10767,11 @@
+             {
+                 //if ( GetCurrentThreadId() == g_DXDeviceThread )
+                     //D3DPERF_EndEvent();
+-                if ( item->rectExpData && (!item->animInfo || !item->animInfo->animating) )
++                if ( item->rectExpData && (!item->animInfo || !item->animInfo->animating)
++#ifdef BO1_LOCAL_MODULES
++                     && !bo1action::Frame::contains(item)
++#endif
++                   )
+                 {
+                     if ( item->rectExpData->rectXExp.filename )
+                     {
+@@ -11203,7 +11207,8 @@
+     // Literal settings labels can bypass the localized string table.
+     // Do not translate editable fields, player names, dvar values or subtitles.
+     if(!cinematic && textPtr && textDefPtr && (item->type==3 || (textDefPtr->text && !item->dvar)) &&
+-       item->parent && item->parent->window.name && !I_strnicmp(item->parent->window.name,"options",7))
++       item->parent && item->parent->window.name &&
++       (bo1action::compact(item) || !I_strnicmp(item->parent->window.name,"options",7)))
+         textPtr=const_cast<char *>(LocalLanguage::menu(textPtr));
+     if(cinematic){
+         if(!textPtr || !I_stricmp(textPtr,"cinematicsubtitle") || !I_stricmp(textPtr,"NOT USING CINEMATIC_SUBTITLES"))return;
+@@ -11286,7 +11291,50 @@
+             textDefPtr->textRect[0].w = 0.0f;
+         }
+ #endif
++#ifdef BO1_LOCAL_MODULES
++        // Native one-line option rows can share a panel with another field.
++        // Use the authored anchor and leave room for both selector arrows.
++        // Do not change nameplates, input fields, HUD, movies or wrapped text.
++        const auto &bounds=item->window.rect;
++        const bool selector=item->type==10 || item->type==11;
++        const bool bounded=dc->contextIndex==0 && !cinematic && !item->window.rotation && bounds.w>=24 && bounds.h>=9 &&
++            (item->window.staticFlags&0x800000)==0 && !strchr(textPtr,'\n') &&
++            item->parent && item->parent->window.name &&
++            ((textDefPtr->text && textDefPtr->text[0]=='@' &&
++              (item->type==1 || item->type==3) && (item->window.style || item->window.border)) ||
++             ((!I_strnicmp(item->parent->window.name,"options",7) ||
++               !I_strnicmp(item->parent->window.name,"basictraining_settings",22)) &&
++              (selector || item->type==1 || item->type==3))) &&
++            fabsf(textDefPtr->textalignx)<bounds.w*.65f;
++        const float authoredScale=textDefPtr->textscale;
++        if(bounded){
++            for(int pass=0;pass<5;++pass){
++                Font_s *face=Item_GetFont(dc->contextIndex,item);
++                if(!face)break;
++                const float scale=textDefPtr->textscale;
++                const float margin=(std::max)(3.f,item->window.borderSize+2.f);
++                const float reserve=selector?float(UI_TextHeight(face,scale)):0.f;
++                const float left=(std::max)(reserve+margin,fabsf(textDefPtr->textalignx));
++                const float space=bounds.w-left-reserve-margin;
++                const float width=float(UI_TextWidth(textPtr,0,face,scale));
++                if(width<=space || width<=0)break;
++                if(bounds.w<=margin*2+2.f)break;
++                const float factor=(bounds.w-2.f*margin-1.f)/
++                    (width+reserve+(std::max)(reserve,left-margin));
++                textDefPtr->textscale*=(std::clamp)(factor,.45f,.99f);
++            }
++            textDefPtr->textRect[0].w=0;
++        }
++#endif
+         Item_SetTextExtents(dc->contextIndex, item, textPtr);
++#ifdef BO1_LOCAL_MODULES
++        if(bounded){
++            auto &b=textDefPtr->textRect[0];
++            const float edge=(selector?b.h:0.f)+(std::max)(3.f,item->window.borderSize+2.f);
++            if(b.w+edge*2.f<=bounds.w)
++                b.x=(std::clamp)(b.x,bounds.x+edge,bounds.x+bounds.w-edge-b.w);
++        }
++#endif
+ #ifdef KISAK_SP
+         if (bigSkipPrompt)
+         {
+@@ -11350,7 +11398,7 @@
+             {
+                 arrowSize = textRect->h;
+                 leftArrowX = textRect->x - arrowSize;
+-                v4 = UI_TextWidth(textPtr, 64, font, textDefPtr->textscale);
++                v4 = UI_TextWidth(textPtr, 0, font, textDefPtr->textscale);
+                 rightArrowX = (float)v4 + textRect->x;
+ #ifdef KISAK_NX
+                 if (clippedWidth > 0.0f)
+@@ -11459,6 +11507,9 @@
+                 R_AddCmdSetScissorValues(false, 0, 0, 0, 0);
+ #endif
+         }
++#ifdef BO1_LOCAL_MODULES
++        textDefPtr->textscale=authoredScale;
++#endif
+ #ifdef KISAK_NX
+         textDefPtr->textscale = originalScale;
+ #endif
+@@ -11504,6 +11555,10 @@
+     v4 = item->type != 6 && item->dvar;
+     isDvarField = v4;
+     v3 = xAlignMode && (isOwnerDraw || isDvarField);
++#ifdef BO1_LOCAL_MODULES
++    // A locale swap does not recreate the active menu (and its cached widths).
++    if(textDefPtr->text && textDefPtr->text[0]=='@')v3=true;
++#endif
+     if ( v3 || Item_GetTextRect(contextIndex, item)->textRect[0].w == 0.0 )
+     {
+         font = Item_GetFont(contextIndex, item);
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -427,7 +427,7 @@
+     const char *pad=guideRowTitle(it);
+     const bool lang=Named(it->window.name,"bo1_language");
+     const char *label=lang?PlayerPage::tr("LANGUAGE","IDIOMA"):PlayerPage::tr("PLAYER","JUGADOR");
+-    write(r.x+17,r.y+16,pad?pad:label,.32f,hot,!pad && PlayerPage::parent==it->parent && PlayerPage::language==lang);
++    cellText(r.x+17,r.x+r.w-8,r.y+16,pad?pad:label,.32f,hot,!pad && PlayerPage::parent==it->parent && PlayerPage::language==lang);
+     scrPlaceFull=before;
+ }
+ bool BO1_KeyboardActive(){return bo1pad::Party::editing();}
+diff --git a/src/win32/win_localize.cpp b/src/win32/win_localize.cpp
+--- a/src/win32/win_localize.cpp
++++ b/src/win32/win_localize.cpp
+@@ -21,7 +21,7 @@
+     char *strings;                      // XREF: Win_InitLocalization(void)+10/w
+ } localization;
+
+-char language_buffer[4096];
++char language_buffer[8192];
+
+ int Win_InitLocalization()
+ {
+@@ -72,6 +72,13 @@
+             {
+                 localization.language[i] = 0;
+                 localization.strings = &localization.language[i + 1];
++#ifdef BO1_LOCAL_MODULES
++                // Only skip the structured header. The parser still receives
++                // the entire unmodified list of native key/value pairs.
++                if (!strncmp(localization.strings, "// [NEXO.Languages]\n", 20))
++                    if (const char *last=strstr(localization.strings,"// [/NEXO.Languages]\n"))
++                        localization.strings=const_cast<char *>(last+strlen("// [/NEXO.Languages]\n"));
++#endif
+                 SEH_GetLanguageIndexForName(localization.language, &lang);
+                 return lang;
+             }
+@@ -128,6 +135,14 @@
+ void Win_PickInstalledLanguage()
+ {
+     static char s_installedLanguage[64];
++#ifdef BO1_LOCAL_MODULES
++    if (const char *mounted = LocalLanguage::assetLanguage(localization.language))
++    {
++        I_strncpyz(s_installedLanguage, mounted, sizeof(s_installedLanguage));
++        localization.language = s_installedLanguage;
++        return;
++    }
++#endif
+     int configured = -1;
+     if (localization.language && !SEH_GetLanguageIndexForName(localization.language, &configured))
+         configured = -1;

@@ -45,7 +45,17 @@ def build(folder, generator):
         import prepare_sofa
     prepare_sofa.prepare(folder, generator)
     build_audio_targets(folder, generator)
+    build_languages(folder, generator)
     build_host(folder)
+
+
+def build_languages(folder, generator):
+    run(sys.executable, "-B", PROJECT / "tools/compile_text.py", folder / "engine/src")
+    directory = folder / "languages"
+    run("cmake", "-S", PROJECT / "engine/languages", "-B", directory, "-G", generator,
+        "-A", "Win32", "-DT5_SOURCE=" + (folder / "engine/src").as_posix())
+    run("cmake", "--build", directory, "--config", "Release", "--target", "NexoLanguages",
+        "--", "/verbosity:minimal")
 
 
 def build_audio_targets(folder, generator):

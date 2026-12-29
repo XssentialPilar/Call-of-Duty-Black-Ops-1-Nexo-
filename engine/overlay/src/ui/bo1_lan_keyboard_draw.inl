@@ -93,9 +93,9 @@ static const char *keyLabel(int i,char (&key)[2]){
     if(i<40){
         key[0]=char(character(i));
         if(i>=10 && nameInput() && edit.layer==Layer::Symbols){
-            if(key[0]=='-')return spanish()?"-   Guion":"-   Hyphen";
-            if(key[0]=='_')return spanish()?"_   Guion bajo":"_   Underscore";
-            if(key[0]=='.')return spanish()?".   Punto":".   Period";
+            if(key[0]=='-')return LocalLanguage::caption("-   Hyphen","-   Guion");
+            if(key[0]=='_')return LocalLanguage::caption("_   Underscore","_   Guion bajo");
+            if(key[0]=='.')return LocalLanguage::caption(".   Period",".   Punto");
         }
         return key;
     }
@@ -103,13 +103,13 @@ static const char *keyLabel(int i,char (&key)[2]){
         case ShiftKey:return edit.layer!=Layer::Symbols && edit.shift==Shift::Locked?"ABC":nullptr;
         case Symbols:return edit.layer==Layer::Symbols?"ABC":nameInput()?"- _":"@#:";
         case Accents:return edit.layer==Layer::Accents?"ABC":"\xe0";
-        case Space:return spanish()?"Espacio":"Space";
+        case Space:return LocalLanguage::caption("Space","Espacio");
         case LanguageKey:return languageName();
-        case Erase:return spanish()?"Borrar":"Delete";
-        case Paste:return spanish()?"Pegar":"Paste";
+        case Erase:return LocalLanguage::caption("Delete","Borrar");
+        case Paste:return LocalLanguage::caption("Paste","Pegar");
         case Options:return "...";
-        case Control:return edit.stickCursor?"Cursor":spanish()?"Teclas":"Keys";
-        case Done:return spanish()?"Listo":"Done";
+        case Control:return edit.stickCursor?LocalLanguage::menu("Cursor"):LocalLanguage::caption("Keys","Teclas");
+        case Done:return LocalLanguage::caption("Done","Listo");
         default:return nullptr;
     }
 }
@@ -161,19 +161,19 @@ static void form(int port){
     const bool es=spanish();
     const bool player=page==Page::Name && action==Action::Guest;
     if(!IN_IsForegroundWindow())edit.visible=false;
-    const char *title=edit.localProfile?(es?"PERFIL LOCAL":"LOCAL PROFILE"):
-        page==Page::InputName?(es?"PERFIL PUBLICO DE PLUTONIUM":"PUBLIC PLUTONIUM PROFILE"):password()?(inputOpen()?(es?"CONTRASE\xd1" "A":"PASSWORD"):(es?"CLAVE DE SALA":"MATCH PASSWORD")):
-        direct()?(es?"UNIRSE POR IP":"JOIN BY IP"):player?va(es?"NOMBRE DEL JUGADOR %d":"PLAYER %d NAME",guest+1):
-        (es?"NOMBRE DE JUGADOR":"PLAYER NAME");
+    const char *title=edit.localProfile?(LocalLanguage::caption("LOCAL PROFILE","PERFIL LOCAL")):
+        page==Page::InputName?(LocalLanguage::caption("PUBLIC PLUTONIUM PROFILE","PERFIL PUBLICO DE PLUTONIUM")):password()?(inputOpen()?(LocalLanguage::menu("PASSWORD")):(LocalLanguage::caption("MATCH PASSWORD","CLAVE DE SALA"))):
+        direct()?(LocalLanguage::caption("JOIN BY IP","UNIRSE POR IP")):player?va(LocalLanguage::caption("PLAYER %d NAME","NOMBRE DEL JUGADOR %d"),guest+1):
+        (LocalLanguage::caption("PLAYER NAME","NOMBRE DE JUGADOR"));
     modalFrame(-199,-157,398,330);
     text(-176,-131,title,352,.51f,false,6);
-    const char *desc=edit.localProfile?profileRule():page==Page::InputName?(es?"Nombre de perfil":"Profile name"):
-        page==Page::HostKey?(es?"Deja el campo vacio para jugar sin clave.":"Leave blank for an open match."):
-        page==Page::GuestKey?(es?"Escribe la clave del anfitrion.":"Enter the host's password."):
-        direct()?(es?"IPv4 y puerto opcional   192.168.1.20:3074":"IPv4 and optional port   192.168.1.20:3074"):
-        password()?(es?"Introduce la clave.":"Enter your password."):
-        player?(es?"Elige un nombre para este jugador local.":"Choose a name for this local player."):
-        (es?"Elige un nombre para esta partida.":"Enter a name for this match.");
+    const char *desc=edit.localProfile?profileRule():page==Page::InputName?(LocalLanguage::caption("Profile name","Nombre de perfil")):
+        page==Page::HostKey?(LocalLanguage::caption("Leave blank for an open match.","Deja el campo vacio para jugar sin clave.")):
+        page==Page::GuestKey?(LocalLanguage::caption("Enter the host's password.","Escribe la clave del anfitrion.")):
+        direct()?(LocalLanguage::caption("IPv4 and optional port   192.168.1.20:3074","IPv4 y puerto opcional   192.168.1.20:3074")):
+        password()?(LocalLanguage::caption("Enter your password.","Introduce la clave.")):
+        player?(LocalLanguage::caption("Choose a name for this local player.","Elige un nombre para este jugador local.")):
+        (LocalLanguage::caption("Enter a name for this match.","Elige un nombre para esta partida."));
     text(-176,-80,desc,352,.35f);
     box(-176,-67,352,31,.74f);
     box(-176,-67,352,1,.75f,1);
@@ -187,26 +187,26 @@ static void form(int port){
         if(port>=0)label(port,4,show);
         if(hovered==Reveal || edit.visible)accent(92,-66,83,29,.34f);
         else box(92,-66,83,29,.16f,1);
-        center(94,-51.5f,79,va("%s  %s",show,edit.visible?(es?"Ocultar":"Hide"):(es?"Mostrar":"Show")),.29f);
+        center(94,-51.5f,79,va("%s  %s",show,edit.visible?(LocalLanguage::caption("Hide","Ocultar")):(LocalLanguage::caption("Show","Mostrar"))),.29f);
     }
     box(-176,-24,352,181,.35f);
     box(-176,-24,352,23,.44f);
     if(*message)text(-165,-8,message,330,.27f);
     else{
-        const char *mode=edit.list==List::Language?(es?"IDIOMA":"LANGUAGE"):
-            edit.list==List::Options?(es?"OPCIONES":"OPTIONS"):
-            direct()?"IPv4":edit.layer==Layer::Symbols?(es?"SIMBOLOS":"SYMBOLS"):
-            edit.layer==Layer::Accents?(es?"ACENTOS":"ACCENTS"):
+        const char *mode=edit.list==List::Language?(LocalLanguage::caption("LANGUAGE","IDIOMA")):
+            edit.list==List::Options?(LocalLanguage::caption("OPTIONS","OPCIONES")):
+            direct()?"IPv4":edit.layer==Layer::Symbols?(LocalLanguage::caption("SYMBOLS","SIMBOLOS")):
+            edit.layer==Layer::Accents?(LocalLanguage::caption("ACCENTS","ACENTOS")):
             language==Language::French?"AZERTY":language==Language::German?"QWERTZ":"QWERTY";
         text(-165,-8,mode,132,.27f,false,0,false,.82f);
         if(edit.list==List::None){
-            const char *hint=direct()?(es?"Puerto predeterminado   3074":"Default port   3074"):
-                password()?(es?"Distingue mayusculas":"Case sensitive"):
-                edit.localProfile?(es?"Incluye una letra o un numero":"Include a letter or number"):
-                page==Page::InputName?(es?"Letras, numeros, espacio, - _":"Letters, numbers, space, - _"):
-                (es?"Letras, numeros, espacio, . - _":"Letters, numbers, space, . - _");
-            if(port>=0)hint=edit.stickCursor?(es?"Stick   Mover cursor":"Stick   Move cursor"):
-                (es?"Stick   Elegir tecla":"Stick   Select key");
+            const char *hint=direct()?(LocalLanguage::caption("Default port   3074","Puerto predeterminado   3074")):
+                password()?(LocalLanguage::caption("Case sensitive","Distingue mayusculas")):
+                edit.localProfile?(LocalLanguage::caption("Include a letter or number","Incluye una letra o un numero")):
+                page==Page::InputName?(LocalLanguage::caption("Letters, numbers, space, - _","Letras, numeros, espacio, - _")):
+                (LocalLanguage::caption("Letters, numbers, space, . - _","Letras, numeros, espacio, . - _"));
+            if(port>=0)hint=edit.stickCursor?(LocalLanguage::caption("Stick   Move cursor","Stick   Mover cursor")):
+                (LocalLanguage::caption("Stick   Select key","Stick   Elegir tecla"));
             text(165,-8,hint,216,.26f,false,0,true,.78f);
         }
     }
@@ -228,16 +228,16 @@ static void form(int port){
             }
         }
         if(nameInput() && edit.layer==Layer::Symbols){
-            center(-165,76,330,es?"Pulsa ABC para volver a las letras.":"Select ABC to return to letters.",.28f);
+            center(-165,76,330,LocalLanguage::caption("Select ABC to return to letters.","Pulsa ABC para volver a las letras."),.28f);
         }else if(direct()){
-            text(-165,72,es?"Direccion de red local":"Local network address",330,.28f,false,0,false,.72f);
+            text(-165,72,LocalLanguage::caption("Local network address","Direccion de red local"),330,.28f,false,0,false,.72f);
             text(-165,90,"192.168.1.20:3074",330,.30f);
         }
     }
     char choose[12]="Enter",cancel[12]="Esc";
     if(port>=0){label(port,0,choose);label(port,1,cancel);}
-    text(-270,210,va("%s  %s",choose,port>=0 || edit.list!=List::None?(es?"Elegir":"Select"):(es?"Listo":"Done")),88,.31f);
-    text(-174,210,va("%s  %s",cancel,es?"Volver":"Back"),90,.31f);
-    if(port<0)text(268,210,es?"F1  Opciones     Inicio / Fin  Cursor":"F1  Options     Home / End  Cursor",254,.28f,false,0,true,.84f);
+    text(-270,210,va("%s  %s",choose,port>=0 || edit.list!=List::None?(LocalLanguage::caption("Select","Elegir")):(LocalLanguage::caption("Done","Listo"))),88,.31f);
+    text(-174,210,va("%s  %s",cancel,LocalLanguage::caption("Back","Volver")),90,.31f);
+    if(port<0)text(268,210,LocalLanguage::caption("F1  Options     Home / End  Cursor","F1  Opciones     Inicio / Fin  Cursor"),254,.28f,false,0,true,.84f);
 }
 } // namespace Osk

@@ -1,3 +1,12 @@
+#ifdef KISAK_MP
+#include <cgame/cg_draw_names.h>
+#include <client/cl_rank.h>
+extern bool BO1_LocalEventsActive();
+extern bool BO1_GuestLedger(int);
+#include <ddl/ddl_api.h>
+#include <live/live_storage.h>
+#include <live/live_stats.h>
+#endif
 #include "bo1_feedback.h"
 #include "bo1_profile_store.h"
 #include "bo1_match_progress.h"
@@ -52,6 +61,49 @@ static void flush() {
     if(book.commit(book.data)) {dirty=false;retryAt=0;BO1_Trace("profiles verified");}
     else {retryAt=GetTickCount()+3000;BO1_Trace("profiles save pending");}
 }
+#ifdef KISAK_MP
+// These private matches have no ranked service. Pay only fresh, validated
+// primary-seat score. Use T5's native rank thresholds and wallet, leaving
+// prestige, challenge state and every purchase flag to their own systems.
+static bool earn(int points){
+    if(points<=0 || points>10000 || !LiveStorage_OfflineStatsReady(0) ||
+       Dvar_GetBool("xblive_basictraining") || Dvar_GetBool("xblive_rankedmatch"))return false;
+    auto *normal=LiveStorage_GetPersStatsBuffer(0,STATS_LOCATION_NORMAL,1);
+    auto *global=LiveStorage_GetPersStatsBuffer(0,STATS_LOCATION_GLOBAL,1);
+    const auto *root=LiveStats_GetRootDDLState();
+    ddlState_t xp{},cp{};
+    if(!normal || !global || !root || !DDL_MoveTo(root,&xp,2,"PlayerStatsList","RANKXP") ||
+       !DDL_MoveTo(root,&cp,2,"PlayerStatsList","CODPOINTS"))return false;
+    char *base=reinterpret_cast<char*>(normal->statsBuffer);
+    char *account=reinterpret_cast<char*>(global->statsBuffer);
+    const int oldXP=DDL_GetInt(&xp,account), oldMirror=DDL_GetInt(&xp,base), wallet=DDL_GetInt(&cp,base);
+    const int limit=CL_GetMaxXP();
+    if(oldXP<0 || oldXP>limit || limit<=0 || wallet<0)return false;
+    const int nextXP=oldXP+(points<limit-oldXP?points:limit-oldXP);
+    const int before=CL_GetRankForXp(oldXP),after=CL_GetRankForXp(nextXP);
+    if(unsigned(before)>=50 || unsigned(after)>=50 || after<before)return false;
+    const double scale=Dvar_GetFloat("scr_codpointsxpscale");
+    if(!(scale>=0 && scale<=10))return false;
+    int reward=int(points*scale+.5);
+    for(int rank=before+1;rank<=after;++rank){
+        const char *s=CL_GetRankData(rank,MP_RANKTABLE_CP);
+        const int bonus=s?std::atoi(s):0;
+        if(bonus>0 && bonus<=100000)reward+=bonus;
+    }
+    const int cap=Dvar_GetInt("scr_codPointsCap");
+    if(cap>0 && reward>cap-wallet)reward=cap>wallet?cap-wallet:0;
+    if(reward<0 || wallet>0x7fffffff-reward)return false;
+    if(!DDL_SetInt(&xp,nextXP,account) || !DDL_SetInt(&xp,nextXP,base) ||
+       !DDL_SetInt(&cp,wallet+reward,base) ||
+       DDL_GetInt(&xp,account)!=nextXP || DDL_GetInt(&xp,base)!=nextXP ||
+       DDL_GetInt(&cp,base)!=wallet+reward){
+        DDL_SetInt(&xp,oldXP,account);DDL_SetInt(&xp,oldMirror,base);DDL_SetInt(&cp,wallet,base);
+        return false;
+    }
+    if(N4_BackgroundTest())BO1_Trace(va("MP progression XP %d -> %d rank %d -> %d CP %d -> %d",oldXP,nextXP,before,after,wallet,wallet+reward));
+    return true;
+}
+#endif
 static void score(int k,int subject) {
     // Solo Zombies shows the chosen host in the survivor list. Ordinary MP
     // and single-seat LAN/Online always belong to this PC's primary profile.
@@ -59,6 +111,15 @@ static void score(int k,int subject) {
     const int id=useSlot?chosen[k]:0;
     if(unsigned(id)>=8)return;
     dirty|=match.sample(k,subject,clients[k],initial.user[id],book.data.user[id]);
+#ifdef KISAK_MP
+    if(k==0 && match.earned){
+        const int delta=match.earned;
+        match.earned=0;
+        // A listen host receives actual GSC rewards. Never also credit its score.
+        if((Dvar_GetBool("sv_running") && BO1_LocalEventsActive()) || BO1_GuestLedger(0))return;
+        if(!earn(delta) && N4_BackgroundTest())BO1_Trace("MP score excluded");
+    }
+#endif
 }
 }
 const char *profileName(int slot) {

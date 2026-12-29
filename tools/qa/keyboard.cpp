@@ -4,6 +4,8 @@
 #define NOUSER
 #define NOCLIPBOARD
 #include <windows.h>
+#include <wincrypt.h>
+#pragma comment(lib,"Crypt32.lib")
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -72,7 +74,18 @@ static bool IsGamepadKey(int k){return k==K_BUTTON_START || k==K_BUTTON_A || k==
 static const char *Dvar_GetString(const char*){return "";}
 static const char *I_stristr(const char *v,const char *pattern){return std::strstr(v,pattern);}
 static bool useSpanish=false;
+namespace LocalLanguage {
+    static const char *caption(const char *en,const char *es){return useSpanish?es:en;}
+    static const char *menu(const char *en){return en;}
+}
+namespace NexoLan::Ice {
+    static bool bridgeOnly(){return false;}
+    static bool sharedGuest(){return false;}
+}
 namespace Party {
+static bool advancedLinks=false;
+static int focus=0;
+static void linkAction(int){assert(false);}
 #include "state.inl"
 static bool spanish(){return useSpanish;}
 static void sound(Cue){}
@@ -138,7 +151,7 @@ static void profiles(){
     requireText("Public Profile",14,14);
     option(0);option(4);assert(Memory::read()==L"Public Profile");
     keyDown(K_ENTER);
-    assert(page==Page::Closed && Access::handle=="Public Profile" && Access::index==2 && !draft[0]);
+    assert(page==Page::Closed && Access::handle=="Public Profile" && Access::index==0 && Access::hover==-1 && Access::status.empty() && !draft[0]);
     puts("PASS public profile start / confirm, Ctrl+A/C/V, whole field, both Shift directions, selection replacement, controller copy and paste");
     Access::edit();ctrl(1);
     Memory::seed(L"12345678901234567890");ctrl(22);ctrl(3);
@@ -280,7 +293,26 @@ static void layouts(){
     assert(!available(Accents) && !available(Symbols));layoutCheck();finishInput(false);
     puts("PASS four layouts, letters/shift/lock/symbols/accents, mouse and pad, selection preserved, available keys on each page");
 }
+static void stagedPassword(){
+    StagedRoomSecret draft;
+    LanSecret editor;
+    for(size_t n:{size_t(1),size_t(15),size_t(16),size_t(17),LanSecret::capacity}){
+        const std::string password(n,'Z');
+        assert(editor.append(password.data(),password.size()));
+        assert(draft.save(editor) && !editor.used && !editor.bytes);
+        assert(draft.used==n && draft.sealed && draft.padded(n)>=n);
+        if(n>=16)assert(std::memcmp(draft.sealed.get(),password.data(),n)!=0);
+        for(int pass=0;pass<2;++pass){
+            assert(draft.read(editor) && editor.used==n && password==editor.get());
+            editor.clear();
+        }
+    }
+    assert(draft.save(editor) && !draft.used && !draft.sealed);
+    assert(draft.read(editor) && !editor.used);
+    puts("PASS encrypted pre-lobby password, boundaries, re-edit and removal");
+}
 int main(){
+    stagedPassword();
     _set_error_mode(_OUT_TO_STDERR);
     for(bool spanishMode:{false,true}){
         useSpanish=spanishMode;

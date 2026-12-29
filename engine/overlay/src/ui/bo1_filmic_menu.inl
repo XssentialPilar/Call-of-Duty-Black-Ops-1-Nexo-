@@ -78,12 +78,12 @@ static void BO1_GraphicsMove(itemDef_s *item,float y,float h)
     if(Item_IsTextDefType(item) && item->typeData.textDef)item->typeData.textDef->textRect[0]={};
 }
 
-static void BO1_FilmLanguage(multiDef_s *list,bool es)
+static void BO1_FilmLanguage(multiDef_s *list)
 {
-    list->dvarList[0]=es?"DESACTIVADO":"OFF";
-    list->dvarList[1]=es?"BAJO":"LOW";
-    list->dvarList[2]=es?"MEDIO":"MEDIUM";
-    list->dvarList[3]=es?"ALTO":"HIGH";
+    list->dvarList[0]=LocalLanguage::caption("OFF","DESACTIVADO");
+    list->dvarList[1]=LocalLanguage::caption("LOW","BAJO");
+    list->dvarList[2]=LocalLanguage::caption("MEDIUM","MEDIO");
+    list->dvarList[3]=LocalLanguage::caption("HIGH","ALTO");
 }
 
 template <class MakeLayer>
@@ -98,7 +98,6 @@ static void BO1_AddFilmicRows(menuDef_t *menu,int insert,const itemDef_s *back,
     static GenericEventHandler leave{"leaveFocus",&leaveScript,nullptr};
     static GenericEventHandler focus{"onFocus",&focusScript,&leave};
     static GenericEventHandler click{"action",&clickScript,&focus};
-    const bool es=BO1_AaSpanish();
     itemDef_s *added[6]{};
     for(int i=0;i<2;++i){
         const auto *source=i?slider:choice;
@@ -128,7 +127,7 @@ static void BO1_AddFilmicRows(menuDef_t *menu,int insert,const itemDef_s *back,
             data->focusTypeData.multi=list;
             list->count=4;
             for(int j=0;j<4;++j)list->dvarValue[j]=float(j);
-            BO1_FilmLanguage(list,es);
+            BO1_FilmLanguage(list);
         }
         added[3*i]=bg;added[3*i+1]=caption;added[3*i+2]=input;
     }
@@ -164,13 +163,12 @@ static bool BO1_FilmHidden(const itemDef_s *item)
     }else if(item->type==1){
         auto *text=item->typeData.textDef;
         if(master){
-            const bool es=BO1_AaSpanish();
-            const char *name=es?"DESENFOQUE":"MOTION BLUR";
+            const char *name=LocalLanguage::caption("MOTION BLUR","DESENFOQUE");
             if(text->text!=name){text->text=name;text->textRect[0]={};}
         }else if(!strcmp(part,"strength_label")){
-            static char caption[40];
+            static char caption[128];
             const int percent=int(Dvar_GetFloat(strength)*100.+.5);
-            snprintf(caption,sizeof(caption),"%s  %d%%",BO1_AaSpanish()?"INTENSIDAD":"BLUR STRENGTH",percent);
+            snprintf(caption,sizeof(caption),"%s  %d%%",LocalLanguage::caption("BLUR STRENGTH","INTENSIDAD"),percent);
             text->text=caption;text->textRect[0]={};
         }
     }
