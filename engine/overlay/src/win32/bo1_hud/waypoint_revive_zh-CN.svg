@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="white" fill-rule="evenodd">
+<title>救援</title>
+<defs><clipPath id="tip"><path d="M17.92 117.76H238.08L128 230.4Z"/></clipPath></defs>
+<path fill="black" d="M0 0H256V120.32L128 256 0 120.32Z"/>
+<g transform="translate(54 28) scale(1.23 1)"><path fill="none" stroke="#fff" stroke-width="4.5" stroke-linejoin="bevel" d="M0 14H27 M14 0V64L12 66H5 M20 2L25 9 M2 24L9 35 M2 56L14 40 M25 22L14 37 M14 39L25 53 M36 0.5L32 18L26 31 M33 16H52 M47 16L45 33L41 46L35 57L25 67 M32 22L35 38L41 53L50 67.5"/></g><g transform="translate(138 28) scale(1.23 1)"><path fill="none" stroke="#fff" stroke-width="4.5" stroke-linejoin="bevel" d="M0 18H17 M9 0V64L7 66H1 M1 44L17 36 M50 2.5L18 7 M20 12L24 22 M31 10L35 20 M49 8L42 23 M19 25H50 M17 36H52 M30 25L27 42L22 54L15 63 M26 45H47L42 54L35 61L24 67 M27 46L34 56L42 62L51 66.5"/></g>
+<g clip-path="url(#tip)">
+  <path d="M0 117H256V231H0Z"/>
+  <path stroke="#bfbfbf" stroke-width="4.096" d="M0 135.68H256 M0 153.60H256 M0 171.52H256 M0 189.44H256 M0 207.36H256"/>
+</g>
+</svg>

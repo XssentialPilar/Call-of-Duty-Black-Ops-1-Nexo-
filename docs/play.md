@@ -2,11 +2,11 @@
 
 # Play with NEXO Online P2P, LAN Party or split-screen
 
-[NEXO Online P2P](#nexo-online-p2p) · [Set up LAN Party](lan-party.md) · [Choose languages](#language) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.4.0.md)
+[NEXO Online P2P](#nexo-online-p2p) · [Set up LAN Party](lan-party.md) · [Choose languages](#language) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.4.1.md)
 
 Start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam. [Installation and upgrades](install.md).
 
-**Use NEXO 1.4.0 on every PC.** LAN discovery filters out other releases, and joining by IP still checks the version. Online links from different releases are incompatible. After updating, create a new lobby and send a fresh link. [LAN security and version checks](lan-party.md)
+**Use NEXO 1.4.1 on every PC.** LAN discovery filters out other releases, and joining by IP still checks the version. Online links from different releases are incompatible. After updating, create a new lobby and send a fresh link. [LAN security and version checks](lan-party.md)
 
 | Mode | Local players | Where to start |
 | --- | --- | --- |
@@ -39,13 +39,15 @@ Open **Play** in Multiplayer or **Online** on the Zombies TV. Choose the same mo
 
 | Host Match · Host | Join by Link · Guest |
 | :---: | :---: |
-| [![Host Match in Multiplayer](media/v1312/online-host.png)](media/v1312/online-host.png) | [![Join by Link in Multiplayer](media/v1312/online-join.png)](media/v1312/online-join.png) |
+| [![Host Match in Multiplayer](media/v141/online-host.png)](media/v141/online-host.png) | [![Join by Link in Multiplayer](media/v141/online-join.png)](media/v141/online-join.png) |
 
 **Link Lifetime** offers one minute or **No expiry** while the room stays open. **Generate New Link** replaces the current invitation. Players already admitted stay in the room. Pending guests using the old link need the replacement. If you plan to share a screenshot, use **Hide Link** first.
 
 ### Join a room
 
-Copy the complete invitation. Select **Join by Link → Paste Link**. You join as **NEXO** automatically, with a number assigned by the room. Enter the password only if prompted. To use your own name, select **More options → Player name → Ask when joining** before pasting. The shared link does not require a reply. Wait for the roster, then choose **Join Match** when the host starts. If the host ends the match and stays in the lobby, wait there for the next start. Use **Back** from the lobby to leave the group.
+Open **Join by Link**. Before pasting a shared link, check **More options → Player name**. The game uses your chosen primary [profile alias](#saved-statistics) by default if available. Otherwise it uses **NEXO**, and the room assigns a number. You can choose **NEXO** even with an alias set, or select **Ask when joining** to type a different nickname.
+
+Copy the complete invitation and select **Paste Link**. Enter the password only if prompted. The shared link does not require a reply. Wait for the roster, then choose **Join Match** when the host starts. If the host ends the match and stays in the lobby, wait there for the next start. Use **Back** from the lobby to leave the group.
 
 ### Automatic connection with one room link
 
@@ -72,7 +74,7 @@ Press **F1** in the host lobby. If you request a copy while the address is still
 2. Save the settings and create a new room in **Automatic**. The invitation works the same way. A saved credential does not prove the relay is reachable. Check **F1** after a guest joins.
 3. To clear the saved access for this Windows user, open **TURN… → Remove access** and reopen the room. Do this separately if you restore the game.
 
-[![Optional TURN settings in the Windows installer](media/v1312/en-turn.png)](media/v1312/en-turn.png)
+[![Optional TURN settings in the Windows installer](media/v141/en-turn.png)](media/v141/en-turn.png)
 
 The installer stores the credential in Windows Credential Manager on this PC. NEXO never embeds it in a room link. The installer includes no provider account or subscription. Credentials can expire and providers can limit traffic. A host with a private Turnix Free project can also use the [optional provisioning tool](turn.md).
 
@@ -104,11 +106,11 @@ The white line counts down the current attempt. The message above it identifies 
 
 The first attempt lasts up to **30 seconds**. If the host does not answer, one automatic retry can run for up to **90 seconds**. You can cancel either attempt. Time spent entering your details is separate. The connection timer does not extend the invitation's lifetime.
 
-| Room Link · Private network example | Guest · Connection check |
+| Host · Create a room | Guest · Name and connection |
 | :---: | :---: |
-| [![Room Link for a private network with the invitation hidden](media/v1312/room-link.png)](media/v1312/room-link.png) | [![Guest verifying the encrypted connection during the first attempt](media/v1312/online-verify.png)](media/v1312/online-verify.png) |
+| [![Options for creating a private room](media/v141/online-create.png)](media/v141/online-create.png) | [![Player name and connection options before joining](media/v141/online-options.png)](media/v141/online-options.png) |
 
-If the host closed the room, ask for a new invitation. If you see no response, check that everyone has the same game mode and NEXO release, ask the host to confirm the link is still valid and try **Paste Link Again**. Network restrictions can prevent a direct connection even with a valid link. [Screenshots](gallery.md) · [What was tested](validacion-1.4.0.md)
+If the host closed the room, ask for a new invitation. If you see no response, check that everyone has the same game mode and NEXO release, ask the host to confirm the link is still valid and try **Paste Link Again**. Network restrictions can prevent a direct connection even with a valid link. [Screenshots](gallery.md) · [What was tested](validacion-1.4.1.md)
 
 ## Join and choose profiles
 
@@ -117,13 +119,15 @@ If the host closed the room, ask for a new invitation. If you see no response, c
 3. Choose a profile using **Tab**, **X** on Xbox or **Square** on PlayStation. Profiles in use are skipped. Nexo has eight local profile slots. At most four are active at once.
 4. The host chooses **Change Map** or other available match options, then **Start Match**. If a device drops out, reconnect it before starting. To change the host device, back out of the lobby first.
 
-[![Zombies Split Screen lobby waiting for local players on Five](media/v1312/five-lobby.png)](gallery.md#split-screen)
+[![Zombies Split Screen lobby on Kino der Toten](media/v141/kino-lobby.png)](gallery.md#split-screen)
 
 Two players share the screen horizontally, with Player 1 on top. Three players get one wide view above two smaller views. Four players get a 2 × 2 grid. Each view has its own HUD and input prompts.
 
 ### Saved statistics
 
-Open **Settings → Player** to review your eight local slots. Select **Name Changes** before **Edit Name** to keep the new name on this PC or use it for the current session in this mode. Profile names accept 3–16 letters (A–Z), digits, hyphens and underscores, with at least one letter or digit. The local name is separate from a room nickname. Edit your name before joining. The server keeps the admitted name for the match and assigns a private session ID. Rejoining may change the ID. It is not an account or a permanent hardware identifier.
+Open **Settings → Player** before joining a room. The menu starts on your primary profile. Choose one of the eight local slots, set **Name Changes** to **Save on this PC** or **This Session**, then select **Edit Name**. Temporary names now carry across modes until you close the game. Use a unique name of 3–16 characters with letters A–Z, digits, hyphens and underscores. Include at least one letter or digit. Renaming a slot keeps its records.
+
+LAN and Online can suggest the alias you chose for your primary profile. [Choose a different room nickname](#join-a-room) without changing the profile. The roster and match use the name confirmed at admission. A private session ID can change when you rejoin.
 
 **Split-screen Host** picks the default local host slot. **Ask Every Time** shows a picker at local lobby entry. The choice in that picker applies once. The LAN and Online host keep their primary identity. This menu does not erase records, transfer them between slots or change the campaign save. The campaign information belongs to the Windows profile. A dash indicates missing data.
 
@@ -137,7 +141,11 @@ Windows protects new saves under the current user. The game alternates two gener
 
 **Multiplayer → Settings → Player → Unlock All** starts **Off**. Change it before entering a lobby. Turning it on gives local players access to equipment without raising rank, spending COD Points or recording permanent purchases. Turn it off to restore rank and purchase checks. The game falls back to starter equipment for unavailable items when preparing a match.
 
-Split-screen players keep their own classes and match records. They share the primary account's MP rank and purchases on this PC. **Settings → Player** in MP shows this account's rank, COD Points and XP above the selected slot's records.
+Split-screen players keep their own classes and match records. They share the primary account's MP rank and purchases on this PC. **Settings → Player** in MP shows this account's rank, COD Points and XP above the selected slot's records. The XP bars on the Playercard, in the Combat Record and on the After Action Report now leave room for translated labels and the next rank.
+
+| Playercard · XP to next rank | Combat Record · Weapon accuracy |
+| :---: | :---: |
+| [![Rank 17 and the XP needed to reach rank 18](media/v141/playercard.png)](media/v141/playercard.png) | [![Weapon accuracy in the Multiplayer Combat Record](media/v141/combat-record.png)](media/v141/combat-record.png) |
 
 For eligible LAN and private Online matches, the host evaluates supported challenge and reward events. NEXO checks the guest slot and connection when applying updates. Ordinary match records, purchases and challenges are separate. A final score alone does not establish that a particular challenge was completed. The local tests cover selected events and tiers. Full parity with every original online reward remains unverified.
 
@@ -145,7 +153,7 @@ Once **Create a Class → Face Paint** is available, hover over a row or use the
 
 ### Language
 
-Leave the match and lobby. Open **Settings → Language**, highlight a row and use left or right to change it. **Original** identifies game files on your PC. **NEXO** identifies a translation pack. A row with only one available language has no arrows.
+On [first launch](languages.md#first-launch), Windows language preferences help select each available track. To change a saved choice, leave the match and lobby. Open **Settings → Language**, highlight a row and use left or right to change it. **Original** identifies game files on your PC. **NEXO** identifies a translation pack. A row with only one available language has no arrows.
 
 | Row | What changes |
 | --- | --- |
@@ -162,6 +170,8 @@ The game writes the three choices together in `localization.txt` and keeps the f
 Let the game finish saving at a checkpoint. On your next launch, choose **Campaign → Resume Game** under the same Windows account. The game checks `players\campaign.nxs` and can try `players\campaign.nxs.bak` if the latest checkpoint is unreadable. An older checkpoint cannot override later mission progress. Without a compatible checkpoint, the game can fall back to the start of the unlocked mission.
 
 Windows Data Protection (DPAPI) protects both copies. [Back up the whole folder](install.md#updating-from-an-earlier-release) before starting a new campaign. Selecting a different NEXO player slot keeps the same campaign.
+
+Version 1.4.1 restores the mission and difficulty using your current profile name and active session. If a checkpoint left you on a black screen in an earlier release, back up both copies, update and try **Resume Game** again. If the problem persists, keep the backups and check the [diagnostic log](install.md#troubleshooting). [Vorkuta tests](validacion-1.4.1-perfil.md).
 
 ### Local Multiplayer replays
 
@@ -203,7 +213,7 @@ Set Windows to **Extend** before starting a match. Duplicate mode gives both scr
 
 **To send P2 to a TV**, select the TV in Player Display, then select its HDMI audio device in Player Audio. Check the player number and **CURRENT** on the chosen row. P1 now uses the whole original display if nobody else shares it. Players sharing a screen keep their local order. The game scales each output from the configured render resolution. A disconnected screen returns its players to the game window.
 
-**To change the sound**, use Player Audio or the Sound Device row in Sound. Both open the same selector during local play. All players start on the Windows default. Use left and right to adjust the current output from 0% to 250% in ten-point steps. Every output starts at 100%. The ordinary game volume sliders affect every output.
+**To change the sound**, use Player Audio or the Sound Device row in Sound. Both open the same selector during local play. This release uses native XAudio2 playback. All players start on the Windows default. Use left and right to adjust the current output from 0% to 250% in ten-point steps. Every output starts at 100%. The ordinary game volume sliders affect every output.
 
 A device shared by several players has one volume and one mix. For each world sound the game uses the nearest listener on that device. For independent perspectives, use separate playback devices. Moving video and changing audio are independent choices for the session. If a playback device disconnects, its listeners return to the Windows default. Reconnect and select it again to switch back.
 
@@ -239,13 +249,15 @@ When all players have opened their menus, wait for the **GAME PAUSED** badge. It
 
 ### Zombies results
 
-A down affects the individual player. When the final survivor falls, the world turns monochrome for everyone and revive markers clear. HUD colors remain visible. The results screen brings everyone together. Restarting restores the map colors.
+A down affects the individual player. The revive marker follows **Settings → Language → Game Text**. Revive messages include the other player's name when available. When the final survivor falls, the world turns monochrome for everyone and revive markers clear. HUD colors remain visible. The results screen brings everyone together. Restarting restores the map colors.
 
 ## Graphics in split screen
 
 Open **Settings → Graphics → Anti-Aliasing**. Choose a supported MSAA level or SMAA 1x, T2x, S2x or 4x. The two temporal modes expose **Sharpness**. SMAA replaces hardware MSAA for that selection. Adjust **Motion Blur** and **Blur Strength** separately, then select **Apply**. [Graphics menu screenshots](gallery.md#graphics).
 
 Each main camera uses its own scene rectangle and history. The game draws the HUD afterward. For four players, a 1920 × 1200 display gives each view 960 × 600 pixels. Choose the native display resolution first. Fine lines can still shimmer at low resolutions.
+
+The cameras share one queue for texture loading. The game uses available memory to load more textures before the first view and continues loading during play. This can add a few seconds at the start of a match. In [local four-player tests](validacion-1.4.1-carga.md#pantalla-dividida), Nuketown and Kino der Toten had fewer long frames during play. Stutters can still occur.
 
 ## Controllers
 
@@ -257,7 +269,7 @@ Open the options menu and switch to the **Controls** tab. Choose **Gamepad** to 
 
 Press a button on the controller you want to configure. Verify its port, then select **Manual** with Enter, F3 or the left trigger to use the displayed model. Select **Auto** with F4 or the right trigger to restore detection for that port. Browsing alone leaves the other players' prompts and bindings intact.
 
-[![Controls with Gamepad selected and Controller Layout immediately below it](media/v1312/gamepad.png)](gallery.md#controllers)
+[![Gamepad settings in Spanish with Controller Layout immediately below Gamepad](media/v141/gamepad.png)](gallery.md#controllers)
 
 The guide has separate views for Xbox 360, One and Series, DualShock 3, DualShock 4, DualShock 4 V2, DualSense and DualSense Edge. The Nintendo tab includes both Switch Pro generations, two paired Joy-Con layouts, Wii U Pro and Wii U GamePad via adapter. The Steam tab includes Steam Deck and both Steam Controller layouts. Within the guide, Tab changes brands, F2 shows extra buttons on the new layouts, F3 applies the layout to the current port, and F4 restores automatic detection. F5 toggles motion aiming on supported devices while viewing the active profile. Hold the left trigger to use it. A shared driver, adapter or input translation layer can hide the original model. The game uses the identity it receives. Generic mappings may show Xbox-style prompts.
 

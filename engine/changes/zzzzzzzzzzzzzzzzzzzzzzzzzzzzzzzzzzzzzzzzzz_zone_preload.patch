@@ -1,0 +1,12 @@
+--- a/src/gfx_d3d/r_stream.cpp
++++ b/src/gfx_d3d/r_stream.cpp
+@@ -1466,6 +1466,9 @@
+                 streamFrontendGlob.forcedImageImportance,
+                 streamFrontendGlob.touchedImageImportance);
+             R_StreamUpdate_AddInitialImages(streamFrontendGlob.initialImageImportance);
++#ifdef BO1_LOCAL_MODULES
++            ZoneHistory::primeLoading();
++#endif
+             sortCmd.frontend = &streamFrontendGlob;
+             sortCmd.diskOrder = 1;
+             Sys_AddWorkerCmdInternal(&r_stream_sortWorkerCmd, (unsigned __int8 *)&sortCmd, 0);

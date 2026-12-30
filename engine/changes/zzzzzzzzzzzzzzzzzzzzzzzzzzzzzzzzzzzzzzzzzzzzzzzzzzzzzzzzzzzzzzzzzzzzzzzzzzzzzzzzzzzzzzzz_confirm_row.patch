@@ -1,0 +1,16 @@
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -12724,5 +12724,11 @@
+         // and leave the original click target and cursor position intact.
+         const float remain=rect->x+rect->w-x;
+-        const float span=w>0 && w<remain?w:remain;
++        // The replacement confirmation uses a single full-width action
++        // list with a leading icon column. A narrow text cell shrinks the
++        // second row even though its highlight spans the dialog.
++        const bool confirm=item->parent &&
++            item->parent->window.name &&
++            !I_stricmp(item->parent->window.name,"menu_game_mode_upload_confirm");
++        const float span=(!confirm && w>0 && w<remain)?w:remain;
+         if(font && span>=24 && h>=9 && fabsf(textDefPtr->textalignx)<span &&
+            !strchr(text,'\n') && !strchr(text,'\r') && !item->window.rotation){

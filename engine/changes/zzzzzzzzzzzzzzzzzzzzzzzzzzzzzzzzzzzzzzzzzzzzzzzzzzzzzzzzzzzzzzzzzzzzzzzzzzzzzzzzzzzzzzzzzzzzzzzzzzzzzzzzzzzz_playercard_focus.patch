@@ -1,0 +1,21 @@
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -11428,7 +11428,7 @@
+             bounds.w>=24 && bounds.h>=9 && (status || !(item->window.staticFlags&0x800000)) &&
+             !strchr(textPtr,'\n') && !strchr(textPtr,'\r') &&
+             (selector || item->type==9 || item->type==3 ||
+-             (item->type==1 && (status || NexoMenuFit::localizedRow(menuName) || item->window.border || item->window.style ||
++             (item->type==1 && (status || NexoMenuFit::localizedRow(menuName,bounds.w,bounds.h) || item->window.border || item->window.style ||
+                 (label && (*textDefPtr->text=='@' || textDefPtr->text!=textPtr)) ||
+                 !I_stricmp(menuName,"main_text") || !I_stricmp(menuName,"live_flyout") ||
+                 !I_stricmp(menuName,"menu_xboxlive")))) &&
+@@ -11455,7 +11455,7 @@
+             b.x=NexoMenuFit::anchor(b.x,b.w,bounds.x,bounds.w,edge);
+             // Wrapped paragraphs and free anchors have their own placement.
+             const bool rowBaseline=bounds.h<=32 && !(item->window.staticFlags&0x800000) &&
+-                (NexoMenuFit::localizedRow(menuName) || selector || item->type==3);
++                (NexoMenuFit::localizedRow(menuName,bounds.w,bounds.h) || selector || item->type==3);
+             if(rowBaseline)b.y=NexoMenuFit::baseline(b.y,bounds.y,bounds.h,b.h);
+             if(N4_BackgroundTest() && std::getenv("NEXO_QA_MENU_BOUNDS")){
+                 static int samples=0,shrunk=0,failed=0;

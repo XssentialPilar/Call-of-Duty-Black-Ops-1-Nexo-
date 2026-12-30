@@ -33,9 +33,29 @@ internal static class Languages {
         return tables;
     }
 
-    internal static string WindowsLanguage(){
-        try{return Resolve(CultureInfo.GetCultureInfo(GetUserDefaultUILanguage()).Name);}
-        catch(CultureNotFoundException){return Resolve(CultureInfo.CurrentUICulture.Name);}
+    static string WindowsTag(){
+        try{return CultureInfo.GetCultureInfo(GetUserDefaultUILanguage()).Name;}
+        catch(CultureNotFoundException){return CultureInfo.CurrentUICulture.Name;}
+    }
+    internal static string WindowsLanguage(){return Resolve(WindowsTag());}
+    internal static string WindowsPack(){return PackFor(WindowsTag(),CultureInfo.CurrentCulture.Name);}
+    // The installer window can fall back to a related translation. An
+    // optional game pack should be preselected only for a matching region.
+    internal static string PackFor(string name,string regional){
+        string tag=(name??"").Replace('_','-').ToLowerInvariant();
+        string hint=(regional??"").Replace('_','-').ToLowerInvariant();
+        if(tag.Length==2 && hint.StartsWith(tag+"-",StringComparison.Ordinal))tag=hint;
+        string[] parts=tag.Split('-');
+        string script=parts.Length>1 && parts[1].Length==4?parts[1]:"";
+        int index=script==""?1:2;
+        string region=parts.Length>index?parts[index]:"";
+        if(parts[0]=="es"){
+            const string latin="|419|mx|us|ar|bo|cl|co|cr|cu|do|ec|gt|hn|ni|pa|pe|pr|py|sv|uy|ve|";
+            return (region.Length==2 || region=="419") && latin.Contains("|"+region+"|")?"es-419":null;
+        }
+        if(parts[0]=="pt")return region=="br"?"pt-BR":null;
+        if(parts[0]=="zh")return script=="hans" || (script=="" && (region=="cn" || region=="sg"))?"zh-CN":null;
+        return Resolve(tag);
     }
     internal static string Resolve(string name){
         string[] parts=(name??"").Split('-');

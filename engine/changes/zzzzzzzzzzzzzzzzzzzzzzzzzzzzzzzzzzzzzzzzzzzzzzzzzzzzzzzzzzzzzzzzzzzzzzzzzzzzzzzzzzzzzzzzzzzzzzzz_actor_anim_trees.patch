@@ -1,0 +1,61 @@
+diff --git a/src/game_mp/g_main_mp.cpp b/src/game_mp/g_main_mp.cpp
+--- a/src/game_mp/g_main_mp.cpp
++++ b/src/game_mp/g_main_mp.cpp
+@@ -1003,52 +1003,12 @@
+         __debugbreak();
+     }
+ 
+-    // TODO(SP) Dog_CreateAnims is MP-only in retail and SHOULD be excluded from
+-    // SP -- but excluding it here is NOT safe in this tree today, and doing so
+-    // hangs the SP boot.  MEASURED, not predicted: guarding this call out under
+-    // #ifndef KISAK_SP was built, deployed and run on 2026-08-27.  The process
+-    // died with exit code 0x80000003 (STATUS_BREAKPOINT) and
+-    // console_mp.log stopped mid-animscript-load, ~2400 lines short of
+-    // CL_InitCGame, which the unguarded build reaches normally.
+-    //
+-    // CAUSE: s_dogAnims is load-bearing on the SP path in THIS tree.
+-    //   * actor_mp.cpp:316-318 -- Actor_AddToWorld does
+-    //         anims = Dog_GetAnims();
+-    //         if ( !anims && !Assert_MyHandler(... "anims") ) __debugbreak();
+-    //     for EVERY actor added to the world, then feeds it to
+-    //     Com_XAnimCreateSmallTree.  Assert_MyHandler's live body is
+-    //     `__debugbreak(); return 1;` (assertive.cpp, see agents.md 7.7), so this
+-    //     is an unconditional crash in Release, not a Debug-only check.
+-    //   * g_main_mp.cpp:2225 G_LoadAnimTreeInstances does the same for the 8
+-    //     actorCorpseInfo trees (there only iassert, i.e. silent in Release --
+-    //     which would hand XAnimCreateTree a null and fault slightly later).
+-    //
+-    // So the "61 Could not load xanim lines are pure log noise" reading is WRONG:
+-    // the dog anim tree is consumed unconditionally by every SP actor spawn.  It
+-    // is only reachable at all BECAUSE of the unresolved species /
+-    // g_animScriptTable problem (every SP actor is currently handed the dog
+-    // animscript set) -- i.e. this call and that problem are the SAME issue, and
+-    // this one cannot be retired before it is.  Deliberately left in place.
+-    //
+-    // The retail-absence evidence itself is solid and worth keeping for whoever
+-    // does the species pass -- it just does not license removing the call yet.
+-    // Verified in the SP binary 2026-08-27, unanchored substring searches (an
+-    // anchored pattern can report a real string as missing, see agents.md):
+-    //     "Dog_CreateAnims"   0 hits     (the Dog_DebugPrint literal)
+-    //     "shep"              0 hits     (covers german_shepherd_* and the
+-    //                                     misspelled german_shepard_* alike)
+-    //     "DOG_ANIMS"         0 hits     (the XAnimCreateAnims table name)
+-    // Positive controls, same tool, same program, all found:
+-    //     "void_loop" 0x009daae0, "dog_init" 0x00a094e4,
+-    //     "zombie_dog_init" 0x009f2c3c, "XAnimCreateAnims" 0x009f13dc,
+-    //     plus 21 dog/zombie_dog animscript state names.
+-    // The last two controls are the sharp ones: the xanim-table CONSTRUCTOR and
+-    // the dog ANIMSCRIPT names are both present in SP, so this is not a search
+-    // blind to dog content -- retail SP specifically does not ship the xanim
+-    // NAME TABLE.
+-    // The 61 "Could not load xanim" lines it emits are therefore EXPECTED noise
+-    // for now, and are the cheapest visible symptom of the species problem.
++#ifndef KISAK_SP
++    // The fixed 60-node tree belongs to MP. SP now initializes actors and
++    // corpses from G_GetActorAnims_SP, then dog_init and zombie_dog_init
++    // select their individual ATRs, including when the map ships dog clips.
+     Dog_CreateAnims(Hunk_AllocXAnimServer);
++#endif
+     SpawnSystem_Init();
+ 
+     VehAnim_Init();

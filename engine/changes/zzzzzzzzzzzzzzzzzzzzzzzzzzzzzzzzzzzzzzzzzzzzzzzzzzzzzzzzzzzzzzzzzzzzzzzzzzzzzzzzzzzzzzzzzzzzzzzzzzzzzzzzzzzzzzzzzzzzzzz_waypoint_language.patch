@@ -1,0 +1,25 @@
+diff --git a/src/gfx_d3d/rb_corona.cpp b/src/gfx_d3d/rb_corona.cpp
+--- a/src/gfx_d3d/rb_corona.cpp
++++ b/src/gfx_d3d/rb_corona.cpp
+@@ -691,6 +691,9 @@
+     }
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++namespace bo1pad { const Material *worldWaypoint(const Material *); }
++#endif
+ void __cdecl RB_DrawWaypoint(
+     Material *material,
+     GfxColor color,
+@@ -714,7 +717,11 @@
+     if (R_StreamTouchMaterialAndCheck(material, 0))
+     {
+         RB_SetIdentity();
++#ifdef BO1_LOCAL_MODULES
++        RB_SetTessTechnique(bo1pad::worldWaypoint(material), 4u);
++#else
+         RB_SetTessTechnique(material, 4u);
++#endif
+         R_TrackPrims(&gfxCmdBufState.prim, GFX_PRIM_STATS_FX);
+         position_4 = origin[1];
+         position_8 = origin[2];

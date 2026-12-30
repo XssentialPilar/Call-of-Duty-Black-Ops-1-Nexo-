@@ -40,12 +40,13 @@ static float glyph(size_t pos,float x,bool paint){
             scalar&=(1u<<(7-n))-1;
             for(size_t j=1;j<n;++j)scalar=(scalar<<6)|(p[j]&63);
         }
-        // The PC game's font reader uses single byte Latin glyphs. Keep
-        // unrepresentable scalars exact and legible as U+XXXX on reveal.
-        if((scalar>=32 && scalar<=126) || (scalar>=160 && scalar<=255))labelText[0]=char(scalar);
-        else std::snprintf(labelText,sizeof labelText,"U+%04X",scalar);
+        // Use exactly the same UTF-8 decoder and fallback atlas as HUD text.
+        // Keep a readable code point for absent glyphs, without editing the field.
+        if(scalar>=32 && scalar<=0xffff && (scalar<=255 || NexoType::find(NexoUtf::mark|scalar))){
+            labelText[NexoUtf::encode(scalar,labelText)]=0;
+        }else std::snprintf(labelText,sizeof labelText,"U+%04X",scalar);
     }
-    const float scale=labelText[1]?.26f:.40f;
+    const float scale=labelText[0]=='U' && labelText[1]=='+'?.26f:.40f;
     auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale);
     const float w=font?(std::max)(3.f,float(UI_TextWidth(labelText,15,font,scale))):8.f;
     if(paint){
@@ -89,9 +90,9 @@ static int field(float mouse,bool paint){
     return int(pos);
 }
 static int fieldHit(float px){return field(px,false);}
-static const char *keyLabel(int i,char (&key)[2]){
+static const char *keyLabel(int i,char (&key)[4]){
     if(i<40){
-        key[0]=char(character(i));
+        key[NexoUtf::encode(character(i),key)]=0;
         if(i>=10 && nameInput() && edit.layer==Layer::Symbols){
             if(key[0]=='-')return LocalLanguage::caption("-   Hyphen","-   Guion");
             if(key[0]=='_')return LocalLanguage::caption("_   Underscore","_   Guion bajo");
@@ -102,7 +103,7 @@ static const char *keyLabel(int i,char (&key)[2]){
     switch(i){
         case ShiftKey:return edit.layer!=Layer::Symbols && edit.shift==Shift::Locked?"ABC":nullptr;
         case Symbols:return edit.layer==Layer::Symbols?"ABC":nameInput()?"- _":"@#:";
-        case Accents:return edit.layer==Layer::Accents?"ABC":"\xe0";
+        case Accents:return edit.layer==Layer::Accents?"ABC":book(language)?languageName():"\xe0";
         case Space:return LocalLanguage::caption("Space","Espacio");
         case LanguageKey:return languageName();
         case Erase:return LocalLanguage::caption("Delete","Borrar");
@@ -130,7 +131,7 @@ static void button(int i,int port){
         box(x,y+20,w,1,.28f);
     }
     if(current || active)accent(x,y+19.5f,w,1.5f);
-    char key[2]{};
+    char key[4]{};
     const char *caption=keyLabel(i,key);
     const int hint=i==ShiftKey?8:(i==Accents && password()) || (i==Symbols && nameInput())?10:
         i==Space?3:i==Erase?2:i==LeftKey?6:i==RightKey?7:i==Control?11:i==Done?9:-1;
@@ -196,8 +197,9 @@ static void form(int port){
         const char *mode=edit.list==List::Language?(LocalLanguage::caption("LANGUAGE","IDIOMA")):
             edit.list==List::Options?(LocalLanguage::caption("OPTIONS","OPCIONES")):
             direct()?"IPv4":edit.layer==Layer::Symbols?(LocalLanguage::caption("SYMBOLS","SIMBOLOS")):
+            bookOpen()?va("%s   %d / %d",languageName(),edit.bookPage+1,pageCount(language)):
             edit.layer==Layer::Accents?(LocalLanguage::caption("ACCENTS","ACENTOS")):
-            language==Language::French?"AZERTY":language==Language::German?"QWERTZ":"QWERTY";
+            layouts[int(language)].mode;
         text(-165,-8,mode,132,.27f,false,0,false,.82f);
         if(edit.list==List::None){
             const char *hint=direct()?(LocalLanguage::caption("Default port   3074","Puerto predeterminado   3074")):
@@ -212,12 +214,22 @@ static void form(int port){
     }
     if(edit.list!=List::None){
         for(int i=0;i<count();i++){
+            if(edit.list==List::Language){
+                const float x=i>=rowsPerColumn?0.f:leftKey;
+                const float y=keyY+layoutPitch*(i%rowsPerColumn);
+                const bool selected=i==edit.choice;
+                if(selected)accent(x,y,163,layoutPitch-1,.96f);
+                else box(x,y,163,layoutPitch-1,.1f,1);
+                center(x+2,y+9.75f,23,layouts[i].code,.264f,selected);
+                center(x+26,y+9.75f,124,option(i),.30f,selected);
+                if(i==int(language))center(x+150,y+10,12,"*",.31f,selected);
+                continue;
+            }
             float y=keyY+step*i;
             const bool hot=i==edit.choice;
             if(hot)accent(leftKey,y,330,21,.96f);
             else box(leftKey,y,330,21,.1f,1);
             text(leftKey+8,y+15,option(i),302,.32f,hot);
-            if(edit.list==List::Language && i==int(language))text(156,y+15,"*",14,.32f,hot,0,true);
         }
     }else{
         for(int i=0;i<60;i++){

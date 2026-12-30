@@ -88,7 +88,31 @@ int main(int argc,char **argv){
     const auto *api=NexoLanguages_v1(NexoLocale::version);
     assert(NexoLocale::accept(api));
     NexoLocale::service=api;
-    assert(api->refresh(1)==0x3fff);
+    if(argc==1){
+        // A reader can temporarily hold an otherwise complete pack without
+        // changing its name, size or mtime. Closing it emits no write event.
+        const wchar_t *catalog=L"../NexoBO1/Languages/es-419/localizedstrings/menu.str";
+        HANDLE busy=CreateFileW(catalog,GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
+        assert(busy!=INVALID_HANDLE_VALUE);
+        const auto during=api->refresh(1);
+        CloseHandle(busy);
+        assert(during==0x3ffd && !api->text(1,"MENU_SETTINGS"));
+        const auto start=GetTickCount();
+        while(api->refresh(0)!=0x3fff && GetTickCount()-start<3200)Sleep(30);
+        if(api->available()!=0x3fff || !api->text(1,"MENU_SETTINGS")){
+            const unsigned afterRelease=api->available();
+            fprintf(stderr,"Busy catalog: during=%04x after release=%04x forced=%04x\n",
+                    during, afterRelease, api->refresh(1));
+            return 3;
+        }
+        printf("PASS locked UI catalog recovered without a write or forced refresh\n");
+    }
+    const unsigned initialMask=api->refresh(1);
+    if(initialMask!=0x3fff){
+        fprintf(stderr,"Initial pack check failed in %s (%s), UI=%04x extensions=%04x subtitles=%04x\n",
+                argv[0],argc==2?"retail":"fixture",initialMask,api->extensions(),api->subtitleMask());
+        return 1;
+    }
     if(argc==2){
         home=argv[1];
         assert(canMount(0,home));

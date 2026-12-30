@@ -59,8 +59,9 @@ static void BO1_AaRefresh(menuDef_t *menu,int quality)
         if(!row)continue;
         if(BO1_AaRow(row)){
             auto *values=row->typeData.textDef->textTypeData.focusItemDef->focusTypeData.multi;
+            if(!values || values->count<0 || values->count>32)continue;
             while(values->count && values->dvarValue[values->count-1]<0)--values->count;
-            for(int q=1;q<=cap;++q){
+            for(int q=1;q<=cap && values->count<32;++q){
                 const int slot=values->count++;
                 values->dvarValue[slot]=-float(q);
                 values->dvarList[slot]=BO1_AaCopy(q,cap).label;
@@ -95,6 +96,40 @@ static void BO1_AaRefresh(menuDef_t *menu,int quality)
     }
 }
 
+
+// Graphics lists contain pointers, not lookup keys. Rebind every copy,
+// including the inactive 16x variant and the in-game read-only selector.
+// Avoid moving controls, changing dvars or resetting focus on a text change.
+bool BO1_ChooseMenuLanguage(LocalLanguage::Kind kind, int index)
+{
+    if(!LocalLanguage::choose(kind,index))return false;
+    if(kind!=LocalLanguage::Game)return true;
+    auto *dc=&UI_GetInfo(0)->uiDC;
+    for(int i=0;i<dc->menuCount;++i){
+        auto *page=dc->Menus[i];
+        if(!page || !page->window.name || I_stricmp(page->window.name,"options_graphics"))continue;
+        for(int j=0;j<page->itemCount;++j){
+            auto *row=page->items[j];
+            if(!row || row->dataType!=10 || !row->typeData.textDef ||
+               !row->typeData.textDef->textTypeData.focusItemDef)continue;
+            const bool aa=BO1_AaRow(row);
+            const bool film=row->window.name && !strcmp(row->window.name,"bo1_film_mode");
+            if(!aa && !film)continue;
+            auto *list=Item_GetMultiDef(row);
+            if(!list || list->strDef || list->count<=0 || list->count>32)continue;
+            if(film && list->count==4)BO1_FilmLanguage(list);
+            if(aa){
+                for(int k=0;k<list->count;++k){
+                    const float q=-list->dvarValue[k];
+                    if(q>=1.f && q<=4.f && q==int(q))
+                        list->dvarList[k]=BO1_AaCopy(int(q),4).label;
+                }
+            }
+            row->typeData.textDef->textRect[0]={};
+        }
+    }
+    return true;
+}
 
 static void BO1_SmaaMenu(menuDef_t *menu)
 {

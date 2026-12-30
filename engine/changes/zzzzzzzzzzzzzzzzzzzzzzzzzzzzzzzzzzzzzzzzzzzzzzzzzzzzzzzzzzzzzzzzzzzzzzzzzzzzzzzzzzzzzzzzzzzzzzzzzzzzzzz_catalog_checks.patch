@@ -1,0 +1,794 @@
+diff --git a/src/cgame_mp/cg_main_mp.cpp b/src/cgame_mp/cg_main_mp.cpp
+--- a/src/cgame_mp/cg_main_mp.cpp
++++ b/src/cgame_mp/cg_main_mp.cpp
+@@ -1,4 +1,5 @@
+ #include "cg_main_mp.h"
++#include <cgame_mp/cg_map_icons.h>
+ #ifdef KISAK_SP
+ #include "cg_animscripted_mp.h"
+ #include <ui_mp/ui_main_mp.h>
+@@ -3330,6 +3331,30 @@
+     return FX_Register(name);
+ }
+ 
++void MapHud::Icon::preload()
++{
++    // An unfinished fastfile must take the normal wait path. Mods using
++    // loose files also retain their ordinary registration and diagnostics.
++    absent = NexoZoneAbsent(ASSET_TYPE_MATERIAL, name);
++    material = Material_RegisterHandle(absent ? "" : name, 7);
++}
++
++Material *MapHud::Icon::resolve()
++{
++    // The stock default material is valid after R_Init. Recheck once if
++    // another zone became active after CG_Init. Never wait for nonexistent
++    // optional assets or allocate missing-material copies in the draw path.
++    absent = false;
++    if (!useFastFile->current.enabled || NexoZoneHasAsset(ASSET_TYPE_MATERIAL, name))
++        material = Material_RegisterHandle(name, 7);
++    else
++    {
++        Com_PrintWarning(10, "Could not load material \"%s\". HUD requested this feature in the current zone.\n", name);
++        material = Material_RegisterHandle("", 7);
++    }
++    return material;
++}
++
+ static Material *CG_MapCatalogIcon(const char *name, int track)
+ {
+     if (useFastFile->current.enabled && !NexoZoneHasAsset(ASSET_TYPE_MATERIAL, name))
+@@ -3344,12 +3369,12 @@
+     cgMedia.hudDpadArrow = Material_RegisterHandle("hud_dpad_arrow", 7);
+     cgMedia.hudDpadCircle = Material_RegisterHandle("hud_dpad_eqip_count_backing", 7);
+     cgMedia.hudDpadLeftHighlight = Material_RegisterHandle("hud_dpad_outer_frame_highlight_side", 7);
+-    cgMedia.ammoCounterBullet = Material_RegisterHandle("ammo_counter_bullet", 7);
+-    cgMedia.ammoCounterBeltBullet = Material_RegisterHandle("ammo_counter_beltbullet", 7);
+-    cgMedia.ammoCounterRifleBullet = Material_RegisterHandle("ammo_counter_riflebullet", 7);
+-    cgMedia.ammoCounterRocket = Material_RegisterHandle("ammo_counter_rocket", 7);
+-    cgMedia.ammoCounterShotgunShell = Material_RegisterHandle("ammo_counter_shotgunshell", 7);
+-    cgMedia.ammoCounterSingle = Material_RegisterHandle("ammo_counter_tesla", 7);
++    MapHud::ammoCounterBullet.preload();
++    MapHud::ammoCounterBeltBullet.preload();
++    MapHud::ammoCounterRifleBullet.preload();
++    MapHud::ammoCounterRocket.preload();
++    MapHud::ammoCounterShotgunShell.preload();
++    MapHud::ammoCounterSingle.preload();
+     cgMedia.textDecodeCharacters = Material_RegisterHandle("decode_characters", 7);
+     cgMedia.textDecodeCharactersGlow = Material_RegisterHandle("decode_characters_glow", 7);
+ }
+@@ -3515,12 +3540,12 @@
+     cgMedia.hudDpadArrow = Material_RegisterHandle("hud_dpad_arrow", 7);
+     cgMedia.hudDpadCircle = Material_RegisterHandle("hud_dpad_eqip_count_backing", 7);
+     cgMedia.hudDpadLeftHighlight = Material_RegisterHandle("hud_dpad_outer_frame_highlight_side", 7);
+-    cgMedia.ammoCounterBullet = Material_RegisterHandle("ammo_counter_bullet", 7);
+-    cgMedia.ammoCounterBeltBullet = Material_RegisterHandle("ammo_counter_beltbullet", 7);
+-    cgMedia.ammoCounterRifleBullet = Material_RegisterHandle("ammo_counter_riflebullet", 7);
+-    cgMedia.ammoCounterRocket = Material_RegisterHandle("ammo_counter_rocket", 7);
+-    cgMedia.ammoCounterShotgunShell = Material_RegisterHandle("ammo_counter_shotgunshell", 7);
+-    cgMedia.ammoCounterSingle = Material_RegisterHandle("ammo_counter_single", 7);
++    MapHud::ammoCounterBullet.preload();
++    MapHud::ammoCounterBeltBullet.preload();
++    MapHud::ammoCounterRifleBullet.preload();
++    MapHud::ammoCounterRocket.preload();
++    MapHud::ammoCounterShotgunShell.preload();
++    MapHud::ammoCounterSingle.preload();
+     cgMedia.lifeCounterAlive = Material_RegisterHandle("life_counter_alive", 7);
+     cgMedia.lifeCounterDead = Material_RegisterHandle("life_counter_dead", 7);
+     cgMedia.textDecodeCharacters = Material_RegisterHandle("decode_characters", 7);
+@@ -3789,11 +3814,11 @@
+ #else
+     cgMedia.compassping_friendlyfiring = Material_RegisterHandle("compassping_friendlyfiring_mp", 7);
+ #endif
+-    cgMedia.compassping_friendlyyelling = Material_RegisterHandle("compassping_friendlyyelling_mp", 7);
+-    cgMedia.compassping_friendlyfakefire = Material_RegisterHandle("compassping_decoyfiring", 7);
++    MapHud::compassping_friendlyyelling.preload();
++    MapHud::compassping_friendlyfakefire.preload();
+     cgMedia.compassping_enemy = Material_RegisterHandle("compassping_enemy", 7);
+     cgMedia.compassping_enemydirectional = Material_RegisterHandle("compassping_enemydirectional", 7);
+-    cgMedia.compassping_enemysatellite = Material_RegisterHandle("compassping_enemysatellite", 7);
++    MapHud::compassping_enemysatellite.preload();
+     cgMedia.compassping_enemyfiring = Material_RegisterHandle("compassping_enemyfiring", 7);
+ #ifdef KISAK_SP
+     cgMedia.compass_objective_coop_SP = Material_RegisterHandle("objective_coop", 7);
+@@ -3801,9 +3826,9 @@
+     cgMedia.compassping_enemyyelling = CG_MapCatalogIcon("compassping_enemyyelling", 7);
+     cgMedia.compassping_grenade = CG_MapCatalogIcon("compassping_grenade", 7);
+     cgMedia.compassping_explosion = CG_MapCatalogIcon("compassping_explosion", 7);
+-    cgMedia.compassping_firstplace = Material_RegisterHandle("compassping_firstplace", 7);
+-    cgMedia.compass_radarline = Material_RegisterHandle("compass_radarline", 7);
+-    cgMedia.compass_acoustic_ping = Material_RegisterHandle("compass_acoustic_ping", 7);
++    MapHud::compassping_firstplace.preload();
++    MapHud::compass_radarline.preload();
++    MapHud::compass_acoustic_ping.preload();
+     cgMedia.watch_face = Material_RegisterHandle("watch_face", 7);
+     cgMedia.watch_hour = Material_RegisterHandle("watch_hour", 7);
+     cgMedia.watch_minute = Material_RegisterHandle("watch_minute", 7);
+@@ -3811,45 +3836,45 @@
+     cgMedia.acoustic_ping = CG_MapCatalogIcon("acoustic_ping", 7);
+     cgMedia.acoustic_wedge = CG_MapCatalogIcon("acoustic_wedge", 7);
+     cgMedia.acoustic_grid = CG_MapCatalogIcon("acoustic_grid", 7);
+-    cgMedia.compass_scrambler_large = Material_RegisterHandle("compass_scrambler_large", 7);
+-    cgMedia.compass_mortar_selector = Material_RegisterHandle("waypoint_recon_artillery_strike", 7);
+-    cgMedia.compass_artillery_enemy = Material_RegisterHandle("compass_objpoint_flak_busy", 7);
+-    cgMedia.compass_artillery_friendly = Material_RegisterHandle("compass_objpoint_flak_friendly", 7);
+-    cgMedia.compass_mortar_enemy = Material_RegisterHandle("compass_objpoint_mortar_busy", 7);
+-    cgMedia.compass_mortar_friendly = Material_RegisterHandle("compass_objpoint_mortar_friendly", 7);
+-    cgMedia.compass_dogs_enemy = Material_RegisterHandle("compassping_dog", 7);
+-    cgMedia.compass_incoming_artillery = Material_RegisterHandle("waypoint_recon_artillery_strike", 7);
+-    cgMedia.compass_sentry_friendly = Material_RegisterHandle("compass_turret_green", 7);
+-    cgMedia.compass_sentry_friendly_firing = Material_RegisterHandle("compass_turret_green_fire", 7);
+-    cgMedia.compass_sentry_enemy = Material_RegisterHandle("compass_turret_red", 7);
+-    cgMedia.compass_sentry_enemy_firing = Material_RegisterHandle("compass_turret_red_fire", 7);
+-    cgMedia.compass_tow_turret_friendly = Material_RegisterHandle("compass_sam_turret_green", 7);
+-    cgMedia.compass_tow_turret_friendly_firing = Material_RegisterHandle("compass_sam_turret_green_fire", 7);
+-    cgMedia.compass_tow_turret_enemy = Material_RegisterHandle("compass_sam_turret_red", 7);
+-    cgMedia.compass_tow_turret_enemy_firing = Material_RegisterHandle("compass_sam_turret_red_fire", 7);
+-    cgMedia.compass_guided_missile = Material_RegisterHandle("compassping_player_missle", 7);
++    MapHud::compass_scrambler_large.preload();
++    MapHud::compass_mortar_selector.preload();
++    MapHud::compass_artillery_enemy.preload();
++    MapHud::compass_artillery_friendly.preload();
++    MapHud::compass_mortar_enemy.preload();
++    MapHud::compass_mortar_friendly.preload();
++    MapHud::compass_dogs_enemy.preload();
++    MapHud::compass_incoming_artillery.preload();
++    MapHud::compass_sentry_friendly.preload();
++    MapHud::compass_sentry_friendly_firing.preload();
++    MapHud::compass_sentry_enemy.preload();
++    MapHud::compass_sentry_enemy_firing.preload();
++    MapHud::compass_tow_turret_friendly.preload();
++    MapHud::compass_tow_turret_friendly_firing.preload();
++    MapHud::compass_tow_turret_enemy.preload();
++    MapHud::compass_tow_turret_enemy_firing.preload();
++    MapHud::compass_guided_missile.preload();
+     cgMedia.grenadeIconFrag = Material_RegisterHandle("hud_grenadeicon", 7);
+-    cgMedia.grenadeIconFlash = Material_RegisterHandle("hud_flashbangicon", 7);
++    MapHud::grenadeIconFlash.preload();
+     cgMedia.grenadeIconThrowBack = Material_RegisterHandle("hud_grenadethrowback", 7);
+     cgMedia.grenadePointer = Material_RegisterHandle("hud_grenadepointer", 7);
+     cgMedia.offscreenObjectivePointer = Material_RegisterHandle("hud_offscreenobjectivepointer", 7);
+ #ifdef KISAK_SP
+     cgMedia.onscreenObjectivePointer = Material_RegisterHandle("hud_onscreenobjectivepointer", 7);
+ #endif
+-    cgMedia.demoTimelineFaded = Material_RegisterHandle("demo_timeline_faded", 7);
+-    cgMedia.demoTimelineSolid = Material_RegisterHandle("demo_timeline_solid", 7);
+-    cgMedia.demoTimelineCursor = Material_RegisterHandle("demo_timeline_arrow", 7);
+-    cgMedia.demoTimelineBookmark = Material_RegisterHandle("demo_timeline_bookmark", 7);
+-    cgMedia.demoStatePaused = Material_RegisterHandle("demo_pause", 7);
+-    cgMedia.demoStatePlay = Material_RegisterHandle("demo_play", 7);
+-    cgMedia.demoStateStop = Material_RegisterHandle("demo_stop", 7);
+-    cgMedia.demoStateJump = Material_RegisterHandle("demo_step", 7);
+-    cgMedia.demoStateForwardFast = Material_RegisterHandle("demo_forward_fast", 7);
+-    cgMedia.demoStateForwardSlow = Material_RegisterHandle("demo_forward_slow", 7);
+-    cgMedia.theaterUpArrow = Material_RegisterHandle("theater_up_arrow", 7);
+-    cgMedia.theaterDownArrow = Material_RegisterHandle("theater_down_arrow", 7);
+-    cgMedia.theaterLeftArrow = Material_RegisterHandle("theater_left_arrow", 7);
+-    cgMedia.theaterRightArrow = Material_RegisterHandle("theater_right_arrow", 7);
++    MapHud::demoTimelineFaded.preload();
++    MapHud::demoTimelineSolid.preload();
++    MapHud::demoTimelineCursor.preload();
++    MapHud::demoTimelineBookmark.preload();
++    MapHud::demoStatePaused.preload();
++    MapHud::demoStatePlay.preload();
++    MapHud::demoStateStop.preload();
++    MapHud::demoStateJump.preload();
++    MapHud::demoStateForwardFast.preload();
++    MapHud::demoStateForwardSlow.preload();
++    MapHud::theaterUpArrow.preload();
++    MapHud::theaterDownArrow.preload();
++    MapHud::theaterLeftArrow.preload();
++    MapHud::theaterRightArrow.preload();
+     cgMedia.teamStatusBar = Material_RegisterHandle("hudcolorbar", 7);
+     CG_LoadingString(localClientNum, " - models");
+     cgMedia.afkLightbulb = Material_RegisterHandle("headicontalkballoon", 7);
+diff --git a/src/cgame/cg_ammocounter.cpp b/src/cgame/cg_ammocounter.cpp
+--- a/src/cgame/cg_ammocounter.cpp
++++ b/src/cgame/cg_ammocounter.cpp
+@@ -1,5 +1,6 @@
+ #include "cg_ammocounter.h"
+ #include <cgame_mp/cg_main_mp.h>
++#include <cgame_mp/cg_map_icons.h>
+ #include <bgame/bg_mantle.h>
+ #include <client_mp/cl_cgame_mp.h>
+ #include <bgame/bg_misc.h>
+@@ -155,7 +156,7 @@
+                 1.0,
+                 1.0,
+                 color,
+-                cgMedia.ammoCounterSingle);
++                MapHud::ammoCounterSingle.get());
+         placementX = placementX - 16.0;
+     }
+ }
+@@ -1509,7 +1510,7 @@
+             color[1] = colorSpentRound[1];
+             color[2] = colorSpentRound[2];
+         }
+-        CL_DrawStretchPicPhysical(bulletX, bulletY, 4.0, 8.0, 0.0, 0.0, 1.0, 1.0, color, cgMedia.ammoCounterBullet);
++        CL_DrawStretchPicPhysical(bulletX, bulletY, 4.0, 8.0, 0.0, 0.0, 1.0, 1.0, color, MapHud::ammoCounterBullet.get());
+         bulletX = bulletX - 4.0;
+     }
+ }
+@@ -1550,7 +1551,7 @@
+             color[1] = colorSpentRound[1];
+             color[2] = colorSpentRound[2];
+         }
+-        CL_DrawStretchPicPhysical(bulletX, bulletY, 32.0, 8.0, 0.0, 0.0, 1.0, 1.0, color, cgMedia.ammoCounterRifleBullet);
++        CL_DrawStretchPicPhysical(bulletX, bulletY, 32.0, 8.0, 0.0, 0.0, 1.0, 1.0, color, MapHud::ammoCounterRifleBullet.get());
+         bulletX = bulletX - 40.0;
+     }
+ }
+@@ -1604,7 +1605,7 @@
+             1.0,
+             1.0,
+             color,
+-            cgMedia.ammoCounterShotgunShell);
++            MapHud::ammoCounterShotgunShell.get());
+         bulletX = bulletX - TEST_bullet_step_1[0];
+     }
+ }
+@@ -1662,7 +1663,7 @@
+             1.0,
+             1.0,
+             color,
+-            cgMedia.ammoCounterRocket);
++            MapHud::ammoCounterRocket.get());
+         bulletX = bulletX - TEST_bullet_step_2[0];
+     }
+ }
+@@ -1719,7 +1720,7 @@
+                 color[1] = colorSpentRound[1];
+                 color[2] = colorSpentRound[2];
+             }
+-            CL_DrawStretchPicPhysical(bulletX, bulletY, 4.0, 8.0, 0.0, 0.0, 1.0, 1.0, color, cgMedia.ammoCounterBullet);
++            CL_DrawStretchPicPhysical(bulletX, bulletY, 4.0, 8.0, 0.0, 0.0, 1.0, 1.0, color, MapHud::ammoCounterBullet.get());
+             bulletX = bulletX - 4.0;
+         }
+     }
+@@ -1766,7 +1767,7 @@
+                 1.0,
+                 1.0,
+                 color,
+-                cgMedia.ammoCounterBeltBullet);
++                MapHud::ammoCounterBeltBullet.get());
+             x = x + stepX;
+         }
+     }
+diff --git a/src/cgame_mp/cg_compassfriendlies_mp.cpp b/src/cgame_mp/cg_compassfriendlies_mp.cpp
+--- a/src/cgame_mp/cg_compassfriendlies_mp.cpp
++++ b/src/cgame_mp/cg_compassfriendlies_mp.cpp
+@@ -17,6 +17,7 @@
+ #include "cg_draw_mp.h"
+ #include <client/cl_voice.h>
+ #include "cg_main_mp.h"
++#include <cgame_mp/cg_map_icons.h>
+ #include <cgame/cg_drawtools.h>
+ #include <ui/ui_atoms.h>
+ #include <qcommon/com_gamemodes.h>
+@@ -2510,7 +2511,7 @@
+                                                                         / (float)(compassSoundPingFadeTime->current.value * 1000.0));
+                                 else
+                                     voiceFade = 1.0f;
+-                                voiceMaterial = cgMedia.compassping_friendlyyelling;
++                                voiceMaterial = MapHud::compassping_friendlyyelling.get();
+                             }
+                             baseColorModdedByComapassFadeOut[0] = *color;
+                             baseColorModdedByComapassFadeOut[1] = color[1];
+@@ -2709,20 +2710,20 @@
+         isMortar = ps->artilleryInboundIconLocation & 0x40000;
+         if ( isMortar )
+         {
+-            icon = cgMedia.compass_mortar_enemy;
++            icon = MapHud::compass_mortar_enemy.get();
+             pingTime = 3500;
+         }
+         else
+         {
+-            icon = cgMedia.compass_artillery_enemy;
++            icon = MapHud::compass_artillery_enemy.get();
+             pingTime = 5000;
+         }
+         if ( (ps->artilleryInboundIconLocation & 0x10000) != 0 )
+         {
+             if ( isMortar )
+-                icon = cgMedia.compass_mortar_friendly;
++                icon = MapHud::compass_mortar_friendly.get();
+             else
+-                icon = cgMedia.compass_artillery_friendly;
++                icon = MapHud::compass_artillery_friendly.get();
+         }
+         icon_color[0] = *color;
+         icon_color[1] = color[1];
+@@ -2870,7 +2871,7 @@
+                                     artilleryPos,
+                                     0,
+                                     xy);
+-            icon = cgMedia.compass_incoming_artillery;
++            icon = MapHud::compass_incoming_artillery.get();
+             if ( (ps->artilleryInboundIconLocation & 0x10000) != 0 )
+                 *color = 0.0f;
+             else
+@@ -3249,7 +3250,7 @@
+                                                     rect->horzAlign,
+                                                     rect->vertAlign,
+                                                     fadedColor,
+-                                                    cgMedia.compassping_enemysatellite);
++                                                    MapHud::compassping_enemysatellite.get());
+                                             }
+                                         }
+                                     }
+@@ -3273,7 +3274,7 @@
+         && clientInfo->score.score > 0
+         && CG_GetPlaceWithTiesForScore(localClientNum, clientInfo->score.score) == 1 )
+     {
+-        return cgMedia.compassping_firstplace;
++        return MapHud::compassping_firstplace.get();
+     }
+     else
+     {
+@@ -3288,7 +3289,7 @@
+         && clientInfo->score.score > 0
+         && CG_GetPlaceWithTiesForScore(localClientNum, clientInfo->score.score) == 1 )
+     {
+-        return cgMedia.compassping_firstplace;
++        return MapHud::compassping_firstplace.get();
+     }
+     else
+     {
+@@ -3481,7 +3482,7 @@
+                                             rect->horzAlign,
+                                             rect->vertAlign,
+                                             fadedColor,
+-                                            cgMedia.compassping_friendlyfakefire);
++                                            MapHud::compassping_friendlyfakefire.get());
+                                     }
+                                 }
+                             }
+@@ -3618,7 +3619,7 @@
+                 1.0,
+                 rotation,
+                 color,
+-                cgMedia.compass_radarline);
++                MapHud::compass_radarline.get());
+ LABEL_31:
+             if ( cgameGlob->hasLocalRadar )
+             {
+@@ -3680,7 +3681,7 @@
+                     1.0,
+                     1.0,
+                     fadedColor,
+-                    cgMedia.compass_acoustic_ping);
++                    MapHud::compass_acoustic_ping.get());
+                 R_AddCmdSetScissorValues(0, 0, 0, 0, 0);
+             }
+             return;
+@@ -3730,7 +3731,7 @@
+                 texRight,
+                 texTop,
+                 color,
+-                cgMedia.compass_radarline);
++                MapHud::compass_radarline.get());
+             goto LABEL_31;
+         }
+     }
+@@ -4436,17 +4437,17 @@
+         if ( friendly )
+         {
+             if ( isFiring )
+-                return cgMedia.compass_sentry_friendly_firing;
++                return MapHud::compass_sentry_friendly_firing.get();
+             else
+-                return cgMedia.compass_sentry_friendly;
++                return MapHud::compass_sentry_friendly.get();
+         }
+         else if ( isFiring )
+         {
+-            return cgMedia.compass_sentry_enemy_firing;
++            return MapHud::compass_sentry_enemy_firing.get();
+         }
+         else
+         {
+-            return cgMedia.compass_sentry_enemy;
++            return MapHud::compass_sentry_enemy.get();
+         }
+     }
+     else if ( (cent->nextState.lerp.u.turret.flags & 2) != 0 )
+@@ -4454,17 +4455,17 @@
+         if ( friendly )
+         {
+             if ( isFiring )
+-                return cgMedia.compass_tow_turret_friendly_firing;
++                return MapHud::compass_tow_turret_friendly_firing.get();
+             else
+-                return cgMedia.compass_tow_turret_friendly;
++                return MapHud::compass_tow_turret_friendly.get();
+         }
+         else if ( isFiring )
+         {
+-            return cgMedia.compass_tow_turret_enemy_firing;
++            return MapHud::compass_tow_turret_enemy_firing.get();
+         }
+         else
+         {
+-            return cgMedia.compass_tow_turret_enemy;
++            return MapHud::compass_tow_turret_enemy.get();
+         }
+     }
+     else
+@@ -4810,7 +4811,7 @@
+                     friendly = 0;
+                     enemy = 0;
+                     isSelf = 0;
+-                    material = cgMedia.compass_guided_missile;
++                    material = MapHud::compass_guided_missile.get();
+                     if ( localClientInfo->team )
+                         enemy = localClientInfo->team != missile->team;
+                     else
+@@ -4952,7 +4953,7 @@
+         fadedColor[2] = color[2];
+         fadedColor[3] = color[3];
+         CG_CompassUpYawVector(cgameGlob, yawVector);
+-        material = cgMedia.compass_scrambler_large;
++        material = MapHud::compass_scrambler_large.get();
+         scrambler = cgameGlob->compassScrambler;
+         num = 0;
+         while ( num < 16 )
+diff --git a/src/cgame_mp/cg_newDraw_mp.cpp b/src/cgame_mp/cg_newDraw_mp.cpp
+--- a/src/cgame_mp/cg_newDraw_mp.cpp
++++ b/src/cgame_mp/cg_newDraw_mp.cpp
+@@ -7,6 +7,7 @@
+ #include <bgame/bg_mantle.h>
+ #include <client_mp/cl_cgame_mp.h>
+ #include "cg_main_mp.h"
++#include <cgame_mp/cg_map_icons.h>
+ #ifdef KISAK_SP
+ #include <cgame/cg_draw_names.h>
+ #endif
+@@ -756,7 +757,7 @@
+                                 17,
+                                 &parentRect,
+                                 &rect,
+-                                cgMedia.compass_dogs_enemy,
++                                MapHud::compass_dogs_enemy.get(),
+                                 color);
+                             break;
+                         case 177:
+@@ -984,7 +985,7 @@
+                     17,
+                     &parentRect,
+                     &rect,
+-                    cgMedia.compass_dogs_enemy,
++                    MapHud::compass_dogs_enemy.get(),
+                     color);
+                 break;
+             case 148:
+@@ -2869,7 +2870,7 @@
+             1.0,
+             1.0,
+             outerBoxColor,
+-            cgMedia.demoTimelineFaded);
++            MapHud::demoTimelineFaded.get());
+         if ( Demo_IsClipPlaying() )
+         {
+             textColor[0] = disabledText[0];
+@@ -2945,7 +2946,7 @@
+             1.0,
+             1.0,
+             timelineColor,
+-            cgMedia.demoTimelineSolid);
++            MapHud::demoTimelineSolid.get());
+         CL_DrawStretchPic(
+             &scrPlaceView[localClientNum],
+             timelineX + 0.69999999,
+@@ -3041,7 +3042,7 @@
+                     1.0,
+                     1.0,
+                     bookmarkColor,
+-                    cgMedia.demoTimelineBookmark);
++                    MapHud::demoTimelineBookmark.get());
+             }
+         }
+         while ( bookmarkIndex != -1 );
+@@ -3069,7 +3070,7 @@
+                     1.0,
+                     1.0,
+                     keyframeColor,
+-                    cgMedia.demoTimelineBookmark);
++                    MapHud::demoTimelineBookmark.get());
+             }
+         }
+         if ( !Demo_IsClipPlaying() )
+@@ -3134,7 +3135,7 @@
+             1.0,
+             1.0,
+             colorWhite,
+-            cgMedia.demoTimelineBookmark);
++            MapHud::demoTimelineBookmark.get());
+         CG_DrawRotatedPic(
+             &scrPlaceView[localClientNum],
+             (float)((float)(int)((float)(timelineWidth * percentCompleted) + 9.313225746154785e-10) + timelineX)
+@@ -3146,7 +3147,7 @@
+             rect->vertAlign,
+             180.0,
+             colorWhite,
+-            cgMedia.demoTimelineCursor);
++            MapHud::demoTimelineCursor.get());
+         timelineTextWidth = (float)UI_TextWidth(timeText, 0x7FFFFFFF, font, 0.25);
+         UI_DrawText(
+             scrPlace,
+@@ -3311,7 +3312,7 @@
+             rect->vertAlign,
+             180.0,
+             iconColor,
+-            cgMedia.demoStateJump);
++            MapHud::demoStateJump.get());
+         controlNamesBoxIconX = (float)((float)(controlNamesBoxIconSpacing * 2.0) + controlNamesBoxX)
+                                                  + (float)(controlNamesBoxIconWidth * 1.0);
+         if ( Demo_IsClipPlaying() || !enableHostControls || Demo_IsCompleted() )
+@@ -3333,7 +3334,7 @@
+                 1.0,
+                 1.0,
+                 iconColor,
+-                cgMedia.demoStateForwardSlow);
++                MapHud::demoStateForwardSlow.get());
+         }
+         else
+         {
+@@ -3357,7 +3358,7 @@
+                     1.0,
+                     1.0,
+                     iconColor,
+-                    cgMedia.demoStateForwardSlow);
++                    MapHud::demoStateForwardSlow.get());
+             }
+             else
+             {
+@@ -3409,7 +3410,7 @@
+                 1.0,
+                 1.0,
+                 iconColor,
+-                cgMedia.demoStateStop);
++                MapHud::demoStateStop.get());
+         }
+         else if ( Demo_IsPaused() )
+         {
+@@ -3426,7 +3427,7 @@
+                 1.0,
+                 1.0,
+                 iconColor,
+-                cgMedia.demoStatePlay);
++                MapHud::demoStatePlay.get());
+         }
+         else
+         {
+@@ -3443,7 +3444,7 @@
+                 1.0,
+                 1.0,
+                 iconColor,
+-                cgMedia.demoStatePaused);
++                MapHud::demoStatePaused.get());
+         }
+         textColor[0] = colorWhite[0];
+         textColor[1] = 1.0;
+@@ -3484,7 +3485,7 @@
+                 1.0,
+                 1.0,
+                 iconColor,
+-                cgMedia.demoStateForwardFast);
++                MapHud::demoStateForwardFast.get());
+         }
+         else
+         {
+@@ -3508,7 +3509,7 @@
+                     1.0,
+                     1.0,
+                     iconColor,
+-                    cgMedia.demoStateForwardFast);
++                    MapHud::demoStateForwardFast.get());
+             }
+             else
+             {
+@@ -3558,7 +3559,7 @@
+             1.0,
+             1.0,
+             iconColor,
+-            cgMedia.demoStateJump);
++            MapHud::demoStateJump.get());
+         textColor[0] = colorWhite[0];
+         textColor[1] = 1.0;
+         textColor[2] = 1.0;
+@@ -3580,7 +3581,7 @@
+             1.0,
+             1.0,
+             colorWhite,
+-            cgMedia.theaterLeftArrow);
++            MapHud::theaterLeftArrow.get());
+         controlNamesBoxIconX = (float)((float)(controlNamesBoxIconSpacing * 2.0) + controlNamesBoxX)
+                                                  + (float)(controlNamesBoxIconWidth * 1.0);
+         displayText = UI_SafeTranslateString("PATCH_DEMO_SPEED_DOWN");
+@@ -3598,7 +3599,7 @@
+             1.0,
+             1.0,
+             colorWhite,
+-            cgMedia.theaterDownArrow);
++            MapHud::theaterDownArrow.get());
+         controlNamesBoxIconX = (float)((float)(controlNamesBoxIconSpacing * 4.0) + controlNamesBoxX)
+                                                  + (float)(controlNamesBoxIconWidth * 3.0);
+         displayText = UI_SafeTranslateString("PATCH_DEMO_SPEED_UP");
+@@ -3616,7 +3617,7 @@
+             1.0,
+             1.0,
+             colorWhite,
+-            cgMedia.theaterUpArrow);
++            MapHud::theaterUpArrow.get());
+         controlNamesBoxIconX = (float)((float)(controlNamesBoxIconSpacing * 5.0) + controlNamesBoxX)
+                                                  + (float)(controlNamesBoxIconWidth * 4.0);
+         displayText = UI_SafeTranslateString("PATCH_DEMO_SKIPFOWARD");
+@@ -3634,7 +3635,7 @@
+             1.0,
+             1.0,
+             colorWhite,
+-            cgMedia.theaterRightArrow);
++            MapHud::theaterRightArrow.get());
+         controlNamesBoxX = (float)(controlNamesBoxWidth + innerGreyBoxXSpacing) + controlNamesBoxX;
+         v13 = innerGreyBoxWidth * 0.15;
+         controlNamesBoxWidth = v13;
+diff --git a/src/cgame/cg_compass.cpp b/src/cgame/cg_compass.cpp
+--- a/src/cgame/cg_compass.cpp
++++ b/src/cgame/cg_compass.cpp
+@@ -7,6 +7,7 @@
+ #include <client_mp/cl_cgame_mp.h>
+ #include <gfx_d3d/r_font.h>
+ #include <cgame_mp/cg_main_mp.h>
++#include <cgame_mp/cg_map_icons.h>
+ #include "cg_drawtools.h"
+ #include <gfx_d3d/r_rendercmds.h>
+ #include <ui/ui_atoms.h>
+@@ -2711,7 +2712,7 @@
+                         rect->vertAlign,
+                         diffAngles[1],
+                         color,
+-                        cgMedia.compass_mortar_selector);
++                        MapHud::compass_mortar_selector.get());
+                 }
+             }
+         }
+diff --git a/src/cgame/cg_draw_indicators.cpp b/src/cgame/cg_draw_indicators.cpp
+--- a/src/cgame/cg_draw_indicators.cpp
++++ b/src/cgame/cg_draw_indicators.cpp
+@@ -7,6 +7,7 @@
+ #include <ui/ui_atoms.h>
+ #include "cg_draw_reticles.h"
+ #include <cgame_mp/cg_main_mp.h>
++#include <cgame_mp/cg_map_icons.h>
+ #include "cg_drawtools.h"
+ #include <cgame_mp/cg_view_mp.h>
+ #include <cgame_mp/cg_draw_mp.h>
+@@ -395,7 +396,7 @@
+                     }
+                     if ( cg_hudGrenadeIconEnabledFlash->current.enabled )
+                     {
+-                        material = cgMedia.grenadeIconFlash;
++                        material = MapHud::grenadeIconFlash.get();
+                         goto LABEL_48;
+                     }
+                 }
+diff --git a/src/clientscript/cscr_debugger.cpp b/src/clientscript/cscr_debugger.cpp
+--- a/src/clientscript/cscr_debugger.cpp
++++ b/src/clientscript/cscr_debugger.cpp
+@@ -7,6 +7,7 @@
+ #include "cscr_vm.h"
+ #include <universal/com_memory.h>
+ #include <qcommon/common.h>
++#include <database/nexo_zone_catalog.h>
+ #include "cscr_stringlist.h"
+ #include "cscr_evaluate.h"
+ #include "cscr_parsetree.h"
+@@ -954,12 +955,22 @@
+         (int (__cdecl *)(const void *, const void *))ConDrawInput_CompareStrings);
+     this->scriptWindows = (Scr_ScriptWindow **)Scr_AllocDebugMem(inst, sizeof(Scr_ScriptWindow *) * this->numLines, "Scr_ScriptList::Init2");
+     memset(&info, 0, sizeof(info));
+-    Hunk_CheckTempMemoryHighClear();
+-    Scr_AddSourceBuffer(inst, 0, (char*)"scriptdebugger/help.txt", 0, 0);
+-    Hunk_ClearTempMemoryHigh();
+-    Scr_ScriptList::AddFile(inst, "scriptdebugger/help.txt", &info);
+-    if ( info.to )
+-        this->selectedLine = 0;
++    // The optional help page exists in common_mp. Keep its reserved
++    // input index even on SP maps, so the first real script is not lost.
++    if (!NexoZoneAbsent(ASSET_TYPE_RAWFILE, scriptWindowsNames[0]))
++    {
++        Hunk_CheckTempMemoryHighClear();
++        Scr_AddSourceBuffer(inst, 0, (char*)"scriptdebugger/help.txt", 0, 0);
++        Hunk_ClearTempMemoryHigh();
++        Scr_ScriptList::AddFile(inst, "scriptdebugger/help.txt", &info);
++        if ( info.to )
++            this->selectedLine = 0;
++    }
++    else
++    {
++        --this->numLines;
++        ++info.from;
++    }
+     for ( id = FindFirstSibling(inst, gScrCompilePub[inst].loadedscripts); id; id = FindNextSibling(inst, id) )
+     {
+         Com_sprintf(filename, 0x40u, "%s.gsc", scriptWindowsNames[info.from]);
+diff --git a/src/cgame_mp/cg_map_icons.h b/src/cgame_mp/cg_map_icons.h
+new file mode 100644
+--- /dev/null
++++ b/src/cgame_mp/cg_map_icons.h
+@@ -0,0 +1,73 @@
++#pragma once
++#include "cg_main_mp.h"
++
++// Optional mode-specific HUD materials. Keep cgMedia's pointer-only ABI.
++// Each registration replaces the previous zone's result, including failures.
++// Never create a zone-zero entry for a feature that is not in this map.
++namespace MapHud
++{
++    struct Icon
++    {
++        Material *&material;
++        const char *name;
++        bool absent = false;
++
++        void preload();
++        Material *resolve();
++        inline Material *get()
++        {
++            if (absent || !material)
++                return resolve();
++            return material;
++        }
++    };
++
++    inline Icon ammoCounterBullet{cgMedia.ammoCounterBullet, "ammo_counter_bullet"};
++    inline Icon ammoCounterBeltBullet{cgMedia.ammoCounterBeltBullet, "ammo_counter_beltbullet"};
++    inline Icon ammoCounterRifleBullet{cgMedia.ammoCounterRifleBullet, "ammo_counter_riflebullet"};
++    inline Icon ammoCounterRocket{cgMedia.ammoCounterRocket, "ammo_counter_rocket"};
++    inline Icon ammoCounterShotgunShell{cgMedia.ammoCounterShotgunShell, "ammo_counter_shotgunshell"};
++#ifdef KISAK_SP
++    inline Icon ammoCounterSingle{cgMedia.ammoCounterSingle, "ammo_counter_tesla"};
++#else
++    inline Icon ammoCounterSingle{cgMedia.ammoCounterSingle, "ammo_counter_single"};
++#endif
++    inline Icon compassping_friendlyyelling{cgMedia.compassping_friendlyyelling, "compassping_friendlyyelling_mp"};
++    inline Icon compassping_friendlyfakefire{cgMedia.compassping_friendlyfakefire, "compassping_decoyfiring"};
++    inline Icon compassping_enemysatellite{cgMedia.compassping_enemysatellite, "compassping_enemysatellite"};
++    inline Icon compassping_firstplace{cgMedia.compassping_firstplace, "compassping_firstplace"};
++    inline Icon compass_radarline{cgMedia.compass_radarline, "compass_radarline"};
++    inline Icon compass_acoustic_ping{cgMedia.compass_acoustic_ping, "compass_acoustic_ping"};
++    inline Icon compass_scrambler_large{cgMedia.compass_scrambler_large, "compass_scrambler_large"};
++    inline Icon compass_mortar_selector{cgMedia.compass_mortar_selector, "waypoint_recon_artillery_strike"};
++    inline Icon compass_artillery_enemy{cgMedia.compass_artillery_enemy, "compass_objpoint_flak_busy"};
++    inline Icon compass_artillery_friendly{cgMedia.compass_artillery_friendly, "compass_objpoint_flak_friendly"};
++    inline Icon compass_mortar_enemy{cgMedia.compass_mortar_enemy, "compass_objpoint_mortar_busy"};
++    inline Icon compass_mortar_friendly{cgMedia.compass_mortar_friendly, "compass_objpoint_mortar_friendly"};
++    inline Icon compass_dogs_enemy{cgMedia.compass_dogs_enemy, "compassping_dog"};
++    inline Icon compass_incoming_artillery{cgMedia.compass_incoming_artillery, "waypoint_recon_artillery_strike"};
++    inline Icon compass_sentry_friendly{cgMedia.compass_sentry_friendly, "compass_turret_green"};
++    inline Icon compass_sentry_friendly_firing{cgMedia.compass_sentry_friendly_firing, "compass_turret_green_fire"};
++    inline Icon compass_sentry_enemy{cgMedia.compass_sentry_enemy, "compass_turret_red"};
++    inline Icon compass_sentry_enemy_firing{cgMedia.compass_sentry_enemy_firing, "compass_turret_red_fire"};
++    inline Icon compass_tow_turret_friendly{cgMedia.compass_tow_turret_friendly, "compass_sam_turret_green"};
++    inline Icon compass_tow_turret_friendly_firing{cgMedia.compass_tow_turret_friendly_firing, "compass_sam_turret_green_fire"};
++    inline Icon compass_tow_turret_enemy{cgMedia.compass_tow_turret_enemy, "compass_sam_turret_red"};
++    inline Icon compass_tow_turret_enemy_firing{cgMedia.compass_tow_turret_enemy_firing, "compass_sam_turret_red_fire"};
++    inline Icon compass_guided_missile{cgMedia.compass_guided_missile, "compassping_player_missle"};
++    inline Icon grenadeIconFlash{cgMedia.grenadeIconFlash, "hud_flashbangicon"};
++    inline Icon demoTimelineFaded{cgMedia.demoTimelineFaded, "demo_timeline_faded"};
++    inline Icon demoTimelineSolid{cgMedia.demoTimelineSolid, "demo_timeline_solid"};
++    inline Icon demoTimelineCursor{cgMedia.demoTimelineCursor, "demo_timeline_arrow"};
++    inline Icon demoTimelineBookmark{cgMedia.demoTimelineBookmark, "demo_timeline_bookmark"};
++    inline Icon demoStatePaused{cgMedia.demoStatePaused, "demo_pause"};
++    inline Icon demoStatePlay{cgMedia.demoStatePlay, "demo_play"};
++    inline Icon demoStateStop{cgMedia.demoStateStop, "demo_stop"};
++    inline Icon demoStateJump{cgMedia.demoStateJump, "demo_step"};
++    inline Icon demoStateForwardFast{cgMedia.demoStateForwardFast, "demo_forward_fast"};
++    inline Icon demoStateForwardSlow{cgMedia.demoStateForwardSlow, "demo_forward_slow"};
++    inline Icon theaterUpArrow{cgMedia.theaterUpArrow, "theater_up_arrow"};
++    inline Icon theaterDownArrow{cgMedia.theaterDownArrow, "theater_down_arrow"};
++    inline Icon theaterLeftArrow{cgMedia.theaterLeftArrow, "theater_left_arrow"};
++    inline Icon theaterRightArrow{cgMedia.theaterRightArrow, "theater_right_arrow"};
++}

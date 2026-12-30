@@ -1,0 +1,118 @@
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -11401,10 +11401,6 @@
+ #ifdef BO1_LOCAL_MODULES
+         auto bounds=item->window.rect;
+         const bool selector=item->type==10 || item->type==11;
+-        const bool setting=menuName && (!I_strnicmp(menuName,"options",7) ||
+-                                  !I_strnicmp(menuName,"basictraining_settings",22));
+-        const bool lobby=menuRow && (!I_strnicmp(menuName,"menu_xboxlive",13) ||
+-            !I_strnicmp(menuName,"custom_",7) || !I_stricmp(menuName,"server_settings"));
+         const bool rulesPanel=menuRow && (!I_strnicmp(menuName,"custom_settings_",16) ||
+             !I_stricmp(menuName,"popup_respawn_settings") || !I_stricmp(menuName,"popup_lives_and_health_settings") ||
+             !I_stricmp(menuName,"popup_team_settings") || !I_stricmp(menuName,"popup_ffa_spectate_settings"));
+@@ -11412,37 +11408,11 @@
+         // Set the ink for both the text and native arrows, preserving fade alpha.
+         if(rulesPanel && selector && Window_HasFocus(dc->contextIndex,&item->window))
+             color[0]=color[1]=color[2]=0.f;
+-        // In the rules editor the label and value may share one full-width
+-        // window. Recover the divider from the value anchor, not the locale.
+-        // Only partition matching geometry. Never change the hit rectangle.
+-        float indent=fabsf(textDefPtr->textalignx);
+-        if((lobby || setting || rulesPanel) && bounds.w>=120 && bounds.h>=9 && bounds.h<=28 &&
+-           (textDefPtr->textAlignMode&3)==0){
+-            float divider=0;
+-            if(selector && indent>bounds.w*.5f && indent<bounds.w)
+-                divider=indent;
+-            else if(item->type==1 && indent<bounds.w*.5f){
+-                for(int i=0;i<item->parent->itemCount;++i){
+-                    auto *peer=item->parent->items[i];
+-                    if(!peer || (peer->type!=10 && peer->type!=11 && peer->type!=7))continue;
+-                    const auto &r=peer->window.rectClient;
+-                    const auto &own=item->window.rectClient;
+-                    if(r.x!=own.x || r.y!=own.y || r.w!=own.w || r.h!=own.h)continue;
+-                    const auto *value=Item_GetTextDef(peer);
+-                    if(value && !(value->textAlignMode&3) && value->textalignx>bounds.w*.5f &&
+-                        value->textalignx<bounds.w){divider=value->textalignx;break;}
+-                }
+-            }
+-            if(divider>0){
+-                // Leave space for the left arrow and the column gutter.
+-                const float cut=divider-bounds.h-3.f;
+-                if(selector){
+-                    bounds.x+=cut;
+-                    bounds.w-=cut;
+-                    indent=0;
+-                }else bounds.w=cut;
+-            }
+-        }
++        const auto cell=NexoMenuFit::cell(menuName,item,textDefPtr,bounds.x,bounds.w,bounds.h,
++            [](itemDef_s *peer){return Item_GetTextDef(peer);});
++        bounds.x=cell.x;
++        bounds.w=cell.width;
++        const float indent=cell.indent;
+         if(NexoMenuProbe::painting && textPtr && *textPtr){
+             ++NexoMenuProbe::texts;
+             if(NexoMenuProbe::frames==2){
+@@ -11458,7 +11428,7 @@
+             bounds.w>=24 && bounds.h>=9 && (status || !(item->window.staticFlags&0x800000)) &&
+             !strchr(textPtr,'\n') && !strchr(textPtr,'\r') &&
+             (selector || item->type==9 || item->type==3 ||
+-             (item->type==1 && (status || lobby || setting || rulesPanel || item->window.border || item->window.style ||
++             (item->type==1 && (status || NexoMenuFit::localizedRow(menuName) || item->window.border || item->window.style ||
+                 (label && (*textDefPtr->text=='@' || textDefPtr->text!=textPtr)) ||
+                 !I_stricmp(menuName,"main_text") || !I_stricmp(menuName,"live_flyout") ||
+                 !I_stricmp(menuName,"menu_xboxlive")))) &&
+@@ -11483,10 +11453,15 @@
+         if(bounded && edge>0){
+             auto &b=textDefPtr->textRect[dc->contextIndex];
+             b.x=NexoMenuFit::anchor(b.x,b.w,bounds.x,bounds.w,edge);
++            // Wrapped paragraphs and free anchors have their own placement.
++            const bool rowBaseline=bounds.h<=32 && !(item->window.staticFlags&0x800000) &&
++                (NexoMenuFit::localizedRow(menuName) || selector || item->type==3);
++            if(rowBaseline)b.y=NexoMenuFit::baseline(b.y,bounds.y,bounds.h,b.h);
+             if(N4_BackgroundTest() && std::getenv("NEXO_QA_MENU_BOUNDS")){
+                 static int samples=0,shrunk=0,failed=0;
+                 if(textDefPtr->textscale<authoredScale)++shrunk;
+-                if(b.x<bounds.x+edge-.01f || b.x+b.w>bounds.x+bounds.w-edge+.01f || b.h>bounds.h+.01f){
++                if(b.x<bounds.x+edge-.01f || b.x+b.w>bounds.x+bounds.w-edge+.01f || b.h>bounds.h+.01f ||
++                   (rowBaseline && (b.y-b.h<bounds.y-.01f || b.y>bounds.y+bounds.h+.01f))){
+                     if(++failed<=10)BO1_Trace(va("Menu overflow %s type=%d box=%.1f x %.1f text=%.1f x %.1f",
+                         menuName,int(item->type),bounds.w,bounds.h,b.w,b.h));
+                 }
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -2,6 +2,7 @@
+ #include <win32/bo1_languages.h>
+ #include "bo1_menu_fit.h"
+ #include "bo1_menu_probe.h"
++#include <openblops_directory/directory_engine.h>
+ #include "bo1_graphics_language.h"
+ #include <win32/win_content.h>
+ #endif
+diff --git a/src/openblops_directory/directory_frontend.cpp b/src/openblops_directory/directory_frontend.cpp
+--- a/src/openblops_directory/directory_frontend.cpp
++++ b/src/openblops_directory/directory_frontend.cpp
+@@ -404,7 +404,7 @@
+             item.typeData.textDef = &part.text;
+             if (operations || ranked || offline || join)
+             {
+-                part.text.text = join ? (Dvar_GetInt("loc_language") == LANGUAGE_SPANISH ? "UNIRSE POR ENLACE" : "JOIN BY LINK")
++                part.text.text = join ? "JOIN BY LINK"
+                     : offline ? "@OPENBLOPS_OFFLINE_MATCH"
+                     : ranked ? "@OPENBLOPS_HOST_MATCH" : "@MPUI_CREATE_A_CLASS_CAPS";
+                 part.text.textExpData = nullptr;
+diff --git a/src/openblops_directory/directory_zombies.cpp b/src/openblops_directory/directory_zombies.cpp
+--- a/src/openblops_directory/directory_zombies.cpp
++++ b/src/openblops_directory/directory_zombies.cpp
+@@ -314,7 +314,7 @@
+                     highlight.item.window.name = "nexo_join_highlight";
+                     highlight.item.window.dynamicFlags[0] = bar->window.dynamicFlags[0] & 0x10000;
+                     join.item.window.name = "directory_zombie_join";
+-                    join.text.text = Dvar_GetInt("loc_language") == LANGUAGE_SPANISH ? "UNIRSE POR ENLACE" : "JOIN BY LINK";
++                    join.text.text = "JOIN BY LINK";
+                     join.text.textExpData = nullptr;
+                     Event(join, 0, "action", "play uin_navigation_click ;");
+                     Event(join, 1, "onFocus", "play uin_navigation_over ; setLocalVarInt ui_highlight 0 ; show nexo_join_highlight ; setcolor forecolor 0 0 0 1 ;");

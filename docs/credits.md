@@ -25,7 +25,7 @@ Nexo builds on [HDErick/OpenBLOPS-NX at f4231e4](https://github.com/HDErick/Open
 | DualSense | [Chris Woodrich](https://commons.wikimedia.org/wiki/File:Playstation_5_DualSense_controller_in_Midnight_Black%2C_2026-02-07_\(front\).jpg) | CC BY-SA 4.0 |
 | DualSense Edge | [Sonson2](https://commons.wikimedia.org/wiki/File:DualSense_Edge_Controller.jpg) | CC0 1.0 |
 
-The [gallery](gallery.md) shows unedited captures of NEXO and the installer. The four HUD designs use player-supplied screenshots as references. [SVG and PNG files](../engine/overlay/src/win32/bo1_hud) · [Generator](../tools/art/hud.cjs).
+The [gallery](gallery.md) shows captures of NEXO and the installer. The four HUD designs use player-supplied screenshots as references. [SVG and PNG files](../engine/overlay/src/win32/bo1_hud) · [HUD generator](../tools/art/hud.cjs) · [Localized revive markers](../engine/artwork/waypoints/build.py).
 
 See the [Wii U illustration credits and CC BY-SA terms](controller-notices.txt). Nintendo and Steam diagrams and input prompts are included with the [controller assets](../assets/BO1-Pads) and [artwork generator](../tools/art/controllers.cjs).
 

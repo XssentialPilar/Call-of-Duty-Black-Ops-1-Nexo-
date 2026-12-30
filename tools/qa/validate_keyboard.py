@@ -37,6 +37,8 @@ def line(text,first):
 def write(name,data):
     (out/name).write_bytes(data.encode('utf-8'))
 write('keyboard.inl',load('ui/bo1_lan_keyboard.inl'))
+for inc in ['bo1_keyboard_layouts.inl', 'bo1_keyboard_pages.inc']:
+    write(inc, load('ui/'+inc))
 write('bo1_network_version.h',load('client/bo1_network_version.h'))
 write('protocol.h',load('client/bo1_lan_protocol.h'))
 write('keycodes.h',load(args.engine.resolve()/'src/ui/keycodes.h'))

@@ -10,9 +10,15 @@
 2. Check the optional languages you want. Each choice covers translated menus and subtitles. NEXO includes its English base. Your installed game supplies the original English text and voice recordings where available.
 3. Select **Apply selection** and complete [installation](install.md#choose-game-language-packs). To add a language later, repeat these steps. Unchecking a pack leaves its existing files in place.
 
-[![The Game languages panel in the Windows installer](media/v140/en-packs.png)](media/v140/en-packs.png)
+[![The Game languages panel in the Windows installer](media/v141/en-packs.png)](media/v141/en-packs.png)
 
-The 13 optional translations are **Latin American Spanish, French, German, Italian, Brazilian Portuguese, Dutch, Turkish, Polish, Russian, Ukrainian, Korean, Japanese and Simplified Chinese**. Translation quality varies, particularly in dialogue. The [validation report](validacion-1.4.0.md#alcance-de-la-traducción) distinguishes text coverage from individual language review.
+The 13 optional translations are **Latin American Spanish, French, German, Italian, Brazilian Portuguese, Dutch, Turkish, Polish, Russian, Ukrainian, Korean, Japanese and Simplified Chinese**. Translation quality varies, particularly in dialogue. Review is ongoing.
+
+### First launch
+
+The installer considers your Windows language and region when suggesting packs. For example, Spanish (Mexico) suggests Latin American Spanish. Spanish (Spain) leaves that pack optional. You can select it yourself in either case.
+
+On a fresh installation, NEXO matches your Windows language preferences against available game text, subtitles and voices separately. With Latin American Spanish text installed and only English voices available, you can start with Spanish menus and subtitles and English voices. [Existing selections take priority](validacion-1.4.1-perfil.md). If the game folder is read-only, the initial choices may last only until you exit.
 
 ### Original game content
 
@@ -22,17 +28,19 @@ The original PC languages recognized here are English, Spanish from Spain, Frenc
 
 ### Switch languages while playing
 
-Leave the match and lobby, then open **Settings → Language**. Highlight a row and move left or right. The example shows Latin American Spanish menus with English dialogue audio and English subtitles.
+Leave the match and lobby, then open **Settings → Language**. Highlight a row and move left or right. You can change the subtitle language without changing the menu or voice language.
 
-[![Game text set to Español Latino while voices and subtitles remain English](media/v140/language-es-419.png)](media/v140/language-es-419.png)
+[![Game text, voice and subtitle selectors in Latin American Spanish](media/v141/language-es-419.png)](media/v141/language-es-419.png)
 
 | Row | Available choices |
 | --- | --- |
 | Voices | Installed game voice banks. NEXO supplies no dubbed audio. |
-| Game Text | Original menus and NEXO translations available on this PC. |
+| Game Text | Original menus and NEXO translations available on this PC. The revive marker follows this choice. |
 | Subtitles | Original and translated dialogue text. Enable **Settings → Game → Subtitles** to see it. |
 
 The row label identifies the current track as **Original** or **NEXO**. The choices apply to the game on this PC, including all local split-screen players. [Saving and switching tracks](play.md#language).
+
+The on-screen keyboard starts with a layout based on the game text. Choose **Keyboard language** to switch among 14 layouts. The field determines which characters you can enter. [Room names and passwords](lan-party.md#enter-names-and-passwords) and [local profile names](play.md#saved-statistics) have different limits.
 
 ## Troubleshooting
 

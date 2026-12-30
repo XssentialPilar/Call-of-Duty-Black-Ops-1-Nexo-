@@ -1,0 +1,151 @@
+diff --git a/src/bgame/bg_fire.cpp b/src/bgame/bg_fire.cpp
+--- a/src/bgame/bg_fire.cpp
++++ b/src/bgame/bg_fire.cpp
+@@ -14,6 +14,10 @@
+ #include <cgame/cg_sound.h>
+ #include <cgame/cg_drawtools.h>
+ #include <game/g_debug.h>
++#ifdef KISAK_SP
++#include <database/nexo_zone_catalog.h>
++#include <qcommon/common.h>
++#endif
+ 
+ const dvar_t *fire_audio_repeat_duration;
+ const dvar_t *fire_audio_random_max_duration;
+@@ -26,11 +30,45 @@
+ int gLastBurnParticleSpawnTime;
+ int g_FM_BurnDataLastScanIndex;
+ bool gFireInited;
++#ifdef KISAK_SP
++// SP, the front end and Zombies share the fire manager, but their zones
++// provide different particle sets. Bind only actual definitions at map load.
++// Report a missing effect on first demand, without cancelling burn damage,
++// terrain marks or foliage updates.
++struct FireMapEffect
++{
++    const char *name;
++    const FxEffectDef *effect = nullptr;
++    bool reported = false;
++
++    void bind()
++    {
++        reported = false;
++        effect = (!useFastFile->current.enabled || NexoZoneHasAsset(ASSET_TYPE_FX, name))
++            ? FX_Register(name) : nullptr;
++    }
++
++    const FxEffectDef *onUse()
++    {
++        if (!gFireInited)
++            return nullptr;
++        if (!effect && !reported)
++        {
++            reported = true;
++            Com_PrintWarning(14, "Missing map fire effect '%s' requested during play.\n", name);
++        }
++        return effect;
++    }
++};
++static FireMapEffect s_terrainFire[3] = {
++    {"misc/fx_fire_manager1"}, {"misc/fx_fire_manager2"}, {"misc/fx_fire_manager3"}
++};
++static FireMapEffect s_flameFire[3] = {
++    {"misc/fx_fire_manager1_2sec"}, {"misc/fx_fire_manager2_2sec"}, {"misc/fx_fire_manager3_2sec"}
++};
++static FireMapEffect s_wallFire{"misc/fx_fire_fthrow_vert_short"};
++#else
+ const FxEffectDef *g_FM_fx_flamethrower_effect[3];
+-#ifdef KISAK_SP
+-const FxEffectDef *g_FM_fx_default_effect[3];
+-const FxEffectDef *g_FM_fx_wall_effect[2];
+-#else
+ const FxEffectDef *g_FM_fx_wall_effect[1];
+ #endif
+ 
+@@ -90,26 +128,15 @@
+ #ifdef KISAK_SP
+ void __cdecl BG_InitFire()
+ {
+-    char fx_name[256];
+     gLastBurnParticleSpawnTime = 0;
+     if (!gFireInited)
+     {
++        for (auto &slot : s_terrainFire)
++            slot.bind();
++        for (auto &slot : s_flameFire)
++            slot.bind();
++        s_wallFire.bind();
+         gFireInited = true;
+-        for (int i = 0; i < 3; ++i)
+-        {
+-            sprintf(fx_name, "misc/fx_fire_manager%i", i + 1);
+-            g_FM_fx_default_effect[i] = FX_Register(fx_name);
+-        }
+-        for (int i = 0; i < 3; ++i)
+-        {
+-            sprintf(fx_name, "misc/fx_fire_manager%i_2sec", i + 1);
+-            g_FM_fx_flamethrower_effect[i] = FX_Register(fx_name);
+-        }
+-        for (int i = 0; i < 2; ++i)
+-        {
+-            sprintf(fx_name, "misc/fx_fire_fthrow_vert_short");
+-            g_FM_fx_wall_effect[i] = FX_Register(fx_name);
+-        }
+     }
+     BG_ResetFire();
+ }
+@@ -650,10 +677,7 @@
+ 
+ void __cdecl CG_SetFireToWall(int localClientNum, float *pos, int *models, int models_count, TerrainFireSource fireSrc)
+ {
+-    signed int v5; // eax
+-    cg_s *LocalClientGlobals; // eax
+     float rad; // [esp+0h] [ebp-3Ch]
+-    int fxIndex; // [esp+10h] [ebp-2Ch]
+     int curTime; // [esp+14h] [ebp-28h]
+     float axis[3][3]; // [esp+18h] [ebp-24h] BYREF
+ 
+@@ -669,20 +693,20 @@
+     axis[2][0] = 1.0f;
+     axis[2][1] = 0.0f;
+     axis[2][2] = 0.0f;
++    // Both SP wall slots referenced the same asset. MP has one slot.
++    // Keep the original random-number consumption for simulation parity.
++    (void)rand();
++    curTime = CG_GetLocalClientGlobals(localClientNum)->time;
++    if (curTime - gLastBurnParticleSpawnTime > 500)
++    {
++        gLastBurnParticleSpawnTime = curTime;
+ #ifdef KISAK_SP
+-    fxIndex = rand() % 2;
++        const FxEffectDef *wall = s_wallFire.onUse();
+ #else
+-    v5 = rand() & 0x80000000;
+-    if ( v5 < 0 )
+-        v5 = 0;
+-    fxIndex = v5;
++        const FxEffectDef *wall = g_FM_fx_wall_effect[0];
+ #endif
+-    curTime = CG_GetLocalClientGlobals(localClientNum)->time;
+-    if ( curTime - gLastBurnParticleSpawnTime > 500 )
+-    {
+-        gLastBurnParticleSpawnTime = curTime;
+-        LocalClientGlobals = CG_GetLocalClientGlobals(localClientNum);
+-        FX_PlayOrientedEffect(localClientNum, g_FM_fx_wall_effect[fxIndex], LocalClientGlobals->time, pos, axis);
++        if (wall)
++            FX_PlayOrientedEffect(localClientNum, wall, curTime, pos, axis);
+     }
+     rad = GetFoliageBurnRadius(fireSrc);
+     R_FoliageNotifyBurn(pos, rad, models, models_count, 0);
+@@ -695,8 +719,9 @@
+     {
+         cg_s *const cgameGlob = CG_GetLocalClientGlobals(0);
+         const FxEffectDef *const effect = fireSrc == TFS_FLAMETHROWER
+-            ? g_FM_fx_flamethrower_effect[fxIndex] : g_FM_fx_default_effect[fxIndex];
+-        FX_PlayOrientedEffect(0, effect, cgameGlob->time, pos, axis);
++            ? s_flameFire[fxIndex].onUse() : s_terrainFire[fxIndex].onUse();
++        if (effect)
++            FX_PlayOrientedEffect(0, effect, cgameGlob->time, pos, axis);
+     }
+ }
+ #endif

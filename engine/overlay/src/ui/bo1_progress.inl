@@ -7,8 +7,12 @@ extern bool BO1_GuestLedger(int);
 #include <live/live_storage.h>
 #include <live/live_stats.h>
 #endif
+#include "bo1_profile_name.h"
+#include <atomic>
+#include <set>
+#include <string>
 #include "bo1_feedback.h"
-#include "bo1_profile_store.h"
+#include "bo1_profile_checkpoint.h"
 #include "bo1_match_progress.h"
 #include <bgame/bg_misc.h>
 #include <bgame/bg_weapons_def.h>
@@ -23,6 +27,7 @@ constexpr unsigned mode=1;
 static int chosen[4]={0,1,2,3};
 static char names[8][17];
 static store::Book book;
+static store::Checkpoint periodic;
 static store::Snapshot initial;
 static bool dirty,active;
 static Match match;
@@ -56,7 +61,21 @@ static void begin() {
     match={};
     inPause=checkpointed=false;
 }
+static void completed(bool wait) {
+    const auto result=periodic.collect(book,dirty,wait);
+    if(result==store::Checkpoint::Result::Saved){
+        retryAt=0;
+        BO1_Trace("profiles verified");
+    }else if(result==store::Checkpoint::Result::Failed){
+        retryAt=nextWrite=GetTickCount()+3000;
+        BO1_Trace("profiles save pending");
+    }
+}
 static void flush() {
+    if(periodic.busy()){
+        completed(true);
+        if(periodic.busy())return; // Never race a writer if the wait failed.
+    }
     if(!dirty) return;
     if(book.commit(book.data)) {dirty=false;retryAt=0;BO1_Trace("profiles verified");}
     else {retryAt=GetTickCount()+3000;BO1_Trace("profiles save pending");}
@@ -122,10 +141,24 @@ static void score(int k,int subject) {
 #endif
 }
 }
+const char *primaryAlias() noexcept {
+    return records::localProfiles::primary.load(std::memory_order_acquire);
+}
+void importProfileNames(const TemporaryNames *source) {
+    // Called at startup or while the receiving frontend is still parked.
+    if(!records::active)records::localProfiles::restore(source);
+}
+void exportProfileNames(TemporaryNames &dest) {
+    memcpy(dest,records::localProfiles::temporary,sizeof dest);
+}
 const char *profileName(int slot) {
     if(!CL_SplitScreenSessionRequested() || unsigned(slot)>=4 || slot>=N4_Count()) return nullptr;
     auto *name=records::names[records::chosen[slot]];
     return *name ? name : nullptr;
+}
+bool flushProfiles() {
+    records::flush();
+    return !records::dirty && !records::periodic.busy();
 }
 void finishProfiles() {
     records::flush();records::active=false;records::match={};
@@ -205,6 +238,7 @@ static void effect(int k,int p,const playerState_s &ps,int time,bool enabled,DWO
     f={enabled,ps.clientNum,time,ps.damageEvent,p,{seq[0],seq[1]},next};
 }
 void progressFrame() {
+    if(records::periodic.busy())records::completed(false);
     const bool split=CL_SplitScreenSessionRequested();
     if(BO1_Standby()){
         if(records::active)finishProfiles();
@@ -304,9 +338,16 @@ void progressFrame() {
 #endif
         if(records::dirty && (!records::retryAt || LONG(now-records::retryAt)>=0) &&
            (ending || checkpoint || (!stopped && LONG(now-records::nextWrite)>=0))){
-            records::flush();
-            records::checkpointed=true;
-            records::nextWrite=now+(records::dirty?3000:15000);
+            // Only the timed, in-play checkpoint may run in the background.
+            // A pause, results screen, handoff or exit must drain the writer
+            // and include any scores sampled since the copy was made.
+            if(!ending && !checkpoint && records::periodic.busy())return;
+            const bool queued=!ending && !checkpoint &&
+                records::periodic.submit(records::book);
+            if(!queued)records::flush();
+            // A failed pause checkpoint must be retried even while paused.
+            records::checkpointed=!records::dirty;
+            records::nextWrite=now+(!queued && records::dirty?3000:15000);
         }
     }
 }

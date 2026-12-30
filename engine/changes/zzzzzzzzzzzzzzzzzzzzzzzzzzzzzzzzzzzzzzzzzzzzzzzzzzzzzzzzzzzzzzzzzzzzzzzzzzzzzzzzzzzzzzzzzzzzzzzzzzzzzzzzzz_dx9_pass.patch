@@ -1,0 +1,130 @@
+diff --git a/src/gfx_d3d/r_shade.cpp b/src/gfx_d3d/r_shade.cpp
+--- a/src/gfx_d3d/r_shade.cpp
++++ b/src/gfx_d3d/r_shade.cpp
+@@ -350,59 +350,48 @@
+         __debugbreak();
+ }
+ 
++#include "bo1_ps_batch.h"
+ void __cdecl R_SetPassPixelShaderStableArguments(const GfxCmdBufContext context, unsigned int argCount, const MaterialShaderArgument *arg)
+ {
+-    const char *v3; // eax
+-    const Material *material; // [esp+14h] [ebp-8h]
+-    const MaterialConstantDef *constDef; // [esp+18h] [ebp-4h]
+-
+-    material = context.state->material;
+-    while ( arg->type < 5u )
+-    {
+-        ++arg;
+-        if ( !--argCount )
+-            return;
+-    }
+-    while ( arg->type == 5 )
+-    {
+-        if ( !R_IsPixelShaderConstantUpToDate(context, arg) )
+-            R_SetPixelShaderConstantFromCode(context, arg);
+-        ++arg;
+-        if ( !--argCount )
+-            return;
+-    }
+-    constDef = material->localConstantTable;
+-    while ( arg->type == 6 )
+-    {
+-        while ( constDef->nameHash != arg->u.codeSampler )
+-        {
+-            if ( ++constDef == &material->localConstantTable[material->constantCount] )
+-            {
+-                v3 = va("material '%s' is missing a required named constant", material->info.name);
+-                if ( !Assert_MyHandler(
+-                                "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_shade.cpp",
+-                                415,
+-                                0,
+-                                "%s\n\t%s",
+-                                "constDef != &material->constantTable[material->constantCount]",
+-                                v3) )
+-                    __debugbreak();
++    if (!argCount || !arg || !context.state || !context.source) return;
++    const auto *material=context.state->material;
++    auto send=[&](unsigned dest,const float *data,unsigned count){
++        R_HW_SetPixelShaderConstant(context.state->prim.device,dest,data,count);
++    };
++    bo1dx::PixelRows batch;
++    unsigned cursor=0;
++    static constexpr float zero[4]{};
++    for(;argCount;--argCount,++arg){
++        if(arg->type<5 || arg->type>7 || unsigned(arg->dest)>=224)continue;
++        const float *row=nullptr;
++        if(arg->type==5){
++            if(arg->u.codeConst.rowCount!=1 || unsigned(arg->u.codeConst.index)>=CONST_SRC_CODE_COUNT_FLOAT4)
++                continue;
++            if(R_IsPixelShaderConstantUpToDate(context,arg))continue;
++            row=R_GetCodeConstant(context,arg->u.codeConst.index);
++        }else{
++            if(arg->type==7)row=arg->u.literalConst;
++            else if(material && material->localConstantTable){
++                const auto *table=material->localConstantTable;
++                const unsigned size=material->constantCount;
++                unsigned i=cursor;
++                while(i<size && table[i].nameHash!=arg->u.codeSampler)++i;
++                if(i==size){
++                    // Older or incomplete material lists can be out of order.
++                    i=0;
++                    while(i<cursor && table[i].nameHash!=arg->u.codeSampler)++i;
++                    if(i==cursor)i=size;
++                }
++                if(i<size){row=table[i].literal;cursor=i;}
+             }
+-        }
+-        R_SetPixelShaderConstantFromLiteral(context.state, arg->dest, constDef->literal);
+-        ++arg;
+-        if ( !--argCount )
+-            return;
+-    }
+-    while ( arg->type == 7 )
+-    {
+-        R_SetPixelShaderConstantFromLiteral(context.state, arg->dest, arg->u.literalConst);
+-        ++arg;
+-        if ( !--argCount )
+-            return;
+-    }
+-    if ( !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_shade.cpp", 428, 0, "unreachable") )
+-        __debugbreak();
++            // Match R_SetPixelShaderConstantFromLiteral's invalidation.
++            // A missing binding must not inherit the preceding camera's data.
++            context.state->pixelShaderConstState[arg->dest]=~0ull;
++            if(!row)row=zero;
++        }
++        batch.append(arg->dest,row,send);
++    }
++    batch.flush(send);
+ }
+ 
+ void __cdecl R_SetPixelShaderConstantFromLiteral(GfxCmdBufState *state, unsigned int dest, const float *literal)
+diff --git a/src/gfx_d3d/rb_backend.cpp b/src/gfx_d3d/rb_backend.cpp
+--- a/src/gfx_d3d/rb_backend.cpp
++++ b/src/gfx_d3d/rb_backend.cpp
+@@ -5545,13 +5545,17 @@
+     unsigned __int8 *bufferc; // [esp+18h] [ebp-8h]
+ 
+     PROF_SCOPED("RB_UpdateDynamicBuffers");
+-    buffer = (unsigned __int8 *)R_LockVertexBuffer(
+-                                                                backendData->skinnedCacheVb->buffer,
+-                                                                0,
+-                                                                backendData->skinnedCacheVb->used,
+-                                                                0x2000u);
+-    memcpy(buffer, backendData->skinnedCacheVb->verts, backendData->skinnedCacheVb->used);
+-    R_UnlockVertexBuffer(backendData->skinnedCacheVb->buffer);
++    // A zero-size D3D9 lock would discard the entire skinned cache.
++    if(auto *cache=backendData->skinnedCacheVb){
++        const unsigned bytes=cache->used;
++        if(bytes && cache->buffer && cache->verts && cache->total>0 && bytes<=unsigned(cache->total)){
++            buffer=(unsigned __int8 *)R_LockVertexBuffer(cache->buffer,0,bytes,D3DLOCK_DISCARD);
++            if(buffer){
++                memcpy(buffer,cache->verts,bytes);
++                R_UnlockVertexBuffer(cache->buffer);
++            }
++        }
++    }
+     if ( backendData->markMesh.vb.buffer && backendData->markMesh.vb.used )
+     {
+         if ( backendData->markMesh.vb.used >= backendData->markMesh.vb.total )

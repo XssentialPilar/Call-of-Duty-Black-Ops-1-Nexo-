@@ -6,6 +6,44 @@ if(Named(test,"mp") && std::getenv("NEXO_QA_PLAYERCARD")){
     std::snprintf(trace,sizeof trace,"QA card step=%d menu=%s",int(step),name);
     BO1_Trace(trace);
     const bool paint=std::getenv("NEXO_QA_FACE_PAINT")!=nullptr;
+    // Isolated, read-only tour of the native panels. Do not edit an
+    // emblem or make a purchase just to verify these layouts.
+    if(step==2 && std::getenv("NEXO_QA_HISTORY")){
+        static const char *const panels[]={"menu_playercard_self","menu_cr_career_personal_bests",
+            "menu_cr_weapons_accuracy","menu_cr_killstreaks_called"};
+        static int page=0, age=0;
+        constexpr int count=int(sizeof(panels)/sizeof(*panels));
+        if(page==count){
+            BO1_Trace("PASS Playercard and Combat Record layouts captured");
+            Cbuf_AddText(0,"quit\n");return;
+        }
+        const auto *id=panels[page];
+        if(++age<3)return;
+        if(!Named(name,id)){N4_TestFailure("wrong Combat Record page");return;}
+        if(age==3){
+            BO1_CaptureMenu(id);
+            if(std::getenv("NEXO_QA_HISTORY_RECTS")){
+                BO1_Trace(va("History %s origin=%.3f,%.3f",id,menu->window.rect.x,menu->window.rect.y));
+                for(int i=0;i<menu->itemCount;++i){
+                    const auto *part=menu->items[i];
+                    if(!part)continue;
+                    const auto &w=part->window;
+                    const auto &r=w.rect;
+                    const auto *exp=part->rectExpData;
+                    BO1_Trace(va("History %d t=%d a=%d,%d xywh=%.2f,%.2f,%.2f,%.2f exp=%d,%d %s %s",
+                        i,int(part->type),int(r.horzAlign),int(r.vertAlign),r.x,r.y,r.w,r.h,
+                        exp&&exp->rectXExp.filename?int(exp->rectXExp.line):0,
+                        exp&&exp->rectWExp.filename?int(exp->rectWExp.line):0,
+                        w.name?w.name:"-",w.group?w.group:"-"));
+                }
+            }
+            return;
+        }
+        Menus_CloseImmediateByName(0,dc,id);
+        ++page;age=0;
+        if(page<count && !Menus_OpenByName(0,dc,panels[page]))N4_TestFailure("missing Combat Record page");
+        return;
+    }
     if(step==1 && paint)step=8;
     if(step==0){
         if(!Named(name,"main_text") || !action(guestButton,nullptr))return;

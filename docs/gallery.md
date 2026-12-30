@@ -1,93 +1,85 @@
-[NEXO BO1](../README.md) / [Player guide](play.md) / Gallery
-
 # NEXO BO1 in pictures
 
-[Split-screen](#split-screen) · [LAN Party](#lan-party) · [Online P2P](#online-p2p) · [Bots](#multiplayer-bots) · [Player](#player) · [Controllers](#controllers) · [Graphics](#graphics) · [Installer](#installer)
+[What's new in 1.4.1](release-1.4.1.md) · [Player guide](play.md) · [Install on Windows](install.md) · [Guía en español](guia-1.4.1.md)
 
-Select any screenshot to open the original PNG. The [installer](#installer), Language and Player views show 1.4.0. The other captures illustrate features carried over from [1.3.12](validation-1.3.12.md).
+Open any screenshot at full size. The game captures use Latin American Spanish. The installer is shown in English and Spanish.
 
 ## Split-screen
 
-**Nuketown · Multiplayer** — Four local views share one display at 1920 × 1200. Each has its own camera, minimap and ammunition counter.
+Each local player has a separate view and HUD. [Set up two to four players on one PC](play.md#player-display-and-audio).
 
-[![Four players see the house, garage, moving truck and hallway from separate viewpoints](media/v1312/nuketown-four.png)](media/v1312/nuketown-four.png)
-
-**Kino der Toten · Zombies** — Three players share the host display. A fourth player has joined over LAN. Each local view shows all four scores.
-
-[![One wide view above two smaller cameras in the Kino der Toten lobby during round one](media/v1312/kino-three.png)](media/v1312/kino-three.png)
-
-| Five · Add local players | Cuba · Single-player Campaign |
+| Multiplayer · Nuketown | Zombies · Kino der Toten |
 | :---: | :---: |
-| [![Zombies split-screen lobby with three open seats on Five](media/v1312/five-lobby.png)](media/v1312/five-lobby.png) | [![Campaign in Cuba during the checkpoint test](media/v1312/cuba.png)](media/v1312/cuba.png) |
-
-[Join with a controller](play.md#join-and-choose-profiles) · [Resume Campaign](play.md#campaign-checkpoints)
+| [![Four players in a Multiplayer match on Nuketown](media/v141/nuketown-four.png)](media/v141/nuketown-four.png) | [![Four players sharing a Zombies game on Kino der Toten](media/v141/kino-four.png)](media/v141/kino-four.png) |
 
 ## LAN Party
 
-In Zombies, choose **LAN Party** on the TV. Guests can find a room and see the selected map before joining. In Multiplayer, open **Local → LAN Party**. [Host or join a LAN match](lan-party.md).
+On the same network, one PC creates the match and the others use **Find Match**. [LAN setup](lan-party.md).
 
-| Find Match or Create Match | Kino der Toten · Guest lobby |
+| Multiplayer · Local | LAN Party · Find Match |
 | :---: | :---: |
-| [![Zombies LAN browser entry with Find Match selected](media/v1312/lan-party.png)](media/v1312/lan-party.png) | [![Three seats on the roster and Join Match ready](media/v1312/lan-kino.png)](media/v1312/lan-kino.png) |
+| [![LAN Party in the Local menu](media/v141/lan-local.png)](media/v141/lan-local.png) | [![Find Match highlighted above Create Match](media/v141/lan-home.png)](media/v141/lan-home.png) |
 
 ## Online P2P
 
-The Multiplayer **Play** menu puts **Host Match** and **Join by Link** together. The host copies a single invitation from **F1 → Room Link**. Each guest pastes it once. [Start an Online room](play.md#nexo-online-p2p).
+For a private match, [create a fresh link](play.md#join-a-room) and send it directly to your guests. Everyone needs 1.4.1.
 
-| Host · Create a room | Guest · Join a room |
+| Host Match | Join by Link |
 | :---: | :---: |
-| [![Host Match highlighted under Play](media/v1312/online-host.png)](media/v1312/online-host.png) | [![Join by Link highlighted under Play](media/v1312/online-join.png)](media/v1312/online-join.png) |
+| [![Create a private match from Play](media/v141/online-host.png)](media/v141/online-host.png) | [![Join by Link with help text in Spanish](media/v141/online-join.png)](media/v141/online-join.png) |
 
-These captures show a private network test. The first screen reports **Private addresses only**. Friends outside that network should use **Automatic** or agree on [Bridge Only](play.md#network-options-and-privacy) before creating a fresh room. Wait for a confirmed roster after the connection check.
-
-| Host · Invitation hidden | Guest · Encrypted connection check |
+| Host · Create Lobby | Guest · More options |
 | :---: | :---: |
-| [![Room Link with Copy Room Link, Link Lifetime and Generate New Link](media/v1312/room-link.png)](media/v1312/room-link.png) | [![Guest verifying the encrypted connection while the countdown runs](media/v1312/online-verify.png)](media/v1312/online-verify.png) |
-
-| Radiation · NEXO P2P lobby | Team Deathmatch · Scoreboard |
-| :---: | :---: |
-| [![Two players ready in an Online lobby with Edit Game Options selected](media/v1312/online-lobby.png)](media/v1312/online-lobby.png) | [![Two players and three bots on the Radiation scoreboard](media/v1312/scoreboard.png)](media/v1312/scoreboard.png) |
+| [![Options for hosting a room](media/v141/online-create.png)](media/v141/online-create.png) | [![Choose a player name and connection options before joining](media/v141/online-options.png)](media/v141/online-options.png) |
 
 ## Multiplayer bots
 
-Open **Edit Game Options → Bot Settings** in the host lobby. Team modes have separate counts. Free-for-All uses one. [Set difficulty and reserve space for friends](play.md#play-against-bots-in-multiplayer).
+[Choose the difficulty and team sizes](play.md#play-against-bots-in-multiplayer) before starting a match.
 
-| Online · Teams | LAN · Free-for-All |
+| Match lobby | Bot Settings |
 | :---: | :---: |
-| [![Three enemy bots and no friendly bots on Hardened](media/v1312/bot-settings.png)](media/v1312/bot-settings.png) | [![Four bots and Hardened difficulty in a Free-for-All match](media/v1312/ffa-bots.png)](media/v1312/ffa-bots.png) |
+| [![Multiplayer lobby with the host profile](media/v141/bot-lobby.png)](media/v141/bot-lobby.png) | [![Four enemy bots and no friendly bots](media/v141/bot-settings.png)](media/v141/bot-settings.png) |
 
 ## Player
 
-Open **Settings → Player** for [per-profile records](play.md#saved-statistics) and the Multiplayer replay switch. In **My Playercard**, compare the full emblem and the saved thumbnail. The outline leaves the card background visible.
+Check the [local profile](play.md#saved-statistics) for each seat. The Multiplayer Playercard shows the XP needed for the next rank.
 
-| Player · Rank and local replays | My Playercard · Saved emblem |
+| Settings · Player | Playercard · Next rank |
 | :---: | :---: |
-| [![Local Replays enabled for the first local Multiplayer camera](media/v140/player-es-419.png)](media/v140/player-es-419.png) | [![A blue outline and a red anchor on the playercard and in the large preview](media/v1312/playercard.png)](media/v1312/playercard.png) |
+| [![Local records, profile and replay preference](media/v141/player-es-419.png)](media/v141/player-es-419.png) | [![XP needed to advance to rank 18](media/v141/playercard.png)](media/v141/playercard.png) |
 
-[Settings → Language](languages.md) separates installed voices, game text and subtitles.
-
-[![Spanish menus with English voices and subtitles in Campaign](media/v140/language-es-419.png)](media/v140/language-es-419.png)
+| Combat Record · Weapons | Zombies · Local seats |
+| :---: | :---: |
+| [![Accuracy by weapon in the Combat Record](media/v141/combat-record.png)](media/v141/combat-record.png) | [![Local Zombies lobby on Kino der Toten](media/v141/kino-lobby.png)](media/v141/kino-lobby.png) |
 
 ## Controllers
 
-Use **Gamepad** for sensitivity, sticks and buttons. Choose **Controller Layout** to browse [17 diagrams](controllers.md) and override prompts for one connected controller.
+Use [Controls](controllers.md) to configure each controller and choose the prompts that match the device.
 
-| Gamepad settings | Controller Layout · Xbox 360 |
+| Gamepad | Controller Layout |
 | :---: | :---: |
-| [![Sensitivity, inversion and button layout in Controls](media/v1312/gamepad.png)](media/v1312/gamepad.png) | [![Four controller families and the Button HUD control below the guide](media/v1312/controller-layout.png)](media/v1312/controller-layout.png) |
+| [![Gamepad settings in Controls](media/v141/gamepad.png)](media/v141/gamepad.png) | [![Button assignments and Xbox controller diagram](media/v141/controller-layout.png)](media/v141/controller-layout.png) |
 
 ## Graphics
 
-**Anti-Aliasing** offers SMAA inside the game’s graphics selector. Temporal modes expose **Sharpness**. **Motion Blur** has its own strength control. [Graphics for multiple cameras](play.md#graphics-in-split-screen).
+[Adjust the picture](play.md#graphics-in-split-screen) in **Settings → Graphics**.
 
-| SMAA 4x · Sharpness | Motion Blur · Strength |
+| Anti-aliasing and sharpness | Motion blur |
 | :---: | :---: |
-| [![Ultra SMAA 4x selected with sharpness at 25 percent](media/v1312/graphics.png)](media/v1312/graphics.png) | [![Medium motion blur with strength adjusted to 110 percent](media/v1312/motion-blur.png)](media/v1312/motion-blur.png) |
+| [![Ultra anti-aliasing selected in the graphics menu](media/v141/graphics.png)](media/v141/graphics.png) | [![Motion blur intensity control](media/v141/motion-blur.png)](media/v141/motion-blur.png) |
 
 ## Installer
 
-[Install, repair or restore](install.md) · [All 14 languages](languages.md) · [Optional TURN settings](play.md#optional-turn)
+Choose the game folder, then [select individual translations](install.md#choose-game-language-packs). The in-game [Language menu](languages.md) lets you choose text, voices and subtitles separately.
 
-| Installer · English | Optional packs · Español Latino |
+| Install · English | Game languages · English |
 | :---: | :---: |
-| [![Select the original game executable](media/v140/en.png)](media/v140/en.png) | [![Paquetes de idioma opcionales de NEXO](media/v140/es-419-packs.png)](media/v140/es-419-packs.png) |
+| [![Windows installer in English](media/v141/en.png)](media/v141/en.png) | [![Optional game language packs in English](media/v141/en-packs.png)](media/v141/en-packs.png) |
+
+| Instalación · Español | Idiomas del juego · Español |
+| :---: | :---: |
+| [![Windows installer in Latin American Spanish](media/v141/es-419.png)](media/v141/es-419.png) | [![Language pack selection in Spanish](media/v141/es-419-packs.png)](media/v141/es-419-packs.png) |
+
+| Optional TURN settings | Settings · Language |
+| :---: | :---: |
+| [![Optional relay configuration in the installer](media/v141/en-turn.png)](media/v141/en-turn.png) | [![English voices with Spanish text and subtitles](media/v141/language-es-419.png)](media/v141/language-es-419.png) |

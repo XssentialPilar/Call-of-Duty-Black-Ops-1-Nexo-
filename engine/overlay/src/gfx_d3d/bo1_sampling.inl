@@ -51,8 +51,13 @@ static constexpr const char *hudNames[] = {
     "specialty_2x_zombies", "specialty_instakill_zombies", "waypoint_revive", "death_headshot"
 };
 static constexpr int hudCount = sizeof(hudNames)/sizeof(*hudNames);
-static Filtered seatArt[seatCount + hudCount * 4];
-static int hudSides[hudCount][4]{};
+#include <win32/bo1_hud/revive.inc>
+// Four size-specific textures plus a mipmapped master. Never evict a
+// material referenced by a queued draw when a fifth size or locale arrives.
+static constexpr int hudVariants=5;
+static constexpr int artSlots=seatCount+hudArtCount*hudVariants;
+static Filtered seatArt[artSlots];
+static int hudSides[hudArtCount][hudVariants-1]{};
 static Filtered nativeHud[80], nativeFonts[6];
 static bool seatQueued[seatCount]{};
 Material *seatTicket(Material *white,int index) {
@@ -87,8 +92,8 @@ static IDirect3DTexture9 *bakeBadge(IDirect3DTexture9 *base,int side,int &change
     return target;
 }
 static const Material *readSeat(int index,int pixels) {
-    static int seatPixels[seatCount + hudCount * 4]{};
-    const int resource = index < seatCount ? index : seatCount + (index-seatCount)/4;
+    static int seatPixels[artSlots]{};
+    const int resource = index < seatCount ? index : seatCount + (index-seatCount)/hudVariants;
     if(seatPixels[index]!=pixels) {
         seatArt[index].clear();
         seatPixels[index]=pixels;
@@ -125,7 +130,7 @@ static const Material *readSeat(int index,int pixels) {
     i.material=*white;
     i.table=white->textureTable[0];
     i.image=*i.table.u.image;
-    i.material.info.name=resource<seatCount ? "bo1_seat" : hudNames[resource-seatCount];
+    i.material.info.name=resource<seatCount ? "bo1_seat" : hudNames[resource-seatCount<hudCount ? resource-seatCount : 2];
     i.image.name=bo1PromptImage;
     i.image.width=i.image.height=static_cast<unsigned short>(side);
     i.image.levelCount=static_cast<unsigned char>(levels);
@@ -149,7 +154,7 @@ static void clearHD() {
         seatArt[n].clear();
         seatQueued[n]=false;
     }
-    for (int n=seatCount;n<seatCount+hudCount*4;++n) seatArt[n].clear();
+    for (int n=seatCount;n<artSlots;++n) seatArt[n].clear();
     std::memset(hudSides,0,sizeof hudSides);
     for (auto &entry:nativeHud) entry.clear();
     for (auto &entry:nativeFonts) entry.clear();
@@ -178,26 +183,43 @@ static void kernel(Coeff &k, int x,int src,int dst) {
 // the larger controller chart low. Edge pixels retain the source hue.
 struct Linear { float b,g,r,a; };
 static void resample(const Pixel *src,int w,int h,Pixel *out,int dim,int height,int face) {
-    std::vector<Linear> row(dim*h);
-    for(int x=0;x<dim;++x) {
-        Coeff c;kernel(c,x,w,dim);
-        for(int y=0;y<h;++y) {
-            Linear p{};
-            for(int i=0;i<4;++i) {
-                auto s=src[y*w+c.i[i]];
-                float a=c.t[i]*s.a;
-                p.b+=a*s.b;p.g+=a*s.g;p.r+=a*s.r;p.a+=a;
-            }
-            row[y*dim+x]=p;
-        }
-    }
+    // The vertical filter touches at most four consecutive source rows.
+    // Clamping may repeat a tap but cannot map distinct live rows to the
+    // same slot. The keys live for this resample call only.
+    const int cachedRows=(std::min)(h,4);
+    std::vector<Linear> row(dim*cachedRows);
+    std::vector<Coeff> horizontal(h>=6?dim:0);
+    for(int x=0;x<int(horizontal.size());++x) kernel(horizontal[x],x,w,dim);
+    int loaded[4]={-1,-1,-1,-1};
     const float radius=dim*(20.f/42.f);
     for(int y=0;y<height;++y) {
         Coeff c;kernel(c,y,h,height);
+        const Linear *taps[4];
+        for(int k=0;k<4;++k) {
+            const int sy=c.i[k],slot=sy&3;
+            auto *line=row.data()+slot*dim;
+            taps[k]=line;
+            if(loaded[slot]==sy) continue;
+            const auto *input=src+sy*w;
+            for(int x=0;x<dim;++x) {
+                // Avoid allocating more than a full intermediate for tiny glyphs.
+                Coeff local;
+                if(horizontal.empty()) kernel(local,x,w,dim);
+                const Coeff &cx=horizontal.empty()?local:horizontal[x];
+                Linear p{};
+                for(int i=0;i<4;++i) {
+                    auto s=input[cx.i[i]];
+                    float a=cx.t[i]*s.a;
+                    p.b+=a*s.b;p.g+=a*s.g;p.r+=a*s.r;p.a+=a;
+                }
+                line[x]=p;
+            }
+            loaded[slot]=sy;
+        }
         for(int x=0;x<dim;++x) {
             Linear p{};
             for(int i=0;i<4;++i) {
-                auto s=row[c.i[i]*dim+x];
+                auto s=taps[i][x];
                 float t=c.t[i];p.b+=s.b*t;p.g+=s.g*t;p.r+=s.r*t;p.a+=s.a*t;
             }
             float alpha=p.a;
@@ -436,29 +458,68 @@ static const Material *nativeArt(const Material *mat,bool font) {
     }
     return mat;
 }
+// Use the actual UI language at draw time. A waypoint may arrive via the
+// 3D pass, a 2D HUD command or an inline icon, even while its IWD streams.
+static bool isRevive(const Material *mat) {
+    if(!mat)return false;
+    if(mat->info.name && !_stricmp(mat->info.name,hudNames[2]))return true;
+    if(mat->textureCount!=1 || !mat->textureTable || mat->textureTable->semantic==11)return false;
+    const auto *img=mat->textureTable->u.image;
+    return img && img->name && !_stricmp(img->name,hudNames[2]);
+}
+static int reviveArt() {
+    return localizedRevive(LocalLanguage::current(LocalLanguage::Game));
+}
+// Preserve the original world shader, depth state and projection. Never
+// modify the streamed source material or borrow a 2D material's technique.
+const Material *worldWaypoint(const Material *mat) {
+    if(!isRevive(mat) || mat->textureCount!=1 || !mat->textureTable || mat->textureTable->semantic==11)return mat;
+    const int art=reviveArt();
+    if(art<0 || art>=hudArtCount)return mat;
+    const auto *master=readSeat(seatCount+art*hudVariants+hudVariants-1,0);
+    if(!master)return mat;
+    struct WorldIcon { Material material; MaterialTextureDef table; };
+    static WorldIcon icons[hudArtCount]{};
+    auto &icon=icons[art];
+    icon.material=*mat;
+    icon.table=*mat->textureTable;
+    icon.table.u.image=master->textureTable->u.image;
+    icon.material.textureTable=&icon.table;
+    return &icon.material;
+}
+static const Material *sizedHud(const Material *mat,int n,float &x,float &y,float &w,float &h) {
+    if (!(w>=2.f && h>=2.f && w<4096.f && h<4096.f)) return mat;
+    const int side=(std::min)(256,int(floorf((std::max)(w,h)+.5f)));
+    const int art=n==2 ? reviveArt() : n;
+    if(art<0 || art>=hudArtCount)return mat;
+    int slot=0;
+    for (;slot<hudVariants-1;++slot) {
+        int &size=hudSides[art][slot];
+        if(size && size!=side)continue;
+        if(!size && getenv("BO1_N4_QA")) {
+            char report[128];
+            snprintf(report,sizeof report,"HUD master %s size=%d resource=%d",hudNames[n],side,709+art);
+            BO1_Trace(report);
+        }
+        size=side;
+        break;
+    }
+    const int first=seatCount+art*hudVariants;
+    const auto *result=slot<hudVariants-1 ? readSeat(first+slot,side) : nullptr;
+    if(!result) result=readSeat(first+hudVariants-1,0);
+    if(!result)return mat;
+    x=floorf(x+.5f); y=floorf(y+.5f);
+    w=floorf(w+.5f); h=floorf(h+.5f);
+    return result;
+}
 static const Material *hudHD(const Material *mat,float &x,float &y,float &w,float &h) {
+    if(isRevive(mat))return sizedHud(mat,2,x,y,w,h);
     if (!mat || mat->textureCount!=1 || !mat->textureTable || mat->textureTable[0].semantic==11) return mat;
     const auto *image=mat->textureTable[0].u.image;
     if (!image || !image->name || image->mapType!=3) return mat;
     for(int n=0;n<hudCount;++n) {
         if (strcmp(image->name,hudNames[n]) && (!mat->info.name || strcmp(mat->info.name,hudNames[n]))) continue;
-        if (!(w>=2.f && h>=2.f && w<4096.f && h<4096.f)) return mat;
-        const int side=(std::min)(256,int(floorf((std::max)(w,h)+.5f)));
-        for(int i=0;i<4;++i) {
-            if (hudSides[n][i] && hudSides[n][i]!=side) continue;
-            if (!hudSides[n][i] && getenv("BO1_N4_QA")) {
-                char report[128];
-                snprintf(report,sizeof report,"HUD master %s size=%d",hudNames[n],side);
-                BO1_Trace(report);
-            }
-            hudSides[n][i]=side;
-            const auto *result=readSeat(seatCount+4*n+i,side);
-            if(!result)return mat;
-            x=floorf(x+.5f); y=floorf(y+.5f);
-            w=floorf(w+.5f); h=floorf(h+.5f);
-            return result;
-        }
-        return mat;
+        return sizedHud(mat,n,x,y,w,h);
     }
     return nativeArt(mat,false);
 }
@@ -486,7 +547,8 @@ static const Material *chartHD(const Material *mat,float &x,float &y,float &w,fl
         for(int n=0;n<chartCount;n++)if(mat==&chartTickets[n]) return readChart(n);
     if(!mat || mat->textureCount!=1 || !mat->textureTable || mat->textureTable[0].semantic==11) return mat;
     auto *img=mat->textureTable[0].u.image;
-    if(!img || !img->name || !img->texture.map || img->width>512) return mat;
+    if(!img || !img->name || !img->texture.map || img->width>512)
+        return isRevive(mat)?sizedHud(mat,2,x,y,w,h):mat;
     if(img->width!=img->height)return hudHD(mat,x,y,w,h);
     auto name=img->name;
     if(*name!='x' && *name!='u' && *name!='h') return hudHD(mat,x,y,w,h);

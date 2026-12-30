@@ -11,3 +11,4 @@
 710 RCDATA "win32/bo1_hud/specialty_instakill_zombies.png"
 711 RCDATA "win32/bo1_hud/waypoint_revive.png"
 712 RCDATA "win32/bo1_hud/death_headshot.png"
+#include "bo1_hud/revive.rcinc"

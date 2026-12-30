@@ -1,0 +1,145 @@
+diff --git a/src/ui/ui_credits_sp.cpp b/src/ui/ui_credits_sp.cpp
+--- a/src/ui/ui_credits_sp.cpp
++++ b/src/ui/ui_credits_sp.cpp
+@@ -37,6 +37,7 @@
+     int creditsTableRow;
+     int creditsActiveRows;
+     bool creditsInputExhausted;
++    bool creditsUnavailable;
+     CreditsRow_SP creditsRows[75];
+     int creditsLastUpdateTime;
+ 
+@@ -99,14 +100,22 @@
+         const int tableRow = creditsTableRow;
+         const StringTable *table = creditsTable.stringTable;
+         const char *value = StringTable_GetColumnValueForRow(table, tableRow, column);
+-        return std::atoi(value);
++        return value ? std::atoi(value) : 0;
+     }
+ 
+     void CreditsNormalizeText_SP(char *destination, const char *text)
+     {
+-        const int length = CreditsSignedWord_SP(static_cast<std::uint32_t>(std::strlen(text)));
+-        destination[1023] = 0;
+-        std::strncpy(destination, text, 1023);
++        // Normalize only bytes actually copied into the caller's 1024-byte row.
++        int length = 0;
++        if (text)
++        {
++            while (length < 1023 && text[length])
++            {
++                destination[length] = text[length];
++                ++length;
++            }
++        }
++        destination[length] = 0;
+         static const unsigned char selector[44] =
+         {
+             0, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+@@ -135,9 +144,12 @@
+ void __cdecl UI_CreditsInit_SP()
+ {
+     creditsInputExhausted = false;
++    creditsUnavailable = false;
+     creditsActiveRows = 0;
+     creditsTableRow = 0;
+-    StringTable_GetAsset("credits_pc.csv", &creditsTable);
++    // Every SP and Zombies map reaches this reset. Release the old zone's
++    // references here. Only the credits widget requests a table, on first draw.
++    creditsTable = {};
+     std::memset(creditsRows, 0, sizeof(creditsRows));
+ }
+ 
+@@ -150,6 +162,8 @@
+     int textStyle)
+ {
+     (void)color;
++    if (creditsUnavailable)
++        return;
+     const int now = CreditsSignedWord_SP(static_cast<std::uint32_t>(Sys_Milliseconds()));
+     if (CreditsSubtract_SP(now, creditsLastUpdateTime) >= 8)
+     {
+@@ -160,6 +174,17 @@
+             if (creditsInputExhausted && ui_menuLvlNotify->current.enabled)
+                 Cbuf_AddText(localClientNum, "cmd mlvl credits done\n");
+             UI_CreditsInit_SP();
++            StringTable_GetAsset("credits_pc.csv", &creditsTable);
++            const StringTable *table = creditsTable.stringTable;
++            if (!table || !table->values || table->columnCount < 11 || table->rowCount <= 0)
++            {
++                // Do not keep polling an absent/malformed table or strand a
++                // menu-level script. The next map reset enables another attempt.
++                creditsUnavailable = true;
++                if (ui_menuLvlNotify->current.enabled)
++                    Cbuf_AddText(localClientNum, "cmd mlvl credits done\n");
++                return;
++            }
+             activeRows = creditsActiveRows;
+         }
+ 
+@@ -255,8 +280,10 @@
+                 const int tableRow = creditsTableRow;
+                 const StringTable *table = creditsTable.stringTable;
+                 row.text = StringTable_GetColumnValueForRow(table, tableRow, 1);
+-                if (*row.text == '@')
++                if (row.text && *row.text == '@')
+                     row.text = SEH_LocalizeTextMessage(row.text + 1, "credits", LOCMSG_SAFE);
++                if (!row.text)
++                    row.text = "";
+                 row.scale = CreditsFloatMultiply_SP(CreditsFloat_SP(CreditsColumnInt_SP(4)), 0.01f);
+                 row.color[0] = row.color[1] = row.color[2] = row.color[3] = 1.0f;
+                 row.axis = flags & 3;
+diff --git a/src/ui/ui_main.cpp b/src/ui/ui_main.cpp
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -3938,8 +3938,13 @@
+             menuList = UI_LoadMenus("ui/code.txt", 3);
+             UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
+         }
+-        menuList = UI_LoadMenus("ui/menus.txt", 3);
+-        UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
++        // At first startup only the code and patch zones are linked. The
++        // UISP_PREGAME path adds the full menu list once frontend.ff is live.
++        if (!NexoZoneAbsent(ASSET_TYPE_MENULIST, "ui/menus.txt"))
++        {
++            menuList = UI_LoadMenus("ui/menus.txt", 3);
++            UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
++        }
+         menuList = UI_LoadMenus("ui/patch_menus.txt", 3);
+         UI_AddMenuList(0, &uiInfo->uiDC, menuList, 1);
+ #else
+diff --git a/src/cgame/cg_visionsets.cpp b/src/cgame/cg_visionsets.cpp
+--- a/src/cgame/cg_visionsets.cpp
++++ b/src/cgame/cg_visionsets.cpp
+@@ -1,4 +1,7 @@
+ #if defined(KISAK_SP) && defined(BO1_LOCAL_MODULES)
++#ifdef KISAK_SP
++#include <database/nexo_zone_catalog.h>
++#endif
+ #include <client/bo1_zm_end.h>
+ #endif
+ #include "cg_visionsets.h"
+@@ -245,8 +248,12 @@
+     I_strncpyz(cg->visionNameLastStand, "laststand", 64);
+     I_strncpyz(cg->visionNameDeath, "death", 64);
+     I_strncpyz(cg->visionNameLowHealth, "low_health", 64);
+-    I_strncpyz(cg->visionNameUnderwater, "creek_1_water", 64);
+-    VisionSetCurrent(localClientNum, VISIONSETMODE_UNDERWATER, cg->visionNameUnderwater);
++    // Only some zones supply the default underwater preset. Keep script
++    // overrides available and never select an uninitialized vision channel.
++    cg->visionNameUnderwater[0] = 0;
++    if (!NexoZoneAbsent(ASSET_TYPE_RAWFILE, "vision/creek_1_water.vision") &&
++        VisionSetCurrent(localClientNum, VISIONSETMODE_UNDERWATER, "creek_1_water"))
++        I_strncpyz(cg->visionNameUnderwater, "creek_1_water", 64);
+ #else
+     cg_s *cgameGlob; // [esp+0h] [ebp-4h]
+ 
+@@ -1604,7 +1611,7 @@
+         visionChannel = VISIONSETMODE_LASTSTAND;
+     else if (cgameGlob->time < cgameGlob->damageVisionEndTime)
+         visionChannel = VISIONSETMODE_DEATH;
+-    else if (cgameGlob->underwaterVision)
++    else if (cgameGlob->underwaterVision && cgameGlob->visionNameUnderwater[0])
+         visionChannel = VISIONSETMODE_UNDERWATER;
+     else if (CG_IsInfrared(localClientNum))
+         visionChannel = VISIONSETMODE_INFRARED;

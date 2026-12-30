@@ -1,0 +1,227 @@
+diff --git a/src/game_mp/g_checkpoint_world_sp.cpp b/src/game_mp/g_checkpoint_world_sp.cpp
+--- a/src/game_mp/g_checkpoint_world_sp.cpp
++++ b/src/game_mp/g_checkpoint_world_sp.cpp
+@@ -36,6 +36,7 @@
+ #include <game/actor_threat.h>
+ #include <game/actor_spawner.h>
+ #include <server_mp/sv_main_mp.h>
++#include <server_mp/sv_init_mp.h>
+ #include <client_mp/sv_client_mp.h>
+ #include <server/sv_game.h>
+ #include <clientscript/cscr_stringlist.h>
+@@ -263,7 +264,14 @@
+         case 10:continue; // Vehicle models must exist before physics owners are initialized.
+         case 8:{std::vector<checkpoint::ResourceDescriptor> catalog;checkpoint::ResourceCatalogFields(reader,catalog);break;}
+         case 9:{SavedGlobals globals;GlobalFields(reader,globals);std::memcpy(g_path.pathLinkInfoArray,globals.blockers,sizeof(globals.blockers));g_path.pathLinkInfoArrayInited=globals.blockersInitialized;g_threatBias=globals.threat;holdrand=globals.random;physGlob.timeLastSnapshot=globals.physicsSnapshot;physGlob.timeLastUpdate=globals.physicsUpdate;G_SetAILimit_SP(globals.aiLimit);
+-            for(unsigned i=0;i<MAX_CONFIGSTRINGS;++i){const char* text=globals.configstrings[i]?globals.configstrings[i]:"";
++            // Read the complete archive for compatibility, but keep live server
++            // info, system info, game version and server ID. Publishing the saved
++            // ID would make the local client acknowledge a different session.
++            static_assert(CS_MESSAGE == CS_SERVERID + 1);
++            for(unsigned i=CS_MESSAGE;i<MAX_CONFIGSTRINGS;++i){
++                // Profile names and emblems also belong to the current client.
++                if(i>=CS_PLAYERINFOS && i<=CS_PLAYEREMBLEMS_LAST)continue;
++                const char* text=globals.configstrings[i]?globals.configstrings[i]:"";
+                 const char* existing=sv.configstrings[i]?SL_ConvertToString(sv.configstrings[i],SCRIPTINSTANCE_SERVER):"";
+                 if (std::strcmp(existing ? existing : "", text))
+                 {
+diff --git a/src/game_mp/g_checkpoint_sp.cpp b/src/game_mp/g_checkpoint_sp.cpp
+--- a/src/game_mp/g_checkpoint_sp.cpp
++++ b/src/game_mp/g_checkpoint_sp.cpp
+@@ -110,7 +110,6 @@
+ bool keepBackup=false;
+ bool diskResume=false;
+ checkpoint::disk::Saved coldSave;
+-unsigned resumeStarted=0;
+ 
+ checkpoint::disk::Slot DiskSlot(const checkpoint::Identity& identity,const float* origin) {
+     checkpoint::disk::Slot result;
+@@ -142,6 +141,9 @@
+ namespace {
+ void ReportCheckpointSaveFailure_SP(const char* error){
+     lastSaveSuccessful=false;requestPending=false;
++#ifdef BO1_LOCAL_MODULES
++    BO1_Emergency("checkpoint-save-failed");
++#endif
+     Com_Printf(15,"CHECKPOINT_SAVE_ERROR %s\n",error);
+     Com_Printf(15,"CHECKPOINT_SAVE_RETAINED {\"id\":%i,\"available\":%s}\n",
+         committedId,committedImage.empty()?"false":"true");
+@@ -186,7 +188,6 @@
+         && coldSave.slot.map==checkpoint::disk::MapIndex(Dvar_GetString("mapname"));
+     if(!diskResume)coldSave={};
+     else keepBackup=coldSave.fromBackup;
+-    resumeStarted=static_cast<unsigned>(level.time);
+     fallbackImage.clear();fallbackResources={};fallbackId=0;
+     requestPending=false;requestedId=preparedId=committedId=0;lastSaveSuccessful=true;loadedWallTime=0;preparedImage.clear();committedImage.clear();preparedResources={};committedResources={};
+     ++mapGeneration;captureQueued=false;restoreQueued=false;restoredAt=0;verifyQueued=false;G_CheckpointClearLiveReferences_SP();
+@@ -244,9 +245,13 @@
+         else DiscardDiskStage(id);
+         diskPrepared=false;
+         Com_Printf(15,"CHECKPOINT_DISK committed=%i id=%i\n",int(persisted),id);
++#ifdef BO1_LOCAL_MODULES
++        if(!persisted)BO1_Emergency("checkpoint-not-on-disk");
++#else
+         if(!persisted || requestedName=="manual")
+             SV_GameSendServerCommand(-1,SV_CMD_RELIABLE,va("g \"%c%s\"",21,persisted
+                 ? "Checkpoint saved" : "Checkpoint in memory only. Could not save to disk."));
++#endif
+     }
+     return true;
+ }
+@@ -317,8 +322,16 @@
+         if(automatic->current.enabled)Com_Printf(15,"CHECKPOINT_READY {\"health\":%i,\"time\":%i}\n",readyPlayer->health,level.time);
+     }
+     if(diskResume){
+-        if(level.maxclients!=1 || static_cast<unsigned>(level.time)-resumeStarted>90000u){
+-            coldSave={};diskResume=false;
++        // G_CheckpointInit_SP runs before G_InitGame assigns the map clock.
++        // Time spent on previous maps or at the frontend is not a load timeout.
++        const unsigned elapsed=static_cast<unsigned>(level.time)-static_cast<unsigned>(level.startTime);
++        // Allow a command queued on the last tick to run on the main thread.
++        // Bound the grace period even when the command buffer was full.
++        if(level.maxclients!=1 || elapsed>(restoreQueued?92000u:90000u)){
++            coldSave={};diskResume=false;restoreQueued=false;
++#ifdef BO1_LOCAL_MODULES
++        BO1_Emergency("checkpoint-client-timeout");
++#endif
+             Com_Printf(15,"CHECKPOINT_DISK client never became ready, keeping fresh mission\n");
+         }else if(readyPlayer && !level.initializing && !restoreQueued){
+             restoreQueued=true;
+@@ -374,7 +387,10 @@
+ }
+ void RestoreCheckpointMain_SP(){
+     if(static_cast<unsigned>(std::strtoul(Cmd_Argv(1),nullptr,10))!=mapGeneration)return;
+-    restoreQueued=false;Com_SyncThreads();std::string error;checkpoint::Image image;
++    Com_SyncThreads();
++    if(!restoreQueued || static_cast<unsigned>(std::strtoul(Cmd_Argv(1),nullptr,10))!=mapGeneration)return;
++    restoreQueued=false;
++    std::string error;checkpoint::Image image;
+     checkpoint::Identity expected{checkpoint::MapIdentity(Dvar_GetString("mapname"),cm.checksum),Scr_CheckpointIdentity_SP(SCRIPTINSTANCE_SERVER),2};
+     int restoredId=0;
+     const bool fromDisk=diskResume;
+@@ -401,6 +417,9 @@
+     };
+     bool valid=preflight();
+     if(fromDisk&&!valid){
++#ifdef BO1_LOCAL_MODULES
++        BO1_Emergency("checkpoint-invalid");
++#endif
+         Com_Printf(15,"CHECKPOINT_DISK rejected by preflight: %s\n",error.c_str());
+         checkpoint::disk::Saved previous;
+         if(!keepBackup && checkpoint::disk::Read(DiskPaths().previous,Dvar_GetInt("mis_01"),previous)
+@@ -413,6 +432,9 @@
+         }
+         if(!valid){
+             committedImage.clear();committedResources={};committedId=0;
++#ifdef BO1_LOCAL_MODULES
++        BO1_Emergency("checkpoint-incompatible");
++#endif
+             Com_Printf(15,"CHECKPOINT_DISK incompatible, keeping fresh mission\n");
+             SV_GameSendServerCommand(-1,SV_CMD_RELIABLE,va("g \"%cCheckpoint incompatible. Restarting mission.\"",21));
+             return;
+@@ -452,6 +474,9 @@
+     const bool applied=G_CheckpointApplyServer_SP(image,savedRefs,error)&&G_CheckpointApplyClient_SP(client->bytes,error);
+     float originError=0;for(int i=0;i<3;++i)originError+=std::fabs(level.clients[0].ps.origin[i]-(snapshotTest?testOrigin[i]:committedOrigin[i]));
+     Com_Printf(15,"CHECKPOINT_RESTORE {\"stage\":\"applied\",\"ok\":%s,\"time\":%i,\"health\":%i,\"generation\":%u,\"origin_error\":%.4f,\"checkpoint_id\":%i}\n",applied?"true":"false",level.time,g_entities[0].health,mapGeneration,originError,snapshotTest?0:committedId);
++#ifdef BO1_LOCAL_MODULES
++    if(!applied)BO1_Emergency("checkpoint-restore-failed");
++#endif
+     if(!applied){Com_Printf(15,"CHECKPOINT_RESTORE_ERROR apply: %s\n",error.c_str());Cbuf_AddText(0,"quit\n");return;}loadedWallTime=static_cast<unsigned>(Sys_Milliseconds());if(test)restoredAt=static_cast<unsigned>(level.time);
+     // Retail SP 0x0046BE71: the level's save-restored callbacks run on the world entity once
+     // the game is back, so missions can re-apply what the save does not hold (client dvars,
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -38,6 +38,11 @@
+ #include <qcommon/threads.h>
+ #include <ui/ui_utils.h>
+ #include <game_mp/g_checkpoint_sp.h>
++#include <gfx_d3d/r_material.h>
++#include <gfx_d3d/r_rendercmds.h>
++#ifdef KISAK_SP
++#include <client_mp/sv_client_mp.h>
++#endif
+ #include <client/cl_keys.h>
+ #include <client/cl_gamepad.h>
+ #include <client/bo1_caption_text.h>
+@@ -1163,8 +1168,14 @@
+ #ifdef KISAK_SP
+     if (std::getenv("BO1_QA_CUBA")) {
+         static bool started=false, captured=false, paused=false, resumed=false;
+-        static DWORD start=0;
++        static DWORD start=0, requested=0, finalCapture=0;
++        if(started && !captured && std::getenv("NEXO_QA_RESUME_VERIFY") &&
++           GetTickCount()-requested>120000u)N4_TestFailure("continue stuck before live snapshots");
+         if(!started && Named(name,"main_text")) {
++            if(std::getenv("NEXO_QA_RESUME_DELAY")){
++                static const DWORD enteredMenu=GetTickCount();
++                if(GetTickCount()-enteredMenu<95000u)return;
++            }
+             started=true;
+             if(std::getenv("NEXO_QA_CAPTIONS")){
+                 Dvar_SetBoolByName("cg_subtitles",true);
+@@ -1174,6 +1185,7 @@
+                     LocalLanguage::current(LocalLanguage::Voice),
+                     LocalLanguage::current(LocalLanguage::Subtitle)));
+             }
++            requested=GetTickCount();
+             BO1_Trace("campaign test start");
+             Cbuf_AddText(0,std::getenv("NEXO_QA_CHECKPOINT_REOPEN")?"loadgame_continue\n":"spmap cuba\n");
+         }
+@@ -1184,6 +1196,46 @@
+             const auto elapsed=GetTickCount()-start;
+             if(std::getenv("NEXO_QA_CHECKPOINT_REOPEN") && std::getenv("NEXO_QA_RESUME_SHORT")){
+                 const unsigned duration=std::getenv("NEXO_QA_RESUME_LONG")?42000u:8500u;
++                if(std::getenv("NEXO_QA_RESUME_VERIFY")){
++                    // Do not accept the fresh spawn or the first restored frame as
++                    // proof that a cold resume made it back to playable snapshots.
++                    static bool observed=false, sampled=false;
++                    static int firstTime=0;
++                    static DWORD restored=0;
++                    if(!observed && G_CheckpointRecentlyLoaded_SP()){
++                        observed=true;
++                        restored=GetTickCount();
++                    }
++                    if(!observed){
++                        if(elapsed>30000u)N4_TestFailure("continue did not apply a checkpoint");
++                        return;
++                    }
++                    const DWORD age=GetTickCount()-restored;
++                    if(age<1800u)return;
++                    if(clients[0].serverId!=sv_serverId_value)
++                        N4_TestFailure("continue changed the live server ID");
++                    if(!sampled){
++                        sampled=true;
++                        firstTime=clients[0].snap.serverTime;
++                        BO1_CaptureMenu("resume_early");
++                        return;
++                    }
++                    if(age<duration)return;
++                    if(clients[0].snap.serverTime<=firstTime || clients[0].snap.ps.stats[0]<=0)
++                        N4_TestFailure("continue did not advance the live player");
++                    if(const auto *expected=std::getenv("NEXO_QA_EXPECT_ALIAS")){
++                        const auto &ci=CG_GetLocalClientGlobals(0)->bgs.clientinfo[0];
++                        if(!*expected || std::strncmp(ci.name,expected,sizeof ci.name))
++                            N4_TestFailure("continue changed local client identity");
++                    }
++                    if(!finalCapture){
++                        finalCapture=GetTickCount();
++                        BO1_CaptureMenu("resume_late");
++                        Com_Printf(15,"CHECKPOINT_LIVE server=%i first=%i last=%i age=%u\n",
++                            sv_serverId_value,firstTime,clients[0].snap.serverTime,age);
++                    }
++                    if(GetTickCount()-finalCapture<500u)return;
++                }
+                 if(elapsed>duration && !captured){
+                     captured=true;
+                     Com_Printf(15,"CHECKPOINT_QA map=%s skill=%i health=%i time=%i\n",
+@@ -2416,7 +2468,8 @@
+     if (!when) when=now;
+     static const bool clicks=std::getenv("BO1_QA_CLICK")!=nullptr;
+     const bool fastLan=Named(scenario,"lan") && step>1 && step!=5;
+-    if (now-when<(fastLan ? 630u : clicks ? (step==0 ? 1300u : 950u) : (step==0 ? 3800u : 1450u))) return;
++    const bool markerSweep=step==1 && std::getenv("NEXO_QA_REVIVE");
++    if (now-when<(markerSweep ? 160u : fastLan ? 630u : clicks ? (step==0 ? 1300u : 950u) : (step==0 ? 3800u : 1450u))) return;
+     when=now;
+     auto action=[&](const char *id,const char *script) {
+         for(int i=0;i<menu->itemCount;++i) {

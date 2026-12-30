@@ -3,9 +3,10 @@ import gzip,hashlib,subprocess,json,os,pefile,sys
 import xml.etree.ElementTree as ET
 from check_locales import validate, CODES
 validate()
-if sys.argv[1:] not in ([], ["--test-only"]):
-    raise SystemExit("Expected --test-only or no arguments")
-test_only = bool(sys.argv[1:])
+if set(sys.argv[1:]) - {"--native-audio-only", "--test-only"}:
+    raise SystemExit("Unknown build option")
+test_only = "--test-only" in sys.argv
+native_audio_only = "--native-audio-only" in sys.argv
 base=Path(__file__).resolve().parent
 root=base.parent
 out=root/'Build'
@@ -23,7 +24,11 @@ def check_version(path):
         for high,low in ((info.FileVersionMS,info.FileVersionLS),(info.ProductVersionMS,info.ProductVersionLS)):
             assert (high>>16,high&65535,low>>16,low&65535)==parts,(path.name,version)
 check_version(game/'BlackOps.exe')
-for name,arch in [('BO1-Languages.dll',0x14c),('bo1_audio_hook_x86.dll',0x14c),('bo1_spatial_daemon_x64.exe',0x8664),('libmysofa.dll',0x8664)]:
+bridge=[('bo1_audio_hook_x86.dll',0x14c),('bo1_spatial_daemon_x64.exe',0x8664),('libmysofa.dll',0x8664)]
+if native_audio_only:
+    if any((game/'NexoBO1'/n).exists() for n,_ in bridge) or b'NEXO-LOCAL-NATIVE-01' not in (game/'BlackOps.exe').read_bytes():
+        raise SystemExit("Expected a native audio payload and launcher")
+for name,arch in [('BO1-Languages.dll',0x14c)] + ([] if native_audio_only else bridge):
     with pefile.PE(str(game/'NexoBO1'/name),fast_load=True) as image:
         assert image.FILE_HEADER.Machine==arch,(name,arch)
 def digest(data):return hashlib.sha256(data).hexdigest().upper()
@@ -49,11 +54,14 @@ with banner.open('rb') as source:
 if header[:8]!=b'\x89PNG\r\n\x1a\n' or header[16:24]!=bytes.fromhex('00000500000002d0'):
     raise SystemExit('Expected a 1280x720 MP capture for the setup header.')
 args.append('/resource:'+str(banner)+',setup.mp')
-for category,parent,files in [('Game',game,sorted(f for f in game.rglob('*') if f.is_file() and f.suffix!='.exe') + [game/'NexoBO1/bo1_spatial_daemon_x64.exe',game/'BlackOps.exe']),('Dx',dx,sorted(dx.iterdir())),('Ucrt',redist,sorted(redist.glob('*.dll')))]:
+executables = ([] if native_audio_only else [game/'NexoBO1/bo1_spatial_daemon_x64.exe']) + [game/'BlackOps.exe']
+if set(game.rglob('*.exe')) != set(executables):
+    raise SystemExit("Unexpected executable set in payload")
+for category,parent,files in [('Game',game,sorted(f for f in game.rglob('*') if f.is_file() and f.suffix!='.exe') + executables),('Dx',dx,sorted(dx.iterdir())),('Ucrt',redist,sorted(redist.glob('*.dll')))]:
     if category=='Game':
         folder=game/'NexoBO1/Languages'
         catalogs=sorted(folder.rglob('*.str'))
-        assert len(files)==48+len(catalogs),len(files)
+        assert len(files)==(45 if native_audio_only else 48)+len(catalogs),len(files)
         tags={'en-US','fr-FR','de-DE','it-IT','pt-BR','nl-NL','tr-TR','pl-PL','ru-RU','uk-UA','ko-KR','ja-JP','zh-CN','es-419'}
         assert {f.parent.parent.name for f in catalogs}==tags
         assert all(f.parent.name in ('localizedstrings','subtitles','extensions') and len(f.relative_to(folder).parts)==3 for f in catalogs)
@@ -98,7 +106,8 @@ if not (ref/'mscorlib.dll').is_file():
     raise SystemExit('Install .NET Framework 4.0 targeting pack (Client Profile).')
 refs=['/noconfig','/nostdlib+']+['/reference:'+str(ref/(lib+'.dll')) for lib in
     ('mscorlib','System','System.Core','System.Windows.Forms','System.Drawing')]
-for name,entry,flags in [(f'Nexo-BO1-{release}.exe','Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
+edition = "-AudioNativo" if native_audio_only else ""
+for name,entry,flags in [(f'Nexo-BO1-{release}{edition}.exe' ,'Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
     if test_only and entry!='Ensayar':continue
     file=(root/'Entrega' if entry=='Ventana' else out)/name
     inputs=[base/(n+'.cs') for n in ['Motor','Disco',entry,'Localization','Dialogs','TurnSettings','Packs']]+[out/'Contenido.cs']

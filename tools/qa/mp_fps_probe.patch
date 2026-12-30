@@ -1,0 +1,54 @@
+--- a/src/gfx_d3d/rb_backend.cpp
++++ b/src/gfx_d3d/rb_backend.cpp
+@@ -6,6 +6,12 @@
+ extern bool BO1_WaitDisplay();
+ extern bool BO1_Closing();
+ extern bool BO1_ParkedMenu();
++static LONGLONG qTicks[65536];
++static volatile LONG qCount;
++int BO1_QATicks(const LONGLONG **p) {
++    *p=qTicks;
++    return InterlockedCompareExchange(&qCount,0,0);
++}
+ static volatile LONG qaPresents, qaPresentUs, qaSynced;
+ int BO1_PresentSample(int &n, int &us) {
+     n=InterlockedExchange(&qaPresents,0);
+@@ -5015,6 +5021,7 @@
+                         const bool synced=BO1_WaitDisplay();
+                         if (qa) {
+                             QueryPerformanceCounter(&finish);
++                            if (qCount<65536) {qTicks[qCount]=finish.QuadPart; InterlockedIncrement(&qCount);}
+                             QueryPerformanceFrequency(&f);
+                             if (synced) InterlockedIncrement(&qaSynced);
+                             InterlockedExchangeAdd(&qaPresentUs,LONG((finish.QuadPart-start.QuadPart)*1000000/f.QuadPart));
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1135,6 +1135,28 @@
+         }
+         if(!done && queued && clients && clients[0].snap.valid &&
+            CL_GetLocalClientConnectionState(0)==CA_ACTIVE && CL_GetLocalClientConnection(0)->demoplaying){
++            if(std::getenv("NEXO_QA_BENCH")){
++                extern int BO1_QATicks(const LONGLONG **);
++                static int begin=clients[0].snap.serverTime, first=0;
++                const int elapsed=clients[0].snap.serverTime-begin;
++                const LONGLONG *ticks=nullptr;
++                if(elapsed<10000) return;
++                if(!first) first=BO1_QATicks(&ticks);
++                if(elapsed<35000) return;
++                int count=BO1_QATicks(&ticks);
++                LARGE_INTEGER f;
++                QueryPerformanceFrequency(&f);
++                char path[128];
++                sprintf_s(path,"pov-%lu.csv",GetCurrentProcessId());
++                if(FILE *file=fopen(path,"w")){
++                    fprintf(file,"%lld,%d,%d,%d,%d\n",f.QuadPart,begin,elapsed,cls.vidConfig.displayWidth,cls.vidConfig.displayHeight);
++                    for(int i=first-1;i>=0 && i<count;++i) fprintf(file,"%lld\n",ticks[i]);
++                    fclose(file);
++                }
++                done=true;
++                Cbuf_AddText(0,"wait 8; quit\n");
++                return;
++            }
+             if(!entered)entered=GetTickCount();
+             if(GetTickCount()-entered>(std::getenv("NEXO_QA_POV_END")?16000u:4000u)){
+                 done=true;BO1_CaptureMenu("local_replay");

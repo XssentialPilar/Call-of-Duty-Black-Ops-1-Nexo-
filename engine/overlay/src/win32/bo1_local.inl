@@ -5,6 +5,8 @@
 #include <cstdlib>
 #ifdef BO1_LOCAL_MODULES
 #include <ui/bo1_buttons.h>
+#include <ui/bo1_profile_name.h>
+#include "bo1_languages.h"
 #include "bo1_store.inl"
 #include <client_mp/cl_main_mp.h>
 #include <qcommon/common.h>
@@ -82,8 +84,11 @@ namespace LocalModes {
         volatile LONG bootPulse, bootGuard, simulatedHang, retiring;
         DWORD requestedAt;
         volatile LONG inputDevice;
+#ifdef BO1_LOCAL_MODULES
+        bo1pad::TemporaryNames temporaryNames;
+#endif
     };
-    constexpr DWORD cookie = 0x34424f4c;
+    constexpr DWORD cookie = 0x35424f4c;
     Shared *page = nullptr;
     HANDLE mapping = nullptr, parent = nullptr, child = nullptr, wake[2]{};
     HANDLE instance = nullptr;
@@ -107,7 +112,11 @@ namespace LocalModes {
     }
     void error(const char *why) {
         lostMP = std::strcmp(why,"MP closed unexpectedly")==0;
+#ifdef BO1_LOCAL_MODULES
+        BO1_Emergency(why);
+#else
         BO1_Trace(why);
+#endif
         pending = false;
         fail = true;
         showError = GetTickCount();
@@ -206,13 +215,15 @@ namespace LocalModes {
         BO1_Trace("boot");
 #ifdef BO1_LOCAL_MODULES
         if (!BO1Store::recover()) {
-            BO1_Trace("config damaged, originals preserved");
+            BO1_Emergency("config damaged, originals preserved");
             if (!N4_BackgroundTest() && !me)
                 MessageBoxW(nullptr,L"No se pudo recuperar el perfil. Se conservaron los archivos de BO1 Local.",
                             L"Call of Duty: Black Ops",MB_OK|MB_ICONERROR);
             return false;
         }
-        MenuNotices::start();
+        if(me && !read(page->bootGuard))
+            InterlockedExchange(&page->bootPulse,LONG(GetTickCount()));
+        if(N4_BackgroundTest())MenuNotices::start();
 #endif
         return true;
     }
@@ -243,6 +254,8 @@ namespace LocalModes {
         const char *qa="+set logfile 1 +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 40 +set snd_menu_cinematic 0 ";
         if(N4_BackgroundTest() && std::getenv("NEXO_QA_43"))
             qa="+set logfile 1 +set r_mode 1024x768 +set r_aaSamples 1 +set com_maxfps 40 +set snd_menu_cinematic 0 ";
+        if(N4_BackgroundTest() && std::getenv("NEXO_QA_1610"))
+            qa="+set logfile 1 +set r_mode 1920x1200 +set r_aaSamples 1 +set com_maxfps 40 +set snd_menu_cinematic 0 ";
         if(N4_BackgroundTest() && std::getenv("NEXO_QA_FULLHD"))
             qa="+set logfile 1 +set r_mode 1920x1080 +set r_aaSamples 1 +set com_maxfps 40 +set snd_menu_cinematic 0 ";
         if(N4_BackgroundTest() && std::getenv("NEXO_QA_MSAA"))
@@ -309,7 +322,7 @@ namespace LocalModes {
         if (!SetWindowPos(w,normal ? HWND_NOTOPMOST : nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,
                 SWP_NOACTIVATE|(normal ? 0 : SWP_NOZORDER)|SWP_FRAMECHANGED)) {
             SetWindowLongW(w,GWL_STYLE,old);
-            BO1_Trace("layout failed");
+            BO1_Emergency("layout failed");
             return;
         }
     }
@@ -470,6 +483,18 @@ namespace LocalModes {
                 else if (!me && !read(page->retiring) && !retried && !read(page->ready[1]) &&
                          cancelFrozenBoot(15000)) return;
                 else if (now-pendingSince>45000) {
+                    // A loader retired by the watchdog can still be releasing its
+                    // last handles. Do not cancel the one pending retry during
+                    // this race with the process-exit check above.
+                    if (!me && child && !retried && read(page->bootGuard)==2 &&
+                        now-pendingSince<50000) return;
+                    // Slow disk / asset loads may cross 45 s despite reaching
+                    // new milestones. Keep the absolute cap and never extend a
+                    // ready peer, a handoff, a dead process or a silent loader.
+                    if (!me && child && !read(page->ready[1]) && !read(page->retiring) &&
+                        read(page->wanted)==0 && now-pendingSince<90000 &&
+                        WaitForSingleObject(child,0)==WAIT_TIMEOUT &&
+                        GetTickCount()-DWORD(read(page->bootPulse))<15000) return;
                     BO1_CancelPending();
                     error("timeout preparing menu");
                 }
@@ -491,6 +516,7 @@ namespace LocalModes {
                     InterlockedCompareExchange(&page->wanted,me+2,me)==me) {
 #ifdef BO1_LOCAL_MODULES
                     BO1_LoadPreferences(false);
+                    bo1pad::importProfileNames(&page->temporaryNames);
                     cleanMenu=true;
 #endif
                     if (!me) InterlockedExchange(&page->retiring,1);
@@ -528,8 +554,11 @@ void BO1_SaveExit() {
     using namespace LocalModes;
     if (!page) return;
     if (me && read(page->retiring) && !read(page->closing) && read(page->owner)==0) {
-        // Configuration and stats were committed before the handoff.
-        InterlockedExchange(&page->saved[1],1);
+        // Recheck any late sample accepted after the handoff.
+        bool saved=bo1pad::flushProfiles();
+        for(int n=0;!saved && n<2;++n){Sleep(40);saved=bo1pad::flushProfiles();}
+        if(!saved)BO1_Emergency("profile save pending on retirement");
+        InterlockedExchange(&page->saved[1],saved?1:-1);
         SetEvent(wake[0]);
         return;
     }
@@ -543,12 +572,12 @@ void BO1_SaveExit() {
         BO1Store::committed=false;
         dvar_modifiedFlags|=1u;
         Com_WriteConfiguration(0);
-        complete=BO1Store::committed;
+        complete=bo1pad::flushProfiles() && BO1Store::committed;
 #ifdef KISAK_MP
         if (LiveStorage_OfflineStatsReady(0) && !LiveStorage_SaveOfflineStats(0)) complete=false;
 #endif
     }
-    BO1_Trace(complete ? "saved exit" : "save exit failed");
+    if(complete)BO1_Trace("saved exit");else BO1_Emergency("save exit failed");
     InterlockedExchange(&page->saved[me],complete ? 1 : -1);
     SetEvent(wake[other]);
     HANDLE peer=me ? parent : child;
@@ -636,11 +665,11 @@ void BO1_WindowFrame() {
 }
 bool BO1_Local() { return LocalModes::page!=nullptr; }
 #ifdef BO1_LOCAL_MODULES
-// Only signal progress from the loader while it is actually pumping messages.
+// Signal only completed startup milestones or a responsive loader message pump.
 // Never extend an unresponsive child or a handoff already in progress.
 void BO1_DisplayBootProgress() {
     using namespace LocalModes;
-    if(page && me && !read(page->ready[1]) && !read(page->bootGuard) && !read(page->closing))
+    if(page && me && !read(page->ready[1]) && !read(page->bootGuard) && !read(page->closing) && !read(page->retiring))
         InterlockedExchange(&page->bootPulse,LONG(GetTickCount()));
 }
 bool BO1_Closing() {
@@ -707,17 +736,53 @@ bool BO1_Standby() {
     using namespace LocalModes;
     return page && read(page->owner)!=me;
 }
+#ifdef BO1_LOCAL_MODULES
+void BO1_Emergency(const char *code) {
+    if(!code || !*code)return;
+    if(N4_BackgroundTest()){BO1_Trace(code);return;}
+    // No worker, polling or disk writes on the successful path. Bound both
+    // error bursts and disk usage. Never record free-form server messages.
+    static volatile LONG busy=0;
+    if(InterlockedCompareExchange(&busy,1,0))return;
+    struct Release {~Release(){InterlockedExchange(&busy,0);}} release;
+    static DWORD last=0;
+    static const char *previous=nullptr;
+    const DWORD now=GetTickCount();
+    if(previous && (now-last<1000u || (previous==code && now-last<30000u)))return;
+    previous=code;last=now;
+    const auto *home=BO1_Home();
+    if(!home || !*home)return;
+    char path[MAX_PATH]{};
+    const int n=snprintf(path,sizeof path,"%s\\Registros",home);
+    if(n<=0 || n>=MAX_PATH-32 || (!CreateDirectoryA(path,nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS))return;
+#ifdef KISAK_SP
+    strcat_s(path,"\\emergencia-sp.log");
+#else
+    strcat_s(path,"\\emergencia-mp.log");
+#endif
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if(GetFileAttributesExA(path,GetFileExInfoStandard,&info)){
+        if(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))return;
+        if(info.nFileSizeHigh || info.nFileSizeLow>=64*1024){
+            char backup[MAX_PATH]{};
+            strcpy_s(backup,path);strcat_s(backup,".bak");
+            if(!MoveFileExA(path,backup,MOVEFILE_REPLACE_EXISTING))return;
+        }
+    }
+    if(auto fp=std::fopen(path,"ab")){
+        SYSTEMTIME t{};GetLocalTime(&t);
+        std::fprintf(fp,"%04u-%02u-%02u %02u:%02u:%02u %.80s\n",
+            t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,code);
+        std::fclose(fp);
+    }
+}
+#endif
 void BO1_Trace(const char *event) {
     using namespace LocalModes;
     if (!page) return;
     const char *log=me ? "puente-mp.log" : "puente-sp.log";
 #ifdef BO1_LOCAL_MODULES
-    char path[MAX_PATH]{};
-    if(!N4_BackgroundTest()) {
-        if(!*BO1_Home() || snprintf(path,sizeof path,"%s\\Registros",BO1_Home())>=MAX_PATH-24)return;
-        if(!CreateDirectoryA(path,nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS)return;
-        strcat_s(path,"\\");strcat_s(path,log);log=path;
-    }
+    if(!N4_BackgroundTest())return;
 #endif
     if (auto *fp=std::fopen(log,"a")) {
         LARGE_INTEGER counter, frequency;
@@ -744,7 +809,7 @@ bool BO1_Switch() {
         dvar_modifiedFlags|=1u;
         Com_WriteConfiguration(0);
     }
-    if (!BO1Store::committed || !BO1_SavePreferences()
+    if (!bo1pad::flushProfiles() || !BO1Store::committed || !BO1_SavePreferences()
 #ifdef KISAK_MP
         || (LiveStorage_OfflineStatsReady(0) && !LiveStorage_SaveOfflineStats(0))
 #endif
@@ -753,6 +818,9 @@ bool BO1_Switch() {
         error("profile flush failed");
         return true;
     }
+    // Ownership passes at the interlocked wanted/owner handoff. The
+    // hidden preload never consumes this array while the owner writes it.
+    bo1pad::exportProfileNames(page->temporaryNames);
     BO1_Trace("handoff saved");
 #endif
     if (!me && !child && !spawn()) { error("MP retry failed"); return true; }
@@ -772,7 +840,14 @@ const char *BO1_Message() {
     using namespace LocalModes;
     if (!page || read(page->owner)!=me) return nullptr;
     if (fail && GetTickCount()-showError<8000)
-        return lostMP ? "Multijugador se cerro inesperadamente. Puedes volver a abrirlo."
-                      : "No se pudo abrir el modo local. Vuelve a intentarlo.";
+    {
+#ifdef BO1_LOCAL_MODULES
+        const char *key = lostMP ? "NEXO_MP_CLOSED" : "NEXO_LOCAL_START_FAILED";
+        if (const char *text = LocalLanguage::lookup(key, false))
+            return text;
+#endif
+        return lostMP ? "Multiplayer closed unexpectedly. You can reopen it."
+                      : "Could not start local mode. Try again.";
+    }
     return nullptr;
 }

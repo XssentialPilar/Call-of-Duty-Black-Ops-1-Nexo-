@@ -1,0 +1,43 @@
+diff --git a/src/qcommon/common.cpp b/src/qcommon/common.cpp
+--- a/src/qcommon/common.cpp
++++ b/src/qcommon/common.cpp
+@@ -3,6 +3,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include "bo1_save_schedule.h"
+ #include "bo1_frame_clock.h"
++#include <win32/native4_qa.h>
+ #include <client/bo1_dispatch.h>
+ #include <client/bo1_secure.h>
+ #include <gfx_d3d/bo1_flow.h>
+@@ -939,6 +940,11 @@
+         com_errorEntered = 1;
+         _vsnprintf(com_errorMessage, 0x1000u, fmt, va);
+         com_errorMessage[4095] = 0;
++#ifdef BO1_LOCAL_MODULES
++        if(code==ERR_FATAL)BO1_Emergency("engine-fatal");
++        else if(code==ERR_SCRIPT_DROP)BO1_Emergency("script-drop");
++        else if(code==ERR_DROP && !Com_ErrorIsNotice(com_errorMessage))BO1_Emergency("engine-drop");
++#endif
+         if ( code != ERR_DISCONNECT && Monkey_IsRunning() )
+         {
+             Com_Printf(16, com_errorMessage);
+@@ -2858,13 +2864,19 @@
+                                                                          "perform script debugger smoke test and exit");
+     com_logfile = _Dvar_RegisterInt(
+                                     "logfile",
++#ifdef BO1_LOCAL_MODULES
++                                    N4_BackgroundTest()?1:0,
++#else
+                                     1,
++#endif
+                                     0,
+                                     2,
+                                     0,
+                                     "Write to log file - 0 = disabled, 1 = async file write, 2 = Sync every write");
++#ifndef BO1_LOCAL_MODULES
+     if ( com_logfile && !com_logfile->current.integer )
+         Dvar_SetInt((dvar_s *)com_logfile, 1);
++#endif
+     com_statmon = _Dvar_RegisterBool("com_statmon", 0, 0, "Draw stats monitor");
+     com_timescale = _Dvar_RegisterFloat("com_timescale", 1.0, 0.001, 10.0, 0x11C0u, "Scale time of each frame");
+     dev_timescale = _Dvar_RegisterFloat("timescale", 1.0, 0.001, 10.0, 0x180u, "Scale time of each frame");

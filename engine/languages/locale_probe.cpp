@@ -22,6 +22,7 @@ int wmain(int argc, wchar_t **argv) {
             if(!retail)return 7;
             std::cout<<retail(L".");
         }
+        else if(cmd=="preferred")std::cout<<service->preferred(mask);
         else if(cmd=="extensions"){service->refresh(refresh);std::cout<<service->extensions();}
         else if(cmd=="maps")std::cout<<service->maps(mask,refresh);
         else if(cmd=="languages")std::cout<<service->refresh(refresh);

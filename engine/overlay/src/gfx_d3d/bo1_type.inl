@@ -55,4 +55,43 @@ static const Material *sheet(const Font_s *font,unsigned letter,const Material *
     p.material.textureTable=&p.table;
     return &p.material;
 }
+
+
+// Normal and bold in the PC gamefonts atlas pack the last ink row of the
+// acute directly against the cap. Reuse the matching base quad, then move
+// just the accent up one source row. Both stay on the original material.
+// A different atlas, font or rotation keeps the native quad unchanged.
+static bool separateAcute(const Font_s *font,const Glyph *g,unsigned letter,
+                          const Material *material,float x,float y,float w,
+                          float sx,float sy,unsigned color,bool snap) {
+    if(letter<0xc1 || letter>0xdd || !g || g->letter!=letter ||
+       g->pixelHeight!=26 || g->y0!=-31 || font->pixelHeight!=33 ||
+       font->glyphCount<96 || !font->fontName || !(sx>0 && sy>0))return false;
+    unsigned base;
+    switch(letter){
+        case 0xc1:base='A';break;
+        case 0xc9:base='E';break;
+        case 0xcd:base='I';break;
+        case 0xd3:base='O';break;
+        case 0xda:base='U';break;
+        case 0xdd:base='Y';break;
+        default:return false;
+    }
+    if((strcmp(font->fontName,"fonts/normalFont") && strcmp(font->fontName,"fonts/boldFont")) ||
+       fabsf((g->t1-g->t0)*1024.f-26.f)>.01f)return false;
+    const auto &body=font->glyphs[base-32];
+    if(body.letter!=base || body.pixelHeight!=22 || body.y0!=-27 ||
+       (base!='I' && (g->dx!=body.dx || g->x0!=body.x0 || g->pixelWidth!=body.pixelWidth)))
+        return false;
+    // x already carries the extra I side bearing. Align using the same
+    // baseline as an unaccented neighbour, including fractional UI scales.
+    float top=y+(body.y0-g->y0)*sy;
+    if(snap)top=floorf(top+.5f);
+    RB_DrawStretchPicRotate(material,x,top,w,body.pixelWidth*sx,body.pixelHeight*sy,
+        body.s0,body.t0,body.s1,body.t1,0,1,color,GFX_PRIM_STATS_HUD);
+    const float end=g->t0+4.f/1024.f; // last accent texel centre, before the body
+    RB_DrawStretchPicRotate(material,x,top-5.f*sy,w,g->pixelWidth*sx,4.5f*sy,
+        g->s0,g->t0,g->s1,end,0,1,color,GFX_PRIM_STATS_HUD);
+    return true;
+}
 }

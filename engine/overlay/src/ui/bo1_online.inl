@@ -175,7 +175,7 @@ static void activate(bool copy){
         close();nexoGuest=true;
         Party::enter(guest?Party::Page::Find:Party::Page::Home);
         if(guest)Party::selected=NexoLan::Ice::host;
-        Party::prompt(guest?Party::Action::Manual:Party::Action::Create);
+        Party::prompt(guest?Party::Action::Manual:Party::Action::Create,true,guest && Pair::anonymousName);
         if(guest && NexoLan::Ice::sharedGuest()){
             // A previous LAN inspection may have left a completed query.
             // The name prompt can stay open before confirm() runs.

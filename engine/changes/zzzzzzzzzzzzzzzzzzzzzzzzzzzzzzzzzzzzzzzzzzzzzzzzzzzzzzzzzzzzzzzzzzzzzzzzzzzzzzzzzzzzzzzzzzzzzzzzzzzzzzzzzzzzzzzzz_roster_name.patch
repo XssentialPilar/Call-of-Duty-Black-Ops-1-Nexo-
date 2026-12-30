@@ -1,0 +1,21 @@
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -524,7 +524,7 @@
+         const auto *live=Party::currentRoom();
+         const int row=NexoLan::Cards::ownRow();
+         if(live && row>=0 && row<live->server.players && row<NexoLan::seats)return live->players[row].name;
+-        if(*Party::draft)return Party::draft;
++        if(*NexoLan::Lobby::nick)return NexoLan::Lobby::nick;
+     }
+     return CL_ControllerIndex_GetUsername();
+ }
+@@ -2624,6 +2624,8 @@
+             press(K_ENTER);step=25;return;
+         case 25:
+             if(Party::page!=Party::Page::Name)N4_TestFailure("No LAN name page");
++            // Verify the empty-field path even with a saved profile selected.
++            if(*Party::draft){Party::Osk::all();press(K_BACKSPACE);}
+             press(K_ENTER);
+             if(Party::page!=Party::Page::Name || !Party::message[0])N4_TestFailure("Blank LAN name");
+             Party::typedCount=0;

@@ -204,7 +204,7 @@ static void invitationContract(){
         assert(!joinRoom(text.c_str(),false) && !pending && !sharedGuest() && !active());
     };
     const auto tail=url.substr(sizeof(NexoVersion::scheme)-1);
-    for(auto prefix:{"nexo://","nexo-bo1-1.3.11://","nexo-bo1-1.3.12://","nexo-bo1-1.3.13://","nexo-bo1-1.4.1://"}){
+    for(auto prefix:{"nexo://","nexo-bo1-1.3.11://","nexo-bo1-1.3.12://","nexo-bo1-1.3.13://","nexo-bo1-1.4.0://","nexo-bo1-1.4.2://"}){
         rejectRoom(prefix+tail);
         assert(linkIssue()==LinkIssue::Version);
     }

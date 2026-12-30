@@ -1,0 +1,385 @@
+diff --git a/src/gfx_d3d/r_add_bsp.cpp b/src/gfx_d3d/r_add_bsp.cpp
+--- a/src/gfx_d3d/r_add_bsp.cpp
++++ b/src/gfx_d3d/r_add_bsp.cpp
+@@ -10,6 +10,8 @@
+ #include "r_drawsurf.h"
+ #include "r_world_lod.h"
+ #include "r_dpvs.h"
++#include "r_init.h"
++#include "bo1_bsp_visibility.h"
+ 
+ void __cdecl R_InitBspDrawSurf(GfxSModelDrawSurfLightingData *surfData)
+ {
+@@ -182,93 +184,88 @@
+     debugFastSunShadow = sm_debugFastSunShadow->current.color[0];
+     surfaceCastsSunShadow = rgp.world->dpvs.surfaceCastsSunShadow;
+     hasSkyBoxModel = R_MapGetSkyboxModel() != 0;
+-    for ( sortedSurfIndex = beginSurface; sortedSurfIndex < endSurface; ++sortedSurfIndex )
+-    {
+-        if ( surfaceVisData[sortedSurfIndex]
+-            && (!debugFastSunShadow || (surfaceCastsSunShadow[sortedSurfIndex >> 5] & (1 << (sortedSurfIndex & 0x1F))) != 0) )
+-        {
+-            surfaceFlags = GetSurfaceFlags(sortedSurfIndex);
+-            if ( (surfaceFlags & 8) == 0 )
++    const auto sunIndex = rgp.world->sunPrimaryLightIndex;
++    const auto &sun = dpvsGlob.sunShadow;
++    const float distance = frontEndDataOut->splitscreen || !sunIndex
++        ? sun.sunShadowDrawDist
++        : BO1Bsp::projectionDistance(dx.sunShadowmapSize, sm_sunSampleSizeNear->current.value,
++                                     rg.sunShadowPartitionRatio);
++    const BO1Bsp::ShadowReceivers receivers(sun.viewDir, sun.viewDirDist, distance);
++    BO1Bsp::VisibleSurfaces visible(surfaceVisData, beginSurface, endSurface,
++                                    debugFastSunShadow ? surfaceCastsSunShadow : nullptr);
++    while (visible.next(sortedSurfIndex))
++    {
++        surfaceFlags = GetSurfaceFlags(sortedSurfIndex);
++        if ( (surfaceFlags & 8) == 0 )
++        {
++            //packed_high = HIDWORD(surfaceMaterials[sortedSurfIndex].packed);
++            drawSurf.packed = surfaceMaterials[sortedSurfIndex].packed;
++            //HIDWORD(drawSurf.packed) = packed_high;
++            if ( !hasSkyBoxModel || (surfaceFlags & 4) == 0 )
+             {
+-                //packed_high = HIDWORD(surfaceMaterials[sortedSurfIndex].packed);
+-                drawSurf.packed = surfaceMaterials[sortedSurfIndex].packed;
+-                //HIDWORD(drawSurf.packed) = packed_high;
+-                if ( !hasSkyBoxModel || (surfaceFlags & 4) == 0 )
++                fade = 0;
++                if ( R_WorldLod_GetFadeForDrawSurf(sortedSurfIndex, &fade, localClientNum) )
+                 {
+-                    fade = 0;
+-                    if ( R_WorldLod_GetFadeForDrawSurf(sortedSurfIndex, &fade, localClientNum) )
+-                    {
+-                        visLightsMask = 0;
+-                        surface = &rgp.world->dpvs.surfaces[sortedSurfIndex];
+-                        if (frontEndDataOut->splitscreen && rgp.world->sunPrimaryLightIndex &&
+-                            drawSurf.fields.primaryLightIndex == rgp.world->sunPrimaryLightIndex)
++                    visLightsMask = 0;
++                    surface = &rgp.world->dpvs.surfaces[sortedSurfIndex];
++                    if (sunIndex && drawSurf.fields.primaryLightIndex == sunIndex)
++                        drawSurf.fields.noDynamicShadow = receivers.outside(surface->bounds);
++                    for ( visLightIndex = 0; visLightIndex < visibleLightCount; ++visLightIndex )
++                    {
++                        light = &visibleLights[visLightIndex];
++                        if ( light->radius * light->radius >= PointToBoxDistSq(
++                                                                                                        light->origin,
++                                                                                                        surface->bounds[0],
++                                                                                                        surface->bounds[1]) )
+                         {
+-                            // Same nearest projected bound as static models. Keep this
+-                            // bit on the submitted draw only, including decal receivers.
+-                            const auto &sun = dpvsGlob.sunShadow;
+-                            const auto &d = sun.viewDir;
+-                            const float depth = surface->bounds[d[0] < 0][0] * d[0] +
+-                                surface->bounds[d[1] < 0][1] * d[1] +
+-                                surface->bounds[d[2] < 0][2] * d[2] - sun.viewDirDist;
+-                            drawSurf.fields.noDynamicShadow = depth > sun.sunShadowDrawDist;
+-                        }
+-                        for ( visLightIndex = 0; visLightIndex < visibleLightCount; ++visLightIndex )
+-                        {
+-                            light = &visibleLights[visLightIndex];
+-                            if ( light->radius * light->radius >= PointToBoxDistSq(
+-                                                                                                            light->origin,
+-                                                                                                            surface->bounds[0],
+-                                                                                                            surface->bounds[1]) )
++                            if ( light->type == 3 )
+                             {
+-                                if ( light->type == 3 )
+-                                {
+-                                    visLightsMask |= 1u;
+-                                }
+-                                else if ( BoxInPlanes(dynamicSpotLightPlanes, 6u, surface->bounds[0], surface->bounds[1]) )
+-                                {
+-                                    visLightsMask |= 2u;
+-                                }
++                                visLightsMask |= 1u;
++                            }
++                            else if ( BoxInPlanes(dynamicSpotLightPlanes, 6u, surface->bounds[0], surface->bounds[1]) )
++                            {
++                                visLightsMask |= 2u;
+                             }
+                         }
+-                        v8 = (unsigned __int64)(visLightsMask & 1) << 29;
+-                        *(unsigned int *)&drawSurf.fields = v8 | *(unsigned int *)&drawSurf.fields & 0xDFFFFFFF;
+-                        HIDWORD(drawSurf.packed) |= HIDWORD(v8);
+-                        v9 = (unsigned __int64)((visLightsMask & 2) != 0) << 30;
+-                        *(unsigned int *)&drawSurf.fields = v9 | *(unsigned int *)&drawSurf.fields & 0xBFFFFFFF;
+-                        HIDWORD(drawSurf.packed) |= HIDWORD(v9);
+-                        v10 = (unsigned __int64)(fade & 0xF) << 16;
+-                        *(unsigned int *)&drawSurf.fields = v10 | *(unsigned int *)&drawSurf.fields & 0xFFF0FFFF;
+-                        HIDWORD(drawSurf.packed) |= HIDWORD(v10);
+-                        if ( fade > 0 )
+-                        {
+-                            HIDWORD(drawSurf.packed) = HIDWORD(drawSurf.packed) & 0xFE7FFFFF | 0x1000000;
+-                            HIDWORD(drawSurf.packed) = HIDWORD(drawSurf.packed) & 0x3FFFFFF | 0xAC000000;
+-                        }
+-                        if ( drawSurf.packed != prevDrawSurf.packed )
+-                        {
+-                            if ( triSurfCount )
+-                                R_AddBspDrawSurfs(prevDrawSurf, (unsigned __int8 *)triSurfList, triSurfCount, &surfData);
+-                            Com_BitSetAssert(scene.shadowableLightIsUsed, drawSurf.fields.primaryLightIndex, 128);
+-                            prevDrawSurf.fields = drawSurf.fields;
+-                            triSurfCount = 0;
+-                        }
+-                        triSurfList[triSurfCount] = sortedSurfIndex;
+-                        if ( triSurfList[triSurfCount] != sortedSurfIndex
+-                            && !Assert_MyHandler(
+-                                        "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_add_bsp.cpp",
+-                                        526,
+-                                        0,
+-                                        "triSurfList[triSurfCount] == sortedSurfIndex\n\t%i, %i",
+-                                        triSurfList[triSurfCount],
+-                                        sortedSurfIndex) )
+-                        {
+-                            __debugbreak();
+-                        }
+-                        if ( ++triSurfCount >= 0x80 )
+-                        {
+-                            R_AddBspDrawSurfs(drawSurf, (unsigned __int8 *)triSurfList, triSurfCount, &surfData);
+-                            triSurfCount = 0;
+-                        }
++                    }
++                    v8 = (unsigned __int64)(visLightsMask & 1) << 29;
++                    *(unsigned int *)&drawSurf.fields = v8 | *(unsigned int *)&drawSurf.fields & 0xDFFFFFFF;
++                    HIDWORD(drawSurf.packed) |= HIDWORD(v8);
++                    v9 = (unsigned __int64)((visLightsMask & 2) != 0) << 30;
++                    *(unsigned int *)&drawSurf.fields = v9 | *(unsigned int *)&drawSurf.fields & 0xBFFFFFFF;
++                    HIDWORD(drawSurf.packed) |= HIDWORD(v9);
++                    v10 = (unsigned __int64)(fade & 0xF) << 16;
++                    *(unsigned int *)&drawSurf.fields = v10 | *(unsigned int *)&drawSurf.fields & 0xFFF0FFFF;
++                    HIDWORD(drawSurf.packed) |= HIDWORD(v10);
++                    if ( fade > 0 )
++                    {
++                        HIDWORD(drawSurf.packed) = HIDWORD(drawSurf.packed) & 0xFE7FFFFF | 0x1000000;
++                        HIDWORD(drawSurf.packed) = HIDWORD(drawSurf.packed) & 0x3FFFFFF | 0xAC000000;
++                    }
++                    if ( drawSurf.packed != prevDrawSurf.packed )
++                    {
++                        if ( triSurfCount )
++                            R_AddBspDrawSurfs(prevDrawSurf, (unsigned __int8 *)triSurfList, triSurfCount, &surfData);
++                        Com_BitSetAssert(scene.shadowableLightIsUsed, drawSurf.fields.primaryLightIndex, 128);
++                        prevDrawSurf.fields = drawSurf.fields;
++                        triSurfCount = 0;
++                    }
++                    triSurfList[triSurfCount] = sortedSurfIndex;
++                    if ( triSurfList[triSurfCount] != sortedSurfIndex
++                        && !Assert_MyHandler(
++                                    "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_add_bsp.cpp",
++                                    526,
++                                    0,
++                                    "triSurfList[triSurfCount] == sortedSurfIndex\n\t%i, %i",
++                                    triSurfList[triSurfCount],
++                                    sortedSurfIndex) )
++                    {
++                        __debugbreak();
++                    }
++                    if ( ++triSurfCount >= 0x80 )
++                    {
++                        R_AddBspDrawSurfs(drawSurf, (unsigned __int8 *)triSurfList, triSurfCount, &surfData);
++                        triSurfCount = 0;
+                     }
+                 }
+             }
+@@ -346,37 +343,35 @@
+     surfData.drawSurfList.end = &scene.drawSurfs[stage][scene.maxDrawSurfCount[stage]];
+     prevDrawSurf.packed = -1;
+     triSurfCount = 0;
+-    for ( sortedSurfIndex = beginSurface; sortedSurfIndex < endSurface; ++sortedSurfIndex )
+-    {
+-        if ( surfaceVisData[sortedSurfIndex] )
+-        {
+-            packed_high = HIDWORD(surfaceMaterials[sortedSurfIndex].packed);
+-            drawSurf.packed = surfaceMaterials[sortedSurfIndex].packed;
+-            HIDWORD(drawSurf.packed) = packed_high;
+-            if ( drawSurf.packed != prevDrawSurf.packed )
+-            {
+-                if ( triSurfCount )
+-                    R_AddBspDrawSurfs(prevDrawSurf, (unsigned __int8 *)triSurfList, triSurfCount, &surfData);
+-                prevDrawSurf.fields = drawSurf.fields;
+-                triSurfCount = 0;
+-            }
+-            triSurfList[triSurfCount] = sortedSurfIndex;
+-            if ( triSurfList[triSurfCount] != sortedSurfIndex
+-                && !Assert_MyHandler(
+-                            "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_add_bsp.cpp",
+-                            676,
+-                            0,
+-                            "triSurfList[triSurfCount] == sortedSurfIndex\n\t%i, %i",
+-                            triSurfList[triSurfCount],
+-                            sortedSurfIndex) )
+-            {
+-                __debugbreak();
+-            }
+-            if ( ++triSurfCount >= 0x80 )
+-            {
+-                R_AddBspDrawSurfs(drawSurf, (unsigned __int8 *)triSurfList, triSurfCount, &surfData);
+-                triSurfCount = 0;
+-            }
++    BO1Bsp::VisibleSurfaces visible(surfaceVisData, beginSurface, endSurface);
++    while (visible.next(sortedSurfIndex))
++    {
++        packed_high = HIDWORD(surfaceMaterials[sortedSurfIndex].packed);
++        drawSurf.packed = surfaceMaterials[sortedSurfIndex].packed;
++        HIDWORD(drawSurf.packed) = packed_high;
++        if ( drawSurf.packed != prevDrawSurf.packed )
++        {
++            if ( triSurfCount )
++                R_AddBspDrawSurfs(prevDrawSurf, (unsigned __int8 *)triSurfList, triSurfCount, &surfData);
++            prevDrawSurf.fields = drawSurf.fields;
++            triSurfCount = 0;
++        }
++        triSurfList[triSurfCount] = sortedSurfIndex;
++        if ( triSurfList[triSurfCount] != sortedSurfIndex
++            && !Assert_MyHandler(
++                        "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_add_bsp.cpp",
++                        676,
++                        0,
++                        "triSurfList[triSurfCount] == sortedSurfIndex\n\t%i, %i",
++                        triSurfList[triSurfCount],
++                        sortedSurfIndex) )
++        {
++            __debugbreak();
++        }
++        if ( ++triSurfCount >= 0x80 )
++        {
++            R_AddBspDrawSurfs(drawSurf, (unsigned __int8 *)triSurfList, triSurfCount, &surfData);
++            triSurfCount = 0;
+         }
+     }
+     if ( triSurfCount )
+@@ -496,11 +491,10 @@
+     hasApproxSunDirChanged = frontEndDataOut->hasApproxSunDirChanged;
+     if ( !hasApproxSunDirChanged && fastSunShadow )
+     {
+-        for ( sortedSurfIndex = beginSurface; sortedSurfIndex < endSurface; ++sortedSurfIndex )
+-        {
+-            if ( surfaceVisData[sortedSurfIndex]
+-                && (surfaceCastsSunShadow[sortedSurfIndex >> 5] & (1 << (sortedSurfIndex & 0x1F))) != 0
+-                && R_WorldLod_GetLodVal(sortedSurfIndex, localClientNum) == 255 )
++        BO1Bsp::VisibleSurfaces visible(surfaceVisData, beginSurface, endSurface, surfaceCastsSunShadow);
++        while (visible.next(sortedSurfIndex))
++        {
++            if (R_WorldLod_GetLodVal(sortedSurfIndex, localClientNum) == 255)
+             {
+                 //packed_high = HIDWORD(surfaceMaterials[sortedSurfIndex].packed);
+                 //*(unsigned int *)&drawSurf.fields = surfaceMaterials[sortedSurfIndex].fields;
+@@ -535,9 +529,10 @@
+     }
+     else
+     {
+-        for ( sortedSurfIndex = beginSurface; sortedSurfIndex < endSurface; ++sortedSurfIndex )
+-        {
+-            if ( surfaceVisData[sortedSurfIndex] && R_WorldLod_GetLodVal(sortedSurfIndex, localClientNum) == 255 )
++        BO1Bsp::VisibleSurfaces visible(surfaceVisData, beginSurface, endSurface);
++        while (visible.next(sortedSurfIndex))
++        {
++            if (R_WorldLod_GetLodVal(sortedSurfIndex, localClientNum) == 255)
+             {
+                 //v5 = HIDWORD(surfaceMaterials[sortedSurfIndex].packed);
+                 //*(unsigned int *)&drawSurf.fields = surfaceMaterials[sortedSurfIndex].fields;
+diff --git a/src/gfx_d3d/r_dpvs_static.cpp b/src/gfx_d3d/r_dpvs_static.cpp
+--- a/src/gfx_d3d/r_dpvs_static.cpp
++++ b/src/gfx_d3d/r_dpvs_static.cpp
+@@ -995,42 +995,6 @@
+     return plane;
+ }
+ 
+-bool __cdecl R_CalcSurfaceNoDynamicShadow(unsigned int bits, GfxSurface *localSurfaces, GfxDrawSurf *localDrawSurfaces)
+-{
+-    unsigned int v3; // ecx
+-    GfxDrawSurf *surfaceMaterials; // [esp+1Ch] [ebp-30h]
+-    unsigned int bit; // [esp+30h] [ebp-1Ch]
+-    unsigned int indexLow; // [esp+34h] [ebp-18h]
+-    bool index0; // [esp+3Ch] [ebp-10h]
+-    bool index2; // [esp+40h] [ebp-Ch]
+-    bool index1; // [esp+48h] [ebp-4h]
+-
+-    index0 = dpvsGlob.sunShadow.viewDir[0] < 0.0;
+-    index1 = dpvsGlob.sunShadow.viewDir[1] < 0.0;
+-    index2 = dpvsGlob.sunShadow.viewDir[2] < 0.0;
+-    indexLow = 0;
+-    bit = 0x80000000;
+-    while ( bits )
+-    {
+-        if ( (bits & bit) != 0 )
+-        {
+-            bits &= ~bit;
+-            surfaceMaterials = &localDrawSurfaces[indexLow];
+-            v3 = (((float)((float)((float)((float)(localSurfaces[indexLow].bounds[index0][0] * dpvsGlob.sunShadow.viewDir[0])
+-                                                                     + (float)(localSurfaces[indexLow].bounds[index1][1] * dpvsGlob.sunShadow.viewDir[1]))
+-                                                     + (float)(localSurfaces[indexLow].bounds[index2][2] * dpvsGlob.sunShadow.viewDir[2]))
+-                                     - dpvsGlob.sunShadow.viewDirDist) > dpvsGlob.sunShadow.sunShadowDrawDist) << 25)
+-                 | HIDWORD(surfaceMaterials->packed) & 0xFDFFFFFF;
+-            //*(unsigned int *)&surfaceMaterials->fields = surfaceMaterials->fields;
+-            surfaceMaterials->packed = surfaceMaterials->packed;
+-            HIDWORD(surfaceMaterials->packed) = v3;
+-        }
+-        ++indexLow;
+-        bit >>= 1;
+-    }
+-    return 0;
+-}
+-
+ void __cdecl R_AddCellStaticSurfacesInFrustumCmd(DpvsStaticCellCmd *data)
+ {
+     unsigned int viewIndex; // [esp+4h] [ebp-4h]
+@@ -1045,20 +1009,13 @@
+ 
+ int __cdecl R_AddCellStaticSurfacesInFrustum(DpvsStaticCellCmd *dpvsCell)
+ {
+-    unsigned int v2; // edx
+-
+-    unsigned int v5; // [esp+8h] [ebp-15DCh]
+-    unsigned int bits; // [esp+10h] [ebp-15D4h]
+-    unsigned int k; // [esp+14h] [ebp-15D0h]
+     int j; // [esp+18h] [ebp-15CCh]
+     float alignas(16) planebuf[320][4];
+     float (*occluderPlanes)[4]; // [esp+146Ch] [ebp-178h]
+     const GfxCell *cell; // [esp+1470h] [ebp-174h]
+     DpvsClipPlanes out; // [esp+1474h] [ebp-170h] BYREF
+     GfxAabbTree *tree; // [esp+15C4h] [ebp-20h]
+-    unsigned int v14; // [esp+15C8h] [ebp-1Ch]
+     DpvsPlanes planes; // [esp+15CCh] [ebp-18h]
+-    unsigned int v16; // [esp+15D4h] [ebp-10h]
+     GfxAabbTree *aabbTree; // [esp+15D8h] [ebp-Ch]
+     unsigned int i; // [esp+15DCh] [ebp-8h]
+     int v19; // [esp+15E0h] [ebp-4h]
+@@ -1099,25 +1056,8 @@
+         }
+         v19 = R_AddAabbTreeSurfacesInFrustum_r(tree, &out, 1, dpvsGlob.numOccluders, occluderPlanes);
+     }
+-    // Split cameras share surfaceMaterials. The byte-per-surface visibility
+-    // array is not a bitset; decide receive distance on each local BSP copy.
+-    if (frontEndDataOut->splitscreen)
+-        return v19;
+-    v16 = g_worldDpvs->staticSurfaceCount >> 5;
+-    for (k = 0; k < v16; ++k)
+-    {
+-        bits = g_surfaceVisData[k];
+-        if (bits)
+-            R_CalcSurfaceNoDynamicShadow(bits, &g_worldDpvs->surfaces[32 * k], &g_worldDpvs->surfaceMaterials[32 * k]);
+-    }
+-    v14 = g_worldDpvs->staticSurfaceCount % 0x20;
+-    if (v14)
+-    {
+-        v5 = g_worldDpvs->staticSurfaceCount >> 5;
+-        v2 = g_surfaceVisData[v5] & (-1 << (32 - v14));
+-        if (v2)
+-            R_CalcSurfaceNoDynamicShadow(v2, &g_worldDpvs->surfaces[32 * v5], &g_worldDpvs->surfaceMaterials[32 * v5]);
+-    }
++    // The worker owns cell culling only. Camera submission applies the
++    // receiver distance to its local draw, never to shared world materials.
+     return v19;
+ }
+ 
+diff --git a/src/gfx_d3d/r_dpvs_static.h b/src/gfx_d3d/r_dpvs_static.h
+--- a/src/gfx_d3d/r_dpvs_static.h
++++ b/src/gfx_d3d/r_dpvs_static.h
+@@ -14,7 +14,6 @@
+ 
+ char __cdecl TestOccluders(const float (*bounds)[3], int numOccluders, float (*plane)[4]);
+ float (*__cdecl TestOccludersPartial(const float (*bounds)[3], int *numOccludersPtr, float (*plane)[4]))[4];
+-bool __cdecl R_CalcSurfaceNoDynamicShadow(unsigned int bits, GfxSurface *localSurfaces, GfxDrawSurf *localDrawSurfaces);
+ void __cdecl R_AddCellStaticSurfacesInFrustumCmd(DpvsStaticCellCmd *data);
+ int __cdecl R_AddCellStaticSurfacesInFrustum(DpvsStaticCellCmd *dpvsCell);
+ int __cdecl R_AddAabbTreeSurfacesInFrustum_r(

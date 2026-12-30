@@ -21,7 +21,7 @@ The helper runs separately from the game. Its checks were tested with simulated 
 
 ## Para el anfitrión en español
 
-Puedes jugar sin configurar TURN. Si ya tienes usuario y contraseña de un retransmisor UDP autorizado, sigue la [guía en español](guia-1.4.0.md#privacidad-y-turn-opcional).
+Puedes jugar sin configurar TURN. Si ya tienes usuario y contraseña de un retransmisor UDP autorizado, sigue la [guía en español](guia-1.4.1.md#privacidad-y-turn-opcional).
 
 Para la opción de Turnix Free, revisa las condiciones actuales y evita planes que pidan tarjeta o pagos. Solo el responsable de un proyecto propio debe ejecutar la herramienta. Cierra la sala y abre una consola privada en la carpeta `tools` del código fuente. Con Python 3.11 o posterior ejecuta `python -I -B turnix_free.py`. Confirma con `FREE` e introduce el token únicamente en la entrada oculta. Nunca lo compartas ni lo escribas en el instalador.
 

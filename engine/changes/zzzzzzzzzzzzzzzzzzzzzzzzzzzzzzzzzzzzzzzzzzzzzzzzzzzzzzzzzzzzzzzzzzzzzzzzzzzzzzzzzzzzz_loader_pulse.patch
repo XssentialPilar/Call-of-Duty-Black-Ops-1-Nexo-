@@ -1,0 +1,9 @@
+diff --git a/src/gfx_d3d/r_init.cpp b/src/gfx_d3d/r_init.cpp
+--- a/src/gfx_d3d/r_init.cpp
++++ b/src/gfx_d3d/r_init.cpp
+@@ -649,4 +649,5 @@
+     if (BO1_Local()) BO1_Trace("Direct3D ready");
+ #ifdef BO1_LOCAL_MODULES
++    if (BO1_Local()) BO1_DisplayBootProgress();
+     if (BO1_Local() && N4_BackgroundTest()) {
+         IDirect3DSwapChain9 *chain = nullptr;

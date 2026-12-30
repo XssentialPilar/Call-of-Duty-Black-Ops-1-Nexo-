@@ -2,9 +2,9 @@
 
 # Play across a local network
 
-Install **NEXO BO1 1.4.0 on every PC**. Choose the same mode on all machines and make sure each installation has the selected map. In Multiplayer use **Local → LAN Party**. In Zombies select **LAN Party** on the TV.
+Install **NEXO BO1 1.4.1 on every PC**. Choose the same mode on all machines and make sure each installation has the selected map. In Multiplayer use **Local → LAN Party**. In Zombies select **LAN Party** on the TV.
 
-[![A guest can join a three-player LAN match on Kino der Toten](media/v1312/lan-kino.png)](gallery.md#lan-party)
+[![Find Match in Multiplayer LAN Party](media/v141/lan-home.png)](gallery.md#lan-party)
 
 ## Host a match
 
@@ -17,7 +17,7 @@ Install **NEXO BO1 1.4.0 on every PC**. Choose the same mode on all machines and
 
 Use **Find Match** and refresh the list. If the host chose Unlisted or discovery does not work, choose **Join by IP** and enter the address and port supplied by the host. Use the numeric keyboard for this field. **Done** confirms an edit. **Back** cancels it.
 
-The game asks for a name and, when required, the password. A status column identifies the host and shows the state reported for each seat. If several players use NEXO, the host numbers them within that session. A number can change in a later match.
+The game suggests your [primary profile name](play.md#saved-statistics) if you chose one. Accept it or type over the selection to use another name for this room. Enter the password if prompted. The roster shows the confirmed name and each player's status. If several players use NEXO, the host numbers them within that session. A number can change in a later match.
 
 | What you see | What to do |
 | --- | --- |
@@ -32,8 +32,10 @@ The host can end gameplay first. Leave the host game running and stay in the lob
 
 ## Enter names and passwords
 
+Use the arrow keys or controller to move between keys. Choose **Keyboard language** to change layouts. Use Shift to change case and **ABC** to return to letters.
 
-Use the arrow keys or controller to move between keys. Use the shift key for case, **@#** for symbols, **ABC** for letters and the accent key for accented characters where permitted. Available keys depend on the field. A name can have up to 20 allowed characters. A password is case sensitive and can use up to 1 MiB of input. Leave it blank to allow entry without a password. **Show** reveals it and **Hide** masks it again. Only reveal a password when other people cannot see your display.
+- **Room nickname.** Use up to 20 characters. Letters A–Z, digits, periods, hyphens, underscores and single spaces between words are allowed. Include at least one letter or digit. Select **- _** to reach the punctuation keys.
+- **Password.** Use the symbol and accent keys for additional characters. Passwords are case sensitive and accept up to 1 MiB of input. Leave the field blank to host without a password. **Show** reveals the password and **Hide** masks it again. Only reveal it when other people cannot see your display.
 
 ## Privacy and connections
 
@@ -44,9 +46,9 @@ Local discovery uses IPv4 multicast on UDP 47742. The room label, version, map, 
 Each guest establishes a separate encrypted connection to the host, who processes the game data. Player aliases, Multiplayer playercards and gameplay travel over that channel. Network addresses, packet sizes and timing remain visible.
 
 <details>
-<summary>LAN protocol and limits in 1.4.0</summary>
+<summary>LAN protocol and limits in 1.4.1</summary>
 
-The [LAN protocol](../engine/overlay/src/client/bo1_lan_protocol.h) checks release `0x01040000` in the 89-byte discovery announcement, the 120-byte `T5P1NXD4` handshake and every 509-byte room message. A roster reply contains a 20-byte header, the 89-byte announcement, 18 slots of 22 bytes each and the 4-byte release. Zombies uses at most four slots. Unused slots contain zeroes.
+The [LAN protocol](../engine/overlay/src/client/bo1_lan_protocol.h) checks release `0x01040100` in the 89-byte discovery announcement, the 120-byte `T5P1NXD4` handshake and every 509-byte room message. A roster reply contains a 20-byte header, the 89-byte announcement, 18 slots of 22 bytes each and the 4-byte release. Zombies uses at most four slots. Unused slots contain zeroes.
 
 After J-PAKE and HKDF-SHA384 derive a per-connection key, the [DTLS adapter](../engine/overlay/src/client/bo1_dtls.cpp) requires DTLS 1.2 with [`TLS_PSK_WITH_AES_256_GCM_SHA384` (`0x00A9`)](https://www.rfc-editor.org/rfc/rfc5487.html#section-2). A failed negotiation stops the join. There is no plaintext fallback.
 
@@ -63,4 +65,4 @@ The initial LAN offer has a six-second deadline. Key exchange and DTLS share a s
 | The room rejects a join | Check the version, selected map, password, open slots and Join in Progress. Refresh the room before retrying. |
 | The host has ended the session | Return to LAN Party and ask the host to start a new room. |
 
-[View screenshots](gallery.md#lan-party) · [Controllers and local profiles](play.md) · [Guía en español](guia-1.4.0.md)
+[View screenshots](gallery.md#lan-party) · [Controllers and local profiles](play.md) · [Guía en español](guia-1.4.1.md)

@@ -1,0 +1,172 @@
+diff --git a/src/gfx_d3d/r_model_lighting.cpp b/src/gfx_d3d/r_model_lighting.cpp
+--- a/src/gfx_d3d/r_model_lighting.cpp
++++ b/src/gfx_d3d/r_model_lighting.cpp
+@@ -140,6 +140,30 @@
+     return handle - 1;
+ }
+ 
++// A split view can recycle lighting entries before all pending instances
++// have been submitted. A handle is one-based and belongs to exactly one
++// static model. The dynamic part of the atlas must never be used here.
++static bool R_StaticLightOwner(unsigned model, unsigned handle)
++{
++    const auto &pool = smodelLightGlob.local;
++    return handle && handle <= pool.assignedCount && handle <= pool.entryLimit &&
++        handle <= sizeof(pool.smodelIndex) / sizeof(pool.smodelIndex[0]) &&
++        pool.smodelIndex[handle - 1] == model;
++}
++
++static void R_ReleaseStaticLight(unsigned model, unsigned handle)
++{
++    if (model >= rgp.world->dpvs.smodelCount || model >= sizeof(smodelLightGlob.lightingBits) * 8)
++        return;
++    auto &inst = rgp.world->dpvs.smodelDrawInsts[model];
++    // The reverse map may be older than this model's current assignment.
++    if (inst.lightingHandle != handle)
++        return;
++    smodelLightGlob.lightingBits[model >> 5] &= ~(0x80000000u >> (model & 31));
++    inst.lightingHandle = 0;
++    R_UncacheStaticModel(model);
++}
++
+ char __cdecl R_AllocStaticModelLighting(GfxStaticModelDrawInst *smodelDrawInst, unsigned int smodelIndex)
+ {
+     unsigned __int16 handle; // [esp+0h] [ebp-10h]
+@@ -152,7 +176,15 @@
+     {
+         __debugbreak();
+     }
++    if (!rgp.world || !smodelDrawInst || smodelIndex >= rgp.world->dpvs.smodelCount ||
++        smodelIndex >= sizeof(smodelLightGlob.lightingBits) * 8)
++        return 0;
+     handle = smodelDrawInst->lightingHandle;
++    if (handle && !R_StaticLightOwner(smodelIndex, handle))
++    {
++        R_ReleaseStaticLight(smodelIndex, handle);
++        handle = 0;
++    }
+     if ( handle )
+     {
+         entryIndex = R_ModelLightingIndexFromHandle(handle);
+@@ -186,8 +218,7 @@
+             }
+             while ( smodelLightGlob.local.frameCount == smodelLightGlob.local.usedFrameCount[entryIndex] );
+             smodelIndexPrev = smodelLightGlob.local.smodelIndex[entryIndex];
+-            rgp.world->dpvs.smodelDrawInsts[smodelIndexPrev].lightingHandle = 0;
+-            R_UncacheStaticModel(smodelIndexPrev);
++            R_ReleaseStaticLight(smodelIndexPrev, handlea);
+         }
+         else
+         {
+@@ -562,6 +593,13 @@
+         *primaryLightIndex2 = lightingAtPoint;
+ }
+ 
++static unsigned R_StaticLightWords()
++{
++    constexpr unsigned capacity = sizeof(smodelLightGlob.lightingBits) * 8;
++    const unsigned count = rgp.world->dpvs.smodelCount;
++    return ((count < capacity ? count : capacity) + 31u) >> 5;
++}
++
+ void __cdecl R_BeginAllStaticModelLighting()
+ {
+     unsigned int size; // [esp+0h] [ebp-4h]
+@@ -576,17 +614,7 @@
+     {
+         __debugbreak();
+     }
+-    size = 4 * ((rgp.world->dpvs.smodelCount + 31) >> 5);
+-    if ( size >= 0x2000
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_model_lighting.cpp",
+-                    908,
+-                    0,
+-                    "%s",
+-                    "size < sizeof( smodelLightGlob.lightingBits )") )
+-    {
+-        __debugbreak();
+-    }
++    size = R_StaticLightWords() * sizeof(smodelLightGlob.lightingBits[0]);
+     Com_Memset(smodelLightGlob.lightingBits, 0, size);
+ }
+ 
+@@ -604,17 +632,7 @@
+         return;
+     }
+     smodelLightGlob.local.anyNewLighting = 0;
+-    wordCount = (rgp.world->dpvs.smodelCount + 31) >> 5;
+-    if ( wordCount >= 0x2000
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_model_lighting.cpp",
+-                    931,
+-                    0,
+-                    "%s",
+-                    "wordCount < sizeof( smodelLightGlob.lightingBits )") )
+-    {
+-        __debugbreak();
+-    }
++    wordCount = R_StaticLightWords();
+     for ( wordIndex = 0; wordIndex < wordCount; ++wordIndex )
+     {
+         bits = smodelLightGlob.lightingBits[wordIndex];
+@@ -641,7 +659,9 @@
+                     __debugbreak();
+                 }
+                 bits &= ~(0x80000000 >> indexLow);
+-                R_SetStaticModelLighting(indexLow + 32 * wordIndex);
++                const unsigned model = indexLow + 32 * wordIndex;
++                if (model < rgp.world->dpvs.smodelCount)
++                    R_SetStaticModelLighting(model);
+             }
+         }
+     }
+@@ -667,7 +687,12 @@
+     }
+     smodelInst = &rgp.world->dpvs.smodelInsts[smodelIndex];
+     smodelDrawInst = &rgp.world->dpvs.smodelDrawInsts[smodelIndex];
+-    entryIndex = R_ModelLightingIndexFromHandle(smodelDrawInst->lightingHandle);
++    const auto handle = smodelDrawInst->lightingHandle;
++    // A queued update can outlive its assignment. Only its current owner
++    // can write the atlas. The next visibility pass allocates any missing entry.
++    if (!R_StaticLightOwner(smodelIndex, handle))
++        return;
++    entryIndex = R_ModelLightingIndexFromHandle(handle);
+     if ( smodelInst->groundLighting.packed )
+     {
+         R_SetModelGroundLighting(entryIndex, (const unsigned __int8 *)&smodelInst->groundLighting);
+@@ -952,7 +977,8 @@
+     // A device reset can occur while frontend is being rebuilt. The reverse
+     // index can still refer to instances whose handles the world already
+     // invalidated. Discard both ends of the cache at this full reset only.
+-    if(smodelLightGlob.local.assignedCount && rgp.world && rgp.world->dpvs.smodelDrawInsts){
++    // R_InitStaticModelLighting has already cleared assignedCount on map load.
++    if(rgp.world && rgp.world->dpvs.smodelDrawInsts){
+         for(unsigned int index=0;index<rgp.world->dpvs.smodelCount;++index)
+             rgp.world->dpvs.smodelDrawInsts[index].lightingHandle=0;
+     }
+diff --git a/src/gfx_d3d/r_staticmodelcache.cpp b/src/gfx_d3d/r_staticmodelcache.cpp
+--- a/src/gfx_d3d/r_staticmodelcache.cpp
++++ b/src/gfx_d3d/r_staticmodelcache.cpp
+@@ -269,6 +269,9 @@
+     }
+     if ( !Sys_QueryD3DDeviceOKEvent() )
+         return 0;
++    // The next field after the four LOD slots is the lighting handle.
++    if (smodelIndex >= rgp.world->dpvs.smodelCount || static_cast<unsigned>(lodInfo->lod) >= 4)
++        return 0;
+     cacheIndex = rgp.world->dpvs.smodelDrawInsts[smodelIndex].smodelCacheIndex[lodInfo->lod];
+     if ( cacheIndex )
+     {
+@@ -628,7 +631,10 @@
+             cachedSurf = &leafs[((nodeIndex + 1) << levelsToLeaf) - 32];
+             if ( cachedSurf->cachedSurf.smodelIndex != 0xFFFF )
+             {
+-                rgp.world->dpvs.smodelDrawInsts[cachedSurf->cachedSurf.smodelIndex].smodelCacheIndex[cachedSurf->cachedSurf.lodIndex] = 0;
++                const unsigned model = cachedSurf->cachedSurf.smodelIndex;
++                const unsigned lod = cachedSurf->cachedSurf.lodIndex;
++                if (model < rgp.world->dpvs.smodelCount && lod < 4)
++                    rgp.world->dpvs.smodelDrawInsts[model].smodelCacheIndex[lod] = 0;
+                 cachedSurf->cachedSurf.smodelIndex = -1;
+             }
+             tree->nodes[nodeIndex].inuse = 0;

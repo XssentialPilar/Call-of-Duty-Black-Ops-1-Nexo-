@@ -130,8 +130,7 @@ struct GPU {
         const float l=-1.f-1.f/width,t=1.f+1.f/height;
         const Vertex verts[]={{l,t,0,0,0},{l+2,t,0,1,0},{l,t-2,0,0,1},{l+2,t-2,0,1,1}};
         return SUCCEEDED(d->SetRenderTarget(0,dest)) && SUCCEEDED(d->SetViewport(&viewport)) &&
-            SUCCEEDED(d->SetTexture(0,source)) && SUCCEEDED(d->SetFVF(D3DFVF_XYZ|D3DFVF_TEX1)) &&
-            SUCCEEDED(d->SetVertexShader(quad)) && SUCCEEDED(d->SetPixelShader(ps)) &&
+            SUCCEEDED(d->SetTexture(0,source)) && SUCCEEDED(d->SetPixelShader(ps)) &&
             SUCCEEDED(d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,verts,sizeof(Vertex)));
     }
     bool execute(const GfxBackEndData *data,const GfxViewInfo *view,IDirect3DSurface9 *target,
@@ -139,7 +138,8 @@ struct GPU {
         auto *d=dx.device;
         NexoSmaa::Guard guard;
         guard.state=state;guard.mrtCount=count;guard.textures=4;
-        if(!guard.begin())return false;
+        constexpr DWORD quadFormat=D3DFVF_XYZ|D3DFVF_TEX1;
+        if(!guard.begin(quad,quadFormat))return false;
         const auto &vp=view->cullViewInfo.sceneViewport;
         RECT area={vp.x,vp.y,vp.x+w,vp.y+h};
         auto *src=target;
@@ -148,15 +148,7 @@ struct GPU {
             src=resolve.rt;
         }
         if(src && FAILED(d->StretchRect(src,&area,color.rt,nullptr,D3DTEXF_NONE)))return false;
-        for(int i=0;i<4;i++){
-            if(FAILED(d->SetTexture(i,nullptr)) ||
-               FAILED(d->SetSamplerState(i,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP)) ||
-               FAILED(d->SetSamplerState(i,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP)) ||
-               FAILED(d->SetSamplerState(i,D3DSAMP_SRGBTEXTURE,0)) ||
-               FAILED(d->SetSamplerState(i,D3DSAMP_MINFILTER,D3DTEXF_POINT)) ||
-               FAILED(d->SetSamplerState(i,D3DSAMP_MAGFILTER,D3DTEXF_POINT)) ||
-               FAILED(d->SetSamplerState(i,D3DSAMP_MIPFILTER,D3DTEXF_NONE)))return false;
-        }
+        if(!guard.samplers(D3DTEXF_POINT,true))return false;
         if(FAILED(d->SetPixelShaderConstantF(0,c,18)) || FAILED(d->SetTexture(3,depth)) ||
            !draw(vel.rt,w,h,motion))return false;
         if(models){
@@ -171,6 +163,9 @@ struct GPU {
                      models->rigids ? results[1].attempts%models->rigids : 0}};
                 if(!models->apply(data,view,&probe))return false;
             }else if(!models->apply(data,view,nullptr))return false;
+            // DrawPrimitiveUP clears stream 0, not the shader or FVF. The
+            // object pass is the only point that switches away from the quad.
+            if(FAILED(d->SetFVF(quadFormat)) || FAILED(d->SetVertexShader(quad)))return false;
         }
         if(!draw(tx.rt,tw,h,horizontal,vel.tex) || !draw(ty.rt,tw,th,vertical,tx.tex) ||
            !draw(nmax.rt,tw,th,adjacent,ty.tex))return false;

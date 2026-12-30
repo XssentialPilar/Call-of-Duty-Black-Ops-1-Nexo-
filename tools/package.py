@@ -36,7 +36,7 @@ def license_text(sdk):
     ]
     return b"\n\n".join(sections)
 
-def build(out, deps):
+def build(out, deps, *, native_audio_only=False):
     package = out / "package"
     if package.exists():
         sys.exit("Use an output folder without a previous package directory.")
@@ -62,7 +62,8 @@ def build(out, deps):
         location = {"SDL": module / "BO1-Pads", "runtime": module,
                     "DirectX": package / "DirectX", "UCRT": package / "UCRT"}
         copy(deps / f, location[f.parts[0]] / f.name)
-    for name in ("BO1-Story.dll", "BO1-Multiplayer.dll", "BO1Host.exe") + private_images.SPATIAL + private_images.LOCALE:
+    audio = () if native_audio_only else private_images.SPATIAL
+    for name in ("BO1-Story.dll", "BO1-Multiplayer.dll", "BO1Host.exe") + audio + private_images.LOCALE:
         f = out / "bin" / name
         raw = f.read_bytes().lower().replace(b"\x00", b"").replace(b"\\", b"/")
         if b":/users/" in raw:
@@ -77,7 +78,8 @@ def build(out, deps):
     for layout in ("22_2", "24_1_10", "atmos_cinema_64", "wfs_128"):
         name = "custom_layouts/" + layout + ".json"
         copy(spatial / "config" / name, config / name)
-    notices += b"\n\n" + (out / "bin/SOFA-LICENSE.txt").read_bytes()
+    if not native_audio_only:
+        notices += b"\n\n" + (out / "bin/SOFA-LICENSE.txt").read_bytes()
     notices += b"\n\n" + (PROJECT / "docs/json-MIT.txt").read_bytes()
     for name in ("bo1_motion.example.ini", "MOTION.md"):
         copy(PROJECT / "engine/overlay/src/gfx_d3d/filmic" / name, config / name)
@@ -87,7 +89,7 @@ def build(out, deps):
     for file in sorted(language_files.rglob("*.str")):
         copy(file, module / "Languages" / file.relative_to(language_files))
     compile_text.verify(module / "Languages", module / private_images.LOCALE[0])
-    private_images.verify(payload / "BlackOps.exe", module)
+    private_images.verify(payload / "BlackOps.exe", module, native_audio_only=native_audio_only)
     notices += b"\n\n" + (PROJECT / "docs/controller-notices.txt").read_bytes()
     notices += b"\n\nlibjuice v1.7.6 (MPL 2.0), unmodified source available at\nhttps://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e\n"
     notices += (PROJECT / "docs/libjuice-MPL-2.0.txt").read_bytes()
@@ -100,7 +102,8 @@ def build(out, deps):
     for f in (PROJECT / "assets").rglob("*"):
         if f.suffix in (".png", ".txt", ".bgra") and f.is_file():
             copy(f, module / f.relative_to(PROJECT / "assets"))
-    subprocess.run([sys.executable, package / "installer/Compilar.py"], check=True)
+    flags = ["--native-audio-only"] if native_audio_only else []
+    subprocess.run([sys.executable, package / "installer/Compilar.py", *flags], check=True)
     # Compilar names the installer after the manifest and verifies both PE versions.
     exe, = (package / "Entrega").glob("Nexo-BO1-*.exe")
     (exe.parent / "SHA256SUMS.txt").write_bytes(
@@ -110,7 +113,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="Build directory used with build.py")
     parser.add_argument("dependencies", type=Path, help="Root of the verified x86 dependencies")
+    parser.add_argument("--native-audio-only", action="store_true", help="Require a native-only launcher and omit the external renderer")
     opts = parser.parse_args()
     if not __debug__:
         sys.exit("Run without Python optimization so packaging checks are enabled.")
-    build(opts.output.resolve(), opts.dependencies.resolve())
+    build(opts.output.resolve(), opts.dependencies.resolve(), native_audio_only=opts.native_audio_only)

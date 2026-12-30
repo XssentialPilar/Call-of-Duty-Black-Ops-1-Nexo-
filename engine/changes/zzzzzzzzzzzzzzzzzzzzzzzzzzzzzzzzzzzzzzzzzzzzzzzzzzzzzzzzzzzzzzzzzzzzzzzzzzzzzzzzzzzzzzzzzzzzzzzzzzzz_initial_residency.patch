@@ -1,0 +1,268 @@
+diff --git a/src/gfx_d3d/r_stream.cpp b/src/gfx_d3d/r_stream.cpp
+--- a/src/gfx_d3d/r_stream.cpp
++++ b/src/gfx_d3d/r_stream.cpp
+@@ -133,6 +133,13 @@
+ streamerHintInfo s_streamHints[4];
+ 
+ pendingRequest s_pendingRequests[10];
++// A cancelled read must leave the resident image and its mip metadata
++// untouched. Only the completion consumer updates live image fields.
++struct BO1MipResult {
++    Picmip picmip;
++    unsigned char noPicmip,streaming,skipped;
++};
++static BO1MipResult stagedMip[10];
+ int lastIdx;
+ 
+ bool __cdecl R_StreamIsEnabled()
+@@ -233,9 +240,11 @@
+     request = 0;
+     numRequests = 0;
+     R_StreamAlloc_Lock();
++    // Keep the scan origin fixed until every slot has been counted.
++    const int first=lastIdx;
+     for ( i = 0; i < 10; ++i )
+     {
+-        idx = (lastIdx + i) % 10;
++        idx = (first + i) % 10;
+         if ( s_pendingRequests[idx].status == STREAM_STATUS_QUEUED )
+         {
+             if ( !request )
+@@ -250,11 +259,22 @@
+     R_StreamAlloc_Unlock();
+     if ( request )
+     {
+-        if ( Image_LoadToBuffer(request->image, request->highMip, &request->buffer, &request->bufferSize) )
+-            request->status = STREAM_STATUS_FINISHED;
+-        else
+-            request->status = STREAM_STATUS_CANCELLED;
+-        NET_Sleep(1u);
++        GfxImage decoded=*request->image;
++        const bool ok=Image_LoadToBuffer(&decoded,request->highMip,&request->buffer,&request->bufferSize)!=0;
++        if(ok){
++            auto &result=stagedMip[request-s_pendingRequests];
++            result.picmip=decoded.picmip;
++            result.noPicmip=decoded.noPicmip;
++            result.streaming=decoded.streaming;
++            result.skipped=decoded.skippedMipLevels;
++        }
++        // Publish only after payload and metadata are complete. Sync drains
++        // can hold the allocation lock while waiting for this transition.
++        static_assert(sizeof(request->status)==sizeof(LONG));
++        InterlockedExchange(reinterpret_cast<volatile LONG*>(&request->status),
++                            ok?STREAM_STATUS_FINISHED:STREAM_STATUS_CANCELLED);
++        // Stream_Thread services audio after each read. The event already
++        // sleeps when the queue drains, even if the last read failed.
+     }
+     if ( numRequests > 1 )
+         Sys_WakeStream();
+@@ -328,7 +348,7 @@
+                 || request->status == STREAM_STATUS_EOF)
+             {
+                 streamFrontendGlob.imageLoading[(imageIndex >> 5)] &= ~(1 << (imageIndex & 0x1F));
+-                Z_VirtualFree(request->buffer, 20);
++                if(request->buffer)Z_VirtualFree(request->buffer, 20);
+                 R_Stream_InvalidateRequest(request);
+             }
+             else
+@@ -345,6 +365,11 @@
+                 {
+                     __debugbreak();
+                 }
++                const auto &decoded=stagedMip[request-s_pendingRequests];
++                image->picmip=decoded.picmip;
++                image->noPicmip=decoded.noPicmip;
++                image->streaming=decoded.streaming;
++                image->skippedMipLevels=decoded.skipped;
+                 if (Sys_IsRenderThread())
+                 {
+ #ifdef BO1_LOCAL_MODULES
+@@ -935,10 +960,13 @@
+             streamFrontendGlob.imageLoading[(imageIndex >> 5)] &= ~(1 << (imageIndex & 0x1F));
+             R_Stream_InvalidateRequest(request);
+             break;
++        case STREAM_STATUS_CANCELLED:
++        case STREAM_STATUS_READFAILED:
++        case STREAM_STATUS_EOF:
+         case STREAM_STATUS_FINISHED:
+             imageIndexa = DB_GetImageIndex(request->image);
+             streamFrontendGlob.imageLoading[(imageIndexa >> 5)] &= ~(1 << (imageIndexa & 0x1F));
+-            Z_VirtualFree(request->buffer, 20);
++            if(request->buffer)Z_VirtualFree(request->buffer, 20);
+             R_Stream_InvalidateRequest(request);
+             break;
+         case STREAM_STATUS_INPROGRESS:
+@@ -947,7 +975,7 @@
+                 NET_Sleep(1u);
+             imageIndexb = DB_GetImageIndex(request->image);
+             streamFrontendGlob.imageLoading[(imageIndexb >> 5)] &= ~(1 << (imageIndexb & 0x1F));
+-            Z_VirtualFree(request->buffer, 20);
++            if(request->buffer)Z_VirtualFree(request->buffer, 20);
+             R_Stream_InvalidateRequest(request);
+             break;
+         }
+@@ -1332,7 +1360,20 @@
+     if (request->highMip)
+     {
+         unloadImage = 0;
+-        if (R_StreamAlloc_CanAllocate(image->baseSize, request->importance, &unloadImage) && unloadImage)
++        // A negative allocation result cannot be treated as free memory.
++        // Account for other queued uploads before choosing a victim. Do not
++        // charge the in-flight read twice once its callback has retired.
++        long long demand=image->baseSize;
++        for(const auto &pending:s_pendingRequests)
++            if(&pending!=request && pending.image && pending.highMip && pending.status!=STREAM_STATUS_INVALID)
++                demand+=pending.image->baseSize;
++        if(demand>0x7fffffff || !R_StreamAlloc_CanAllocate(int(demand), request->importance, &unloadImage))
++        {
++            streamFrontendGlob.imageLoading[imageIndex >> 5]&=~(1u<<(imageIndex&31));
++            R_Stream_InvalidateRequest(request);
++            return 0;
++        }
++        if (unloadImage)
+         {
+             unloadRequest = 0;
+             for (i = 0; i < 10; ++i)
+@@ -1361,16 +1402,10 @@
+                 {
+                     __debugbreak();
+                 }
+-                if (R_StreamRequestImageAllocation(
+-                    unloadRequest,
+-                    unloadImage,
+-                    0,
+-                    0,
+-                    unloadImportance)
+-                    && R_StreamRequestImageRead(unloadRequest))
+-                {
+-                    unloadImage = 0;
+-                }
++                // An eviction in flight has not freed the old texture yet.
++                // Retry the requested upload on a later query.
++                if (R_StreamRequestImageAllocation(unloadRequest, unloadImage, 0, 0, unloadImportance))
++                    R_StreamRequestImageRead(unloadRequest);
+             }
+         }
+         if (unloadImage)
+@@ -1488,10 +1523,10 @@
+             R_StreamUpdate_AddForcedImages(
+                 streamFrontendGlob.forcedImageImportance,
+                 streamFrontendGlob.touchedImageImportance);
+-            R_StreamUpdate_AddInitialImages(streamFrontendGlob.initialImageImportance);
+ #ifdef BO1_LOCAL_MODULES
+             ZoneHistory::primeLoading();
+ #endif
++            R_StreamUpdate_AddInitialImages(streamFrontendGlob.initialImageImportance);
+             sortCmd.frontend = &streamFrontendGlob;
+             sortCmd.diskOrder = 1;
+             Sys_AddWorkerCmdInternal(&r_stream_sortWorkerCmd, (unsigned __int8 *)&sortCmd, 0);
+diff --git a/src/gfx_d3d/r_image_load_obj.cpp b/src/gfx_d3d/r_image_load_obj.cpp
+--- a/src/gfx_d3d/r_image_load_obj.cpp
++++ b/src/gfx_d3d/r_image_load_obj.cpp
+@@ -578,19 +578,18 @@
+         Com_PrintError(8, "ERROR: image '%s' is missing\n", filepath);
+         return 0;
+     }
+-    if ( (unsigned int)fileSize < 0x30
+-        && !Assert_MyHandler(
+-                    "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_image_load_obj.cpp",
+-                    1334,
+-                    0,
+-                    "%s\n\t(filepath) = %s",
+-                    "(fileSize >= sizeof( fileHeader ))",
+-                    filepath) )
+-    {
+-        __debugbreak();
++    if (fileSize <= int(sizeof(fileHeader)))
++    {
++        Image_PrintTruncatedFileError(filepath);
++        FS_FCloseFile(fileHandle);
++        return 0;
+     }
+     if ( FS_Read((unsigned __int8 *)&fileHeader, 0x30u, fileHandle) != 48 )
+-        goto LABEL_15;
++    {
++        Image_PrintTruncatedFileError(filepath);
++        FS_FCloseFile(fileHandle);
++        return 0;
++    }
+     if ( Image_ValidateHeader(&fileHeader, filepath) )
+     {
+         if ( (fileHeader.flags & 3) != 0
+@@ -617,13 +616,28 @@
+             {
+                 __debugbreak();
+             }
++            const int levels=Image_GetPcStreamedMips(&fileHeader);
++            if(levels>=8 || fileHeader.fileSizeForPicmip[picmip>0]<=48 ||
++               fileHeader.fileSizeForPicmip[picmip>0]>fileSize ||
++               fileHeader.fileSizeForPicmip[levels]<=48 ||
++               fileHeader.fileSizeForPicmip[levels]>fileSize)
++            {
++                FS_FCloseFile(fileHandle);
++                Image_PrintTruncatedFileError(filepath);
++                return 0;
++            }
+             readSize = fileHeader.fileSizeForPicmip[picmip > 0] - 48;
++#ifdef BO1_LOCAL_MODULES
++            if(!loadHighmip && !bo1fx::effect(image->name))
++                readSize=bo1fx::initialBytes(readSize,fileHeader.format,fileHeader.flags,
++                    fileHeader.dimensions[0],fileHeader.dimensions[1],fileHeader.dimensions[2],
++                    levels,fileHeader.fileSizeForPicmip,false);
++#endif
+             *bufferSize = readSize + 48;
+             *imageBuffer = (unsigned __int8 *)Z_TryVirtualAlloc(*bufferSize, "Image_AllocTempMemory", 20);
+             if ( !*imageBuffer )
+             {
+-LABEL_15:
+-                Image_PrintTruncatedFileError(filepath);
++                *bufferSize = 0;
+                 FS_FCloseFile(fileHandle);
+                 return 0;
+             }
+@@ -644,6 +658,9 @@
+                     fileHeader.dimensions[0] >>= streamedMipLevels;
+                     fileHeader.dimensions[1] >>= streamedMipLevels;
+                     image->skippedMipLevels = streamedMipLevels;
++                    // Pass the selected dimensions to the render thread too.
++                    // It consumes the copy, not this stack header.
++                    memcpy(*imageBuffer,&fileHeader,sizeof(fileHeader));
+                 }
+                 return 1;
+             }
+@@ -651,6 +668,8 @@
+             {
+                 Image_PrintTruncatedFileError(filepath);
+                 Z_VirtualFree(*imageBuffer, 20);
++                *imageBuffer = nullptr;
++                *bufferSize = 0;
+                 FS_FCloseFile(fileHandle);
+                 return 0;
+             }
+@@ -812,7 +831,7 @@
+                             __debugbreak();
+                         }
+                         readSize = fileHeader.fileSizeForPicmip[picmip > 0] - 48;
+-#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++#ifdef BO1_LOCAL_MODULES
+                         // Match the mip selection made immediately below. Never
+                         // shorten a later high-resolution promotion or an FX read.
+                         if(!loadHighmip && !bo1fx::effect(image->name)) {
+diff --git a/src/client_mp/cl_cgame_mp.cpp b/src/client_mp/cl_cgame_mp.cpp
+--- a/src/client_mp/cl_cgame_mp.cpp
++++ b/src/client_mp/cl_cgame_mp.cpp
+@@ -1288,6 +1288,14 @@
+     CG_Init(localClientNum, clc->serverMessageSequence, clc->lastExecutedServerCommand, clc->clientNum);
+     CL_LocalClient_SetCUIFlag(localClientNum, 32);
+     R_BeginRemoteScreenUpdate();
++#ifdef BO1_LOCAL_MODULES
++    // Map and localized fastfiles have linked. The shared texture queue
++    // belongs to the world, not to each local seat.
++    if (!localClientNum && !Com_IsMenuLevel(0)){
++        extern void BO1_AwaitZoneImages();
++        BO1_AwaitZoneImages();
++    }
++#endif
+     CL_SetLocalClientConnectionState(localClientNum, CA_PRIMED);
+     v2 = (double)(int)(Sys_Milliseconds() - t1) / 1000.0;
+     Com_Printf(14, "CL_InitCGame: %5.2f seconds\n", v2);

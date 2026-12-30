@@ -5,7 +5,7 @@ namespace ice=NexoLan::Ice;
 using Phase=ice::Phase;
 static bool open=false,hosting=false,stun=false,copied=false,passSent=false;
 static bool concealed=false,personal=false,expanded=false,askName=false;
-static bool waitingCopy=false;
+static bool waitingCopy=false,anonymousName=false;
 static bool routerOnly=false,advancedJoin=false,privateOnly=false;
 static ice::AddressMode addressMode(){
     return routerOnly?ice::AddressMode::RouterOnly:stun?ice::AddressMode::Internet:ice::AddressMode::Local;
@@ -41,6 +41,7 @@ static void discard(){
 }
 static void start(bool host){
     ice::setBridgeOnly(records::localProfiles::privateOnline());
+    anonymousName=false;
     askName=N4_BackgroundTest() && std::getenv("NEXO_QA_LATE");
     hosting=host;open=true;concealed=copied=passSent=expanded=waitingCopy=false;notice=Notice::None;
     personal=N4_BackgroundTest() && std::getenv("NEXO_QA_ICE") && !std::getenv("NEXO_QA_SHARED");
@@ -251,7 +252,15 @@ static bool choose(bool reverse=false){
             return false;
         }
         else if(row==3){personal=!personal;return false;}
-        else if(row==4){askName=!askName;return false;}
+        else if(row==4){
+            // Saved name, ask every time, or the existing anonymous NEXO ID.
+            const int count=std::strcmp(NexoLan::GuestId::suggested(primaryAlias(),true),"NEXO")?3:2;
+            const int current=askName?1:anonymousName?2:0;
+            const int next=(current+(reverse?count-1:1))%count;
+            askName=next==1;
+            anonymousName=next==2;
+            return false;
+        }
         else if(row==5 && !hosting && !personal){
             if(ice::createGuestLink(addressMode())){
                 notice=Notice::None;concealed=copied=expanded=false;resetFocus();
@@ -340,7 +349,8 @@ static const char *value(int i){
     if(i==2)return !personal && routerOnly?tr("Direct + router","Directa + router"):
         stun?(personal?"Internet + STUN":tr("Automatic","Automatica")):tr("Local addresses","Direcciones locales");
     if(i==3)return personal?tr("Individual pass","Pase individual"):tr("Shared link","Enlace compartido");
-    if(i==4)return askName?tr("Ask when joining","Preguntar al entrar"):"NEXO";
+    if(i==4)return askName?tr("Ask when joining","Preguntar al entrar"):
+        NexoLan::GuestId::suggested(primaryAlias(),true,anonymousName);
     return "";
 }
 static bool timing(){
@@ -415,7 +425,7 @@ static void details(){
             privateOnly?tr("This link only has private addresses. Both PCs need a shared network.","El enlace solo tiene direcciones privadas. Ambas PC necesitan una red comun."):
             tr("The host did not reply. Check that the room link is still valid.","El anfitrion no respondio. Comprueba que el enlace siga vigente.");
         sheet.frame(heading);
-        text(-Classic::edge,sheet.top()+74,message,2*Classic::edge,.31f);
+        Party::drawHomeHelp(-Classic::edge,sheet.top()+74,message,int(2*Classic::edge),true);
         help=notice==Notice::NoReply?tr("The host can check the room route and link timer with F1.","El anfitrion puede revisar la ruta y la vigencia del enlace con F1."):
             tr("You can paste a new link or go back.","Puedes pegar otro enlace o volver.");
     }else if(s==Phase::Checking || s==Phase::Connected){
@@ -432,7 +442,7 @@ static void details(){
         else if(ice::bridgeOnly())help=tr("Bridge only. Requires a private link and itty.ws.","Solo puente. Requiere un enlace privado e itty.ws.");
         else if(row==5)help=(routerOnly || stun)?tr("Let the host connect to you. Requests one temporary UDP port.","El anfitrion se conecta a ti. Solicita un puerto UDP temporal."):
             tr("Let the host reach you using local addresses only.","El anfitrion se conecta a tus direcciones locales.");
-        else if(row==4)help=tr("NEXO joins automatically. Choose Ask to enter your own name.","NEXO entra automaticamente. Elige Preguntar para usar otro nombre.");
+        else if(row==4)help=tr("Choose your name to continue.","Elige tu nombre para continuar.");
         else if(row==2)help=routerOnly && !personal?tr("Uses your PC and local router only. No external service.","Solo tu PC y el router local. Sin servicios externos."):
             stun && !personal?tr("Cloudflare STUN, optional TURN and itty.ws backup.","STUN de Cloudflare, TURN opcional e itty.ws de respaldo."):
             stun?tr("Internet uses Cloudflare STUN to find your address.","Internet usa STUN de Cloudflare para detectar tu direccion."):

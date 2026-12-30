@@ -1,0 +1,147 @@
+diff --git a/src/game_mp/g_checkpoint_stage_sp.cpp b/src/game_mp/g_checkpoint_stage_sp.cpp
+--- a/src/game_mp/g_checkpoint_stage_sp.cpp
++++ b/src/game_mp/g_checkpoint_stage_sp.cpp
+@@ -171,6 +171,10 @@
+     try{
+         using namespace checkpoint;unsigned relocated=0;auto stage=BuildStage(image,source,relocated);
+         if(level.maxclients!=1)throw std::runtime_error("checkpoint restore currently requires a solo campaign");
++        // This session may have a different name, clan or account than the
++        // one that saved the level. Capture it before retiring native objects.
++        const auto live=level.clients[0].sess.cs;
++        const auto localClient=level.clients[0].sess.localClient;
+         const auto worldRecords=ParseNativeRecords(SectionId::World,FindSection(image,SectionId::World).bytes);
+         const auto entities=ParseNativeRecords(SectionId::Entities,FindSection(image,SectionId::Entities).bytes);
+         const auto players=ParseNativeRecords(SectionId::Players,FindSection(image,SectionId::Players).bytes);
+@@ -231,6 +235,18 @@
+         }
+         for(const auto& desc:catalog)if(desc.owner==ResourceOwner::PhysicsEntity)g_entities[desc.slot].physObjId=0;
+         for(const auto& record:players)G_CheckpointReadPlayer_SP(level.clients[record.slot],*refs,record.bytes);
++        // Only the identity belongs to this connection. Leave the restored
++        // score, script handles, model, team and mission state intact.
++        auto &session=level.clients[0].sess;
++        session.localClient=localClient;
++        session.cs.clientIndex=live.clientIndex;
++        session.cs.xuid=live.xuid;
++        session.cs.rank=live.rank;
++        session.cs.prestige=live.prestige;
++        std::memcpy(session.cs.clanAbbrev,live.clanAbbrev,sizeof live.clanAbbrev);
++        std::memcpy(session.cs.name,live.name,sizeof live.name);
++        static_assert(sizeof session.newnetname==sizeof live.name);
++        std::memcpy(session.newnetname,live.name,sizeof live.name);
+         for(const auto& record:ai)if(record.group==2){G_CheckpointReadActor_SP(level.actors[record.slot],*refs,record.bytes);level.actors[record.slot].Physics.proximity_data.reset();level.actors[record.slot].Physics.m_gjkcc_input=nullptr;}else G_CheckpointReadSentient_SP(level.sentients[record.slot],*refs,record.bytes);
+         G_CheckpointApplyWorld_SP(worldRecords,*refs);
+         for(const auto& record:entities)if(record.group==0&&g_entities[record.slot].r.inuse){G_CheckpointBindEntityHandles_SP(g_entities[record.slot]);if(g_entities[record.slot].client)G_CheckpointBindPlayerHandles_SP(*g_entities[record.slot].client);}
+diff --git a/src/cgame_mp/cg_snapshot_mp.cpp b/src/cgame_mp/cg_snapshot_mp.cpp
+--- a/src/cgame_mp/cg_snapshot_mp.cpp
++++ b/src/cgame_mp/cg_snapshot_mp.cpp
+@@ -807,6 +807,9 @@
+ #endif
+             if ( strcmp(ci->name, clientState->name) )
+             {
++                // A snapshot is a state refresh, not a chat event. In
++                // particular, never announce a previous occupant of a seat.
++#ifndef BO1_LOCAL_MODULES
+                 if ( ci->name[0]
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+                     && !(Survivors::count>0 && clientState->clientIndex>0
+@@ -819,6 +822,7 @@
+                     v3 = va("%s^7 %s %s", ci->name, v2, tweenTime);
+                     CG_GameMessage(localClientNum, v3);
+                 }
++#endif
+                 I_strncpyz(ci->name, clientState->name, 32);
+             }
+             modelName = CL_GetConfigString(clientState->modelindex + 1568);
+diff --git a/src/client_mp/sv_client_mp.cpp b/src/client_mp/sv_client_mp.cpp
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -6,6 +6,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_lan.h>
+ #include <client/bo1_guestid.h>
++#include <win32/bo1_local.h>
+ #endif
+ #ifdef KISAK_SP
+ #include <deque>
+@@ -2629,6 +2630,17 @@
+     }
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++// Local Player names allow 3-16 chars including '-' and '_'. Do not
++// silently sanitize a valid local profile through the older 4-char filter.
++static bool SV_LocalProfileSpelling(const client_t *cl,const char *name)
++{
++    return cl && !cl->bIsTestClient && !cl->bIsDemoClient
++        && cl->header.netchan.remoteAddress.type==NA_LOOPBACK
++        && NexoLan::validName(name) && strlen(name)>=3 && strlen(name)<=16
++        && !strchr(name,' ') && !strchr(name,'.');
++}
++#endif
+ char __cdecl SV_ValidateName(client_t *newcl, const char *name)
+ {
+     const char *String; // eax
+@@ -2641,7 +2653,8 @@
+     char tempLower[32]; // [esp+38h] [ebp-24h] BYREF
+ 
+ #ifdef BO1_LOCAL_MODULES
+-    if (NexoLan::hosting() ? (!*name || strlen(name)>NexoLan::maxName) : strlen(name)<4)
++    if (NexoLan::hosting() ? (!*name || strlen(name)>NexoLan::maxName) :
++        (strlen(name)<4 && !SV_LocalProfileSpelling(newcl,name)))
+ #else
+     if ( strlen(name) < 4 )
+ #endif
+@@ -2763,7 +2776,8 @@
+         memset(cleanName, 0, sizeof(cleanName));
+         v1 = Info_ValueForKey(cl->userinfo, "name");
+ #ifdef BO1_LOCAL_MODULES
+-        if(NexoLan::hosting() && !cl->bIsTestClient && !cl->bIsDemoClient){
++        if((NexoLan::hosting() && !cl->bIsTestClient && !cl->bIsDemoClient) ||
++           SV_LocalProfileSpelling(cl,v1)){
+             validCharCount=NexoLan::validName(v1);
+             if(validCharCount)I_strncpyz(cleanName,v1,NexoLan::maxName+1);
+         }else
+@@ -2790,7 +2804,11 @@
+             else
+                 v4 = va("%s %d", "Unknown Soldier", cl - svs.clients);
+             Info_SetValueForKey(cl->userinfo, "name", v4);
++#ifdef BO1_LOCAL_MODULES
++            BO1_Emergency("profile-name-rejected");
++#else
+             SV_SendServerCommand(cl, SV_CMD_CAN_IGNORE, "%c \"EXE_CANNOTUSENAME\"", 101);
++#endif
+         }
+         v5 = Info_ValueForKey(cl->userinfo, "name");
+         I_strncpyz(cl->name, v5, 32);
+diff --git a/src/ui/ui_main.cpp b/src/ui/ui_main.cpp
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -1197,8 +1197,14 @@
+         }
+         else
+         {
++#ifdef BO1_LOCAL_MODULES
++            char currentProfile[32]{};
++            I_strncpyz(currentProfile,CL_ControllerIndex_GetUsername(),sizeof currentProfile);
++            Dvar_SetStringByName("ui_Name", currentProfile);
++#else
+             VariantString = (char *)Dvar_GetVariantString("name");
+             Dvar_SetStringByName("ui_Name", VariantString);
++#endif
+         }
+     }
+     else
+diff --git a/src/universal/local_player_name.h b/src/universal/local_player_name.h
+--- a/src/universal/local_player_name.h
++++ b/src/universal/local_player_name.h
+@@ -39,6 +39,10 @@
+     char lower[32];
+     for (size_t i = 0; i <= length; ++i)
+         lower[i] = static_cast<char>(tolower(static_cast<unsigned char>(name[i])));
++#ifdef BO1_LOCAL_MODULES
++    if (length==3 && strspn(lower,"abcdefghijklmnopqrstuvwxyz0123456789_-")==3 &&
++        strspn(lower,"_-")!=3)return false;
++#endif
+     if (length >= 4 && !strstr(lower, "unknown soldier"))
+         return false;
+ 

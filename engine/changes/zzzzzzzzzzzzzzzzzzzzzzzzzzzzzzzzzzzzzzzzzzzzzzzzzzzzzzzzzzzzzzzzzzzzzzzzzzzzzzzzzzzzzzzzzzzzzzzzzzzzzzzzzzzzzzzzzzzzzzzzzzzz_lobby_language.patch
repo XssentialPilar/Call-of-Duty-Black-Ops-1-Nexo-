@@ -1,0 +1,38 @@
+diff --git a/src/openblops_directory/directory_frontend.cpp b/src/openblops_directory/directory_frontend.cpp
+--- a/src/openblops_directory/directory_frontend.cpp
++++ b/src/openblops_directory/directory_frontend.cpp
+@@ -12,6 +12,9 @@
+ #include <ui/ui_shared.h>
+ #include <ui/ui_utils.h>
+ #include <ui/ui_splitscreen.h>
++#ifdef BO1_LOCAL_MODULES
++#include <win32/bo1_languages.h>
++#endif
+ #include <vector>
+ namespace
+ {
+@@ -554,8 +557,13 @@
+             {
+                 if (auto *script = Event(item, event))
+                     Item_RunSingleEventScript(localClientNum, dc, item, script);
++#ifdef BO1_LOCAL_MODULES
++                Dvar_SetStringByName("ui_lobby_desc", va("%s", LocalLanguage::caption(
++                    "Paste the host's room link to join.", "Pega el enlace del anfitrion para entrar.")));
++#else
+                 Dvar_SetStringByName("ui_lobby_desc", Dvar_GetInt("loc_language") == LANGUAGE_SPANISH
+                     ? "Usa el enlace de la sala." : "Join a private lobby by link.");
++#endif
+                 return true;
+             }
+             return Named(event, "action");
+@@ -567,8 +575,8 @@
+                 if (auto *script = Event(item, event))
+                     Item_RunSingleEventScript(localClientNum, dc, item, script);
+ #ifdef BO1_LOCAL_MODULES
+-                Dvar_SetStringByName("ui_lobby_desc", Dvar_GetInt("loc_language") == LANGUAGE_SPANISH
+-                    ? "Invita a tus amigos con un enlace." : "Host a private match by link.");
++                Dvar_SetStringByName("ui_lobby_desc", va("%s", LocalLanguage::caption(
++                    "Copy your invitation from Room link in the lobby.", "En la sala, abre Enlace para copiar la invitacion.")));
+ #else
+                 Dvar_SetStringByName("ui_lobby_desc", UI_SafeTranslateString("OPENBLOPS_HOST_HINT"));
+ #endif

@@ -33,7 +33,8 @@ static Bytes legacy(const Snapshot &s){
     std::memcpy(data.data()+data.size()-4,&h,4);
     return data;
 }
-static bool valid(Snapshot &s){return s.Stats(1)[10]==17;}
+static unsigned validations;
+static bool valid(Snapshot &s){++validations;return s.Stats(1)[10]==17;}
 static Result open(Store &f,Snapshot &s){return f.Load(first,second,version,bits,s,valid);}
 int main(int argc,char **argv){
     assert(argc==2);
@@ -63,22 +64,46 @@ int main(int argc,char **argv){
         Bytes old=input(first),beforeA=input(a),beforeB=input(b);
         Store other;Snapshot copy;
         assert(open(other,copy)==Result::Loaded);
+        validations=0;
         assert(profile.Save(s) && input(a)==beforeA && input(b)==beforeB);
+        assert(validations==0);
         std::memset(s.Name(0),'a',64);
         assert(!profile.Save(s));
         std::memset(s.Name(0),0,64);
         s.Stats(1)[10]=5;
         assert(!profile.Save(s) && input(a)==beforeA && input(b)==beforeB);
+        assert(validations==1); // Still reject the new invalid generation.
         s.Stats(1)[10]=17;s.Stats(0)[7]=7;
         const auto lock=a+".lock";
         auto handle=CreateFileA(lock.c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
         assert(handle!=INVALID_HANDLE_VALUE && !profile.Save(s) && CloseHandle(handle));
-        assert(profile.Save(s));
+        validations=0;
+        assert(profile.Save(s) && validations==1); // Only the new generation.
         copy.Stats(0)[7]=8;
         assert(!other.Save(copy));
         assert(open(other,copy)==Result::Loaded && copy.Stats(0)[7]==7);
         assert(other.Load(first,second,version+1,bits,copy,valid)==Result::Unreadable && !other.Save(copy));
         assert(input(a)==beforeA && input(b)!=beforeB);
+        // Restore a valid but stale pair of identical lengths while open.
+        // The writer must re-read both generations and refuse the conflict.
+        const auto newer=input(b);
+        assert(newer.size()==beforeB.size());
+        output(b,beforeB);
+        s.Stats(0)[7]=9;
+        validations=0;
+        assert(!profile.Save(s) && validations==2 && input(a)==beforeA && input(b)==beforeB);
+        output(b,newer);
+        validations=0;
+        assert(profile.Save(s) && validations==1);
+        // A missing backup forces a full check and repair, even if the
+        // newest file matches the previous successful commit.
+        assert(std::filesystem::remove(b));
+        s.Stats(0)[7]=10;
+        validations=0;
+        assert(profile.Save(s) && validations==2 && std::filesystem::exists(b));
+        assert(open(other,copy)==Result::Loaded && copy.Stats(0)[7]==10);
+        puts("PASS exact protected pair reuse, stale pair rejection, missing mirror repair");
+        output(a,beforeA);output(b,newer);
         auto data=input(b);
         data.resize(data.size()/2);
         output(b,data);

@@ -730,15 +730,24 @@ static void updateSharedRoster(){
     if(!room.active || !room.lan || !NexoLan::Lobby::host() || !NexoLan::Ice::sharedHost())return;
     auto &view=NexoLan::Lobby::last;
     auto &s=view.server;
+    if(room.count<1 || room.count>4 || !NexoLan::validName(room.aliases.text[0]))return;
+    // The protocol requires zero padding. I_strncpyz leaves the tail from
+    // the previous value intact after a switch to a shorter name/map/mode.
+    s={};
     s.address=NexoLan::Ice::host;
     s.players=room.count;
     I_strncpyz(s.name,room.display(0),sizeof s.name);
     I_strncpyz(s.map,NexoLan::zombies?room.map:Dvar_GetString("ui_mapname"),sizeof s.map);
     I_strncpyz(s.mode,NexoLan::zombies?"zom":Dvar_GetString("ui_gametype"),sizeof s.mode);
-    for(int i=0;i<room.count;i++){
+    for(int i=0;i<s.players;i++){
         auto &entry=view.players[i];
         entry={};
-        I_strncpyz(entry.name,room.display(i),sizeof entry.name);
+        // Reserve each seat while its name editor is open. Do not expose
+        // an unfinished alias or let an empty name invalidate the roster.
+        entry.loading=!NexoLan::validName(room.aliases.text[i]);
+        char scratch[NexoLan::maxName+1]{};
+        const char *label=entry.loading?NexoLan::GuestId::assigned("NEXO",i,scratch):room.display(i);
+        I_strncpyz(entry.name,label,sizeof entry.name);
     }
 }
 static bool commit() {
@@ -1277,6 +1286,7 @@ bool paint() {
 }
 void afterPaint() {
     Party::restoreChild();
+    NexoKeyboard::visible.store(Party::editing(),std::memory_order_relaxed);
     if(Party::showing()){Party::draw();return;}
     if(Online::active()){Online::draw();return;}
     if(!CL_SplitGuestDrawingMenu() && PlayerPage::active()){

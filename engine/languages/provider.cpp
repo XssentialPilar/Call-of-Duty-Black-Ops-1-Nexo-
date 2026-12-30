@@ -23,6 +23,7 @@
 #include "win32/bo1_locale_api.h"
 #include "win32/bo1_addons.h"
 #include "win32/bo1_language_file.h"
+#include "windows_preference.h"
 
 namespace {
 using namespace std::literals;
@@ -90,14 +91,29 @@ static HANDLE openRead(const std::wstring &name){
     return CreateFileW(name.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                        FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
 }
-static bool checkedRead(const std::wstring &name,const Source &file,std::string &raw){
+// A handle may temporarily deny sharing without any directory notification
+// when it is closed. Only retry I/O failures, never a mismatched digest.
+static bool checkedRead(const std::wstring &name,const Source &file,std::string &raw,bool &retry){
     Handle h(openRead(name));
+    if(h.value==INVALID_HANDLE_VALUE){
+        const DWORD why=GetLastError();
+        retry=retry || why==ERROR_SHARING_VIOLATION || why==ERROR_LOCK_VIOLATION ||
+              why==ERROR_BUSY || why==ERROR_NOT_READY || why==ERROR_TOO_MANY_OPEN_FILES;
+        return false;
+    }
     if(!file.bytes || file.bytes>4*1024*1024 || !regular(h,file.bytes))return false;
     raw.resize(file.bytes);
     DWORD n=0;
     Hash hash;
-    return ReadFile(h,raw.data(),file.bytes,&n,nullptr) && n==file.bytes &&
-           hash.start() && hash.consume(reinterpret_cast<Byte*>(raw.data()),n) && hash.matches(file.digest);
+    if(!ReadFile(h,raw.data(),file.bytes,&n,nullptr) || n!=file.bytes){
+        retry=true;
+        return false;
+    }
+    if(!hash.start() || !hash.consume(reinterpret_cast<Byte*>(raw.data()),n)){
+        retry=true;
+        return false;
+    }
+    return hash.matches(file.digest);
 }
 
 static bool quoted(std::string_view line,std::string_view keyword,std::string_view &view){
@@ -207,7 +223,7 @@ static unsigned __cdecl available(){return live.load(std::memory_order_acquire)&
 static unsigned __cdecl subtitleMask(){return live.load(std::memory_order_acquire)>>16;}
 static std::atomic<unsigned> extensionMask{0};
 static unsigned __cdecl extensions(){return extensionMask.load(std::memory_order_acquire);}
-static bool readLocale(const std::wstring &base,unsigned column,unsigned tier){
+static bool readLocale(const std::wstring &base,unsigned column,unsigned tier,bool &retry){
     const bool subtitle=tier==1;
     if(subtitle && column==0)return false;
     const char *name=locales[column].tag;
@@ -221,7 +237,7 @@ static bool readLocale(const std::wstring &base,unsigned column,unsigned tier){
     if(next){next->data.reserve(bytes);next->index.reserve(expected);}
     std::string raw;
     for(const auto &file:files)if(column==file.column && tier==file.tier){
-        if(!checkedRead(base+L"\\"+file.path,file,raw) || (next && !next->parse(file,raw)))return false;
+        if(!checkedRead(base+L"\\"+file.path,file,raw,retry) || (next && !next->parse(file,raw)))return false;
     }
     if(next){
         if(next->index.size()!=expected || !next->finish())return false;
@@ -234,9 +250,11 @@ static unsigned __cdecl refresh(int force)try{
     // Directory notifications cover a complete tree. Avoid path queries
     // and re-opening the package on every draw. Periodically recheck the
     // watched directory itself in case it was renamed or replaced.
-    static DWORD lastCheck=0;
+    static DWORD lastCheck=0,lastRetry=0,retryDelay=125;
+    static unsigned pending=0; // column mask, guarded by update
     const DWORD now=GetTickCount();
-    if(!force && initialized && changes!=INVALID_HANDLE_VALUE && now-lastCheck<2000 &&
+    const bool due=pending && now-lastRetry>=retryDelay;
+    if(!force && !due && initialized && changes!=INVALID_HANDLE_VALUE && now-lastCheck<2000 &&
        WaitForSingleObject(changes,0)==WAIT_TIMEOUT)return available();
     lastCheck=now;
     const std::wstring root=gameDir();
@@ -245,6 +263,7 @@ static unsigned __cdecl refresh(int force)try{
     if(root.empty() || !directory(privateDir) || !directory(base)){
         if(changes!=INVALID_HANDLE_VALUE)FindCloseChangeNotification(changes);
         changes=INVALID_HANDLE_VALUE;
+        pending=0;
         live.store(0,std::memory_order_release);extensionMask.store(0,std::memory_order_release);initialized=false;return 0;
     }
     if(changes==INVALID_HANDLE_VALUE){
@@ -258,20 +277,38 @@ static unsigned __cdecl refresh(int force)try{
         }
         force=1;
     }
-    if(!force && initialized)return available();
-    unsigned mask=0,extra=0;
+    if(!force && initialized && !due)return available();
+    // Reset only affected columns on a retry. A changed directory or
+    // explicit verification always takes precedence and checks every file.
+    const bool partial=!force && initialized;
+    unsigned mask=partial?live.load(std::memory_order_acquire):0;
+    unsigned extra=partial?extensions():0,again=0;
     for(unsigned i=0;i<std::size(locales);++i){
-        if(readLocale(base,i,2)){
+        const unsigned bit=1u<<i;
+        if(partial && !(pending&bit))continue;
+        extra&=~bit;
+        mask&=~(bit|(bit<<16));
+        bool retry=false;
+        if(readLocale(base,i,2,retry)){
             extra|=1u<<i;
-            if(!i || readLocale(base,i,0))mask|=1u<<i;
+            if(!i || readLocale(base,i,0,retry))mask|=1u<<i;
         }
-        if(readLocale(base,i,1))mask|=1u<<(16+i);
+        if(readLocale(base,i,1,retry))mask|=1u<<(16+i);
+        if(retry)again|=bit;
     }
+    pending=again;
+    lastRetry=GetTickCount();
+    if(!partial || !again)retryDelay=125;
+    else if(retryDelay<2000)retryDelay*=2;
     initialized=true;
     extensionMask.store(extra,std::memory_order_release);
     live.store(mask,std::memory_order_release);
     return mask&0x3fffu;
-}catch(...){live.store(0,std::memory_order_release);extensionMask.store(0,std::memory_order_release);return 0;}
+}catch(...){
+    std::lock_guard lock(update);
+    initialized=false;
+    live.store(0,std::memory_order_release);extensionMask.store(0,std::memory_order_release);return 0;
+}
 
 static const char *__cdecl text(unsigned column,const char *name){
     if(!name || !*name || column>=std::size(locales))return nullptr;
@@ -498,7 +535,7 @@ static int __cdecl verified()try{
     return 1;
 }catch(...){return 0;}
 static const NexoLocale::Provider table={NexoLocale::version,sizeof(NexoLocale::Provider),
-    packId,refresh,available,extensions,text,subtitleMask,subtitle,readZone,LocalizedZone::visit,Retail::inspect,maps,Speech::poll,Speech::has,Speech::stream,verified,shutdown};
+    packId,refresh,available,extensions,text,subtitleMask,subtitle,readZone,LocalizedZone::visit,Retail::inspect,maps,Speech::poll,Speech::has,Speech::stream,verified,shutdown,WindowsPreference::preferred};
 }
 extern "C" __declspec(dllexport) const NexoLocale::Provider *__cdecl NexoLanguages_v1(std::uint32_t abi){
     return abi==NexoLocale::version?&table:nullptr;

@@ -19,8 +19,78 @@ if(N4_BackgroundTest() && std::getenv("NEXO_QA_PLAYER")){
     }
     if(check==1){
         if(!PlayerPage::active()){N4_TestFailure("Player menu lost focus");return;}
+        if(std::getenv("NEXO_QA_REVIVE")){
+            // Only the isolated QA host should cycle the persisted menu selector.
+            if(GetFileAttributesA("nexo-isolated-menu-test.flag")==INVALID_FILE_ATTRIBUTES)
+                N4_TestFailure("Missing isolated menu root");
+            static const int previous=LocalLanguage::current(LocalLanguage::Game);
+            static int page=0,frame=0;
+            static char tag[LocalLanguage::count+1][48]{};
+            if(page>LocalLanguage::count)return;
+            if(!frame){
+                while(page<LocalLanguage::count && !LocalLanguage::selectable(LocalLanguage::Game,page))++page;
+                const int next=page==LocalLanguage::count?previous:page;
+                if(!BO1_ChooseMenuLanguage(LocalLanguage::Game,next))N4_TestFailure("Revive menu language");
+                snprintf(tag[page],sizeof tag[page],"revive_%02d_%s",page,LocalLanguage::identifier(next));
+            }
+            if(++frame==4)BO1_CaptureMenu(tag[page]);
+            if(frame==7){
+                frame=0;
+                if(++page>LocalLanguage::count){
+                    BO1_Trace("PASS revive menu cycle");
+                    Cbuf_AddText(0,"quit\n");
+                }
+            }
+            return;
+        }
+        if(std::getenv("NEXO_QA_ACCENTS")){
+            // Wait for the render thread to present before requesting exit.
+            static int frames=0;
+            if(++frames==2)BO1_CaptureMenu("accent_rows");
+            if(frames==4)Cbuf_AddText(0,"quit\n");
+            return;
+        }
         BO1_CaptureMenu("player");
-        check=std::getenv("NEXO_QA_NUMBERS")?51:2;return;
+        check=std::getenv("NEXO_QA_OSK")?101:std::getenv("NEXO_QA_NUMBERS")?51:2;return;
+    }
+    if(check>=101 && check<=111){
+        // Isolated keyboard test. The callback uses only a temporary name.
+        // It does not call the preference writer or change any game stats.
+        namespace keys=Party::Osk;
+        switch(check++){
+        case 101:
+            if(PlayerPage::id || PlayerPage::locked())N4_TestFailure("Initial player");
+            pressPlayer(K_DOWNARROW);pressPlayer(K_ENTER);
+            if(!keys::edit.localProfile)N4_TestFailure("Name editor");
+            break;
+        case 102: BO1_CaptureMenu("keyboard_alias");break;
+        case 103: keys::activate(keys::LanguageKey);break;
+        case 104: BO1_CaptureMenu("keyboard_locales");break;
+        case 105:
+            keys::menu(keys::List::None);keys::all();
+            if(!keys::replace("QA_Name7",8))N4_TestFailure("Name entry");
+            PlayerPage::saveName=false;
+            keys::activate(keys::Done);
+            if(PlayerPage::notice!=PlayerPage::Notice::Temporary ||
+               strcmp(CL_ControllerIndex_GetUsername(),"QA_Name7"))N4_TestFailure("Local alias dispatch");
+            BO1_Trace("PASS temporary alias in Player and controller");
+            break;
+        case 106: BO1_CaptureMenu("keyboard_result");break;
+        case 107:
+            if(!Party::openInput(true,[](const char *){}))N4_TestFailure("Unicode editor");
+            keys::language=keys::Language::Japanese;
+            keys::activate(keys::Accents);
+            break;
+        case 108:
+            for(int c:{0xf1,0x42f,0x65e5,0xac00}) BO1_KeyboardChar(NexoKeyboard::utf16|c);
+            if(keys::length()!=10)N4_TestFailure("Keyboard scalar length");
+            keys::activate(keys::Reveal);
+            break;
+        case 109: BO1_CaptureMenu("keyboard_unicode");break;
+        case 110: Party::finishInput(false);break;
+        case 111: BO1_Trace("PASS keyboard locale pages");Cbuf_AddText(0,"quit\n");break;
+        }
+        return;
     }
     if(check==51 || check==52){
         // This is the disposable menu view. Never pass synthetic values
@@ -43,12 +113,12 @@ if(N4_BackgroundTest() && std::getenv("NEXO_QA_PLAYER")){
         }
         while(page<LocalLanguage::count && !LocalLanguage::bundled(page))++page;
         if(page==LocalLanguage::count){
-            if(!LocalLanguage::choose(LocalLanguage::Game,previous)){N4_TestFailure("Restore UI locale");return;}
+            if(!BO1_ChooseMenuLanguage(LocalLanguage::Game,previous)){N4_TestFailure("Restore UI locale");return;}
             PlayerPage::open(menu,false);
             BO1_Trace("Player columns, arrow hit tests and numeric stress PASS");
             check=2;return;
         }
-        if(!LocalLanguage::choose(LocalLanguage::Game,page)){N4_TestFailure("Load UI locale");return;}
+        if(!BO1_ChooseMenuLanguage(LocalLanguage::Game,page)){N4_TestFailure("Load UI locale");return;}
         snprintf(tag[page],sizeof tag[page],"numbers_%s",LocalLanguage::identifier(page));
 #ifdef KISAK_MP
         PlayerPage::mpBalance=2147483647;PlayerPage::mpXP=4294967295u;PlayerPage::mpRank=50;

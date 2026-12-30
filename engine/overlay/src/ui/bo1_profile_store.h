@@ -148,11 +148,14 @@ struct Book {
            !MoveFileExA(tmp,path[next],MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
             DeleteFileA(tmp);return false;
         }
-        if(read(next,check)!=Valid || memcmp(&s,&check,sizeof s))return false;
-        active=next;saved=check;baseline=unmerged;data=unmerged;
-        data.gen=baseline.gen=check.gen;
+        // The verified temporary has already been published. If another
+        // reader briefly blocks our final verification, preserve this exact
+        // baseline for retry. Otherwise a later commit would add these same
+        // increments a second time. Never adopt an unverified read buffer.
+        active=next;saved=s;baseline=unmerged;data=unmerged;
+        data.gen=baseline.gen=s.gen;
         data.checksum=baseline.checksum=hash(data);
-        return true;
+        return read(next,check)==Valid && !memcmp(&s,&check,sizeof s);
     }
     Snapshot baseline{};
 };

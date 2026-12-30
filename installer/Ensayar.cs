@@ -44,6 +44,13 @@ internal class Ensayar {
     // Fully isolated. Do not scan for BO1, open a game, or invoke DXSETUP.
     static void VerifyPackage(){
         CheckImagePolicies();
+        Assert(Languages.Resolve("es-ES")=="es-419" && Languages.PackFor("es-ES","es-MX")==null &&
+               Languages.PackFor("es-ES_tradnl","es-419")==null && Languages.PackFor("es-GQ","es-MX")==null &&
+               Languages.PackFor("es-MX","es-ES")=="es-419" && Languages.PackFor("ES_ar","en-US")=="es-419" &&
+               Languages.PackFor("es","es-419")=="es-419" && Languages.PackFor("es","en-US")==null &&
+               Languages.PackFor("pt-PT","pt-BR")==null && Languages.PackFor("pt-BR","pt-PT")=="pt-BR" &&
+               Languages.PackFor("zh-Hant-TW","zh-CN")==null && Languages.PackFor("zh-Hans-SG","zh-TW")=="zh-CN" &&
+               Languages.PackFor("fr-CA","es-419")=="fr","regional pack suggestions independent of window language");
         Plan.CheckPackage();
         Console.WriteLine("OK hashes and lengths of "+(Contents.Game.Length+Contents.Ucrt.Length+Contents.Dx.Length)+" resources");
         foreach(var path in new[]{@"..\BlackOps.exe",@"C:BlackOps.exe",@"\\server\share\BlackOps.exe",@"C:\game\BlackOps.exe:extra.exe"})
@@ -150,7 +157,8 @@ internal class Ensayar {
         Assert(plan.Check(out dx)==0 && plan.Complete==latin &&
                File.Exists(Path.Combine(languageRoot,@"es-419\extensions\nexo.str")),"only Latin American Spanish");
         plan.Selection=0;
-        Assert(plan.Check(out dx)==0 && plan.Suggested("en")==latin,"unchecking preserves existing files");
+        Assert(plan.Check(out dx)==0 && plan.Suggested("en")==latin &&
+               plan.Suggested(Languages.PackFor("es-ES","es-419"))==latin,"unchecking preserves existing files");
         plan.Run(true,false);
         Assert(plan.Check(out dx)==0 && plan.Present==0 && Plan.Hash(original)==before,"undo optional language only");
         plan.Run(true,false);

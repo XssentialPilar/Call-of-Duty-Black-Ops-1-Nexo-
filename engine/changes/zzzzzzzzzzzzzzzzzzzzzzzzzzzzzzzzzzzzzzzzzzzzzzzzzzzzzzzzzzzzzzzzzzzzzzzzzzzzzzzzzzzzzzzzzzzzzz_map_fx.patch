@@ -1,0 +1,606 @@
+diff --git a/src/cgame/cg_weapon_options.cpp b/src/cgame/cg_weapon_options.cpp
+--- a/src/cgame/cg_weapon_options.cpp
++++ b/src/cgame/cg_weapon_options.cpp
+@@ -3,7 +3,8 @@
+ #include <gfx_d3d/r_scene.h>
+ #include <gfx_d3d/r_model_lod.h>
+ #include <live/live_pcache.h>
+-#include <database/db_registry.h>
++#include <database/nexo_zone_catalog.h>
++#include <universal/com_stringtable.h>
+ 
+ // SP's weapon-options table is the bare "weaponoptions.csv"; MP prefixes it "mp/".
+ // Evidence:
+@@ -17,9 +18,7 @@
+ // silently dropped, with only the Com_PrintWarning at cg_weapon_options.cpp:334 to show for it.
+ // Reached at frontend map load: GC_InitWeaponOptions() <- cg_main_mp.cpp CG_Init.
+ // Audit finding C5 (asset-availability audit). 7 call sites in this file.
+-// NOTE: the sibling "mp/bodyHeadTable.csv" calls are deliberately NOT changed - that table has
+-// no SP counterpart in any zone AND no bare/sp-prefixed literal in the retail SP exe, so there
+-// is nothing to substitute; it stays on the (non-fatal) default-table path.
++// Face paint uses a separate MP-only table. Never register it for SP/ZM.
+ #ifdef KISAK_SP
+ #define WEAPONOPTIONS_TABLE "weaponoptions.csv"
+ #else
+@@ -33,16 +32,19 @@
+ 
+ WeaponOptions weaponOptions;
+ 
++// Weapon options are a cross-map catalog. Only bind images supplied by
++// this map. R_AllocTextureOverride deliberately ignores a null image and
++// keeps the weapon's own material. Never bind an unrelated default image.
++static const GfxImage *CG_WeaponOptionImage(const char *name)
++{
++    if (!NexoZoneHasAsset(ASSET_TYPE_IMAGE, name))
++        return nullptr;
++    return DB_FindXAssetHeader(ASSET_TYPE_IMAGE, const_cast<char *>(name), true, -1).image;
++}
++
+ const GfxImage *__cdecl WeaponOptions::GetImageFromTable(const StringTable *table, int row, int column)
+ {
+-    XAssetHeader v4; // [esp+0h] [ebp-1Ch]
+-    const char *name; // [esp+18h] [ebp-4h]
+-
+-    name = StringTable_GetColumnValueForRow(table, row, column);
+-    if ( !name || !strlen(name) )
+-        return 0;
+-    v4.xmodelPieces = DB_FindXAssetHeader(ASSET_TYPE_IMAGE, (char*)name, 1, -1).xmodelPieces;
+-    return (const GfxImage *)v4.xmodelPieces;
++    return CG_WeaponOptionImage(StringTable_GetColumnValueForRow(table, row, column));
+ }
+ 
+ void __thiscall WeaponOptions::InitWeaponOptionTextures(
+@@ -70,8 +72,15 @@
+         __debugbreak();
+     }
+     nRows = StringTable_Find(tablePtr, rows, num, labelCol, label, -1, 0);
+-    for ( i = 0; i < nRows; ++i )
++    const bool isCamo = !I_stricmp(label, "camo");
++    for (i = 0; i < nRows; ++i)
++    {
++        // "gold" reserves a camo ID, with prose in the following columns.
++        // Its actual materials come from the separate gold/black rows.
++        if (isCamo && !I_stricmp(StringTable_GetColumnValueForRow(tablePtr, rows[i], 2), "gold"))
++            continue;
+         overrides[i] = WeaponOptions::GetImageFromTable(tablePtr, rows[i], textureCol);
++    }
+ }
+ 
+ void __thiscall WeaponOptions::InitWeaponOptionMaterials(
+@@ -200,6 +209,7 @@
+     }
+     WeaponOptions::InitWeaponOptionColors(WEAPONOPTIONS_TABLE, "reticle_color", 1, 2, this->reticleColors);
+     WeaponOptions::InitWeaponOptionColors(WEAPONOPTIONS_TABLE, "lens", 1, 2, this->lensColors);
++#ifndef KISAK_SP
+     WeaponOptions::InitWeaponOptionMaterials(
+         "mp/bodyHeadTable.csv",
+         "pattern",
+@@ -208,6 +218,7 @@
+         this->facepaintMaterials,
+         0x40u);
+     WeaponOptions::InitWeaponOptionColors("mp/bodyHeadTable.csv", "pattern_color", 1, 3, this->facepaintColors);
++#endif
+     this->numWeaponOverrides = 0;
+     StringTable_GetAsset(WEAPONOPTIONS_TABLE, (XAssetHeader *)&tablePtr);
+     goldRow = StringTable_LookupRowNumForValue(tablePtr, 1, "gold");
+@@ -230,7 +241,7 @@
+     this->goldCamoIndex = atoi(v1);
+     this->emblemClearTexture = DB_FindXAssetHeader(ASSET_TYPE_IMAGE, (char*)"emblem_clear", 1, -1).image;
+     this->lightClanTagFont = DB_FindXAssetHeader(ASSET_TYPE_IMAGE, (char *)"clan_font_c", 1, -1).image;
+-    this->darkClanTagFont = DB_FindXAssetHeader(ASSET_TYPE_IMAGE, (char *)"clan_font_dark_c", 1, -1).image;
++    this->darkClanTagFont = CG_WeaponOptionImage("clan_font_dark_c");
+ }
+ 
+ void __cdecl GC_InitWeaponOptionsDvars()
+diff --git a/src/cgame/cg_weapons.cpp b/src/cgame/cg_weapons.cpp
+--- a/src/cgame/cg_weapons.cpp
++++ b/src/cgame/cg_weapons.cpp
+@@ -7115,11 +7115,11 @@
+         }
+         else if ( ((cent->clientFlags >> 7) & 1) != 0 )
+         {
+-            fx = cgMedia.fxDtpArmSlide2;
++            fx = cgMedia.fxNonFatalHero;
+         }
+     }
+     if ( fx && (!cg_blood->current.enabled || !CG_IsMature()) && surfType == 7 )
+-        fx = cgMedia.fxDogNoBlood;
++        fx = cgMedia.fxNoBloodFleshHit;
+     if ( hitSound )
+         CG_PlaySound(localClientNum, 1022, (float*)position, 0, 0, 1.0, hitSound);
+     time = CG_GetLocalClientGlobals(localClientNum)->time;
+@@ -7147,10 +7147,12 @@
+                          && boneIndex != 254
+                          && surfType == 13 )
+             {
+-                if ( BG_GetWeaponDef(weaponIndex)->impactType == IMPACT_TYPE_BULLET_SMALL )
+-                    fx = cgMedia.fxPlayerSliding;
+-                else
+-                    fx = cgMedia.fxPuff;
++                // Keep the weapon's original metal impact if the map has no
++                // dedicated body-armor effect. Never use snow/dust from movement.
++                const FxEffectDef *armor = BG_GetWeaponDef(weaponIndex)->impactType == IMPACT_TYPE_BULLET_SMALL
++                    ? cgMedia.fxBodyArmorSmall : cgMedia.fxBodyArmorLarge;
++                if (armor)
++                    fx = armor;
+                 (axis[0][0]) = -(axis[0][0]);
+                 (axis[0][1]) = -(axis[0][1]);
+                 (axis[0][2]) = -(axis[0][2]);
+@@ -7381,19 +7383,10 @@
+ 
+ void __cdecl CG_DogBloodEvent(int localClientNum, unsigned int entnum, float *position, int boneIndex)
+ {
+-    cg_s *LocalClientGlobals; // eax
+-    cg_s *v5; // eax
+-
+-    if ( cg_blood->current.enabled && CG_IsMature() )
+-    {
+-        LocalClientGlobals = CG_GetLocalClientGlobals(localClientNum);
+-        FX_PlayBoltedEffect(localClientNum, cgMedia.fxBodyArmorLarge, LocalClientGlobals->time, entnum, boneIndex);
+-    }
+-    else
+-    {
+-        v5 = CG_GetLocalClientGlobals(localClientNum);
+-        FX_PlayBoltedEffect(localClientNum, cgMedia.fxDtpArmSlide1, v5->time, entnum, boneIndex);
+-    }
++    const FxEffectDef *bite = cg_blood->current.enabled && CG_IsMature()
++        ? cgMedia.fxDogBlood : cgMedia.fxDogNoBlood;
++    if (bite)
++        FX_PlayBoltedEffect(localClientNum, bite, CG_GetLocalClientGlobals(localClientNum)->time, entnum, boneIndex);
+ }
+ 
+ void __cdecl CG_MeleeBloodEvent(int localClientNum, const centity_s *cent, int eventParm)
+@@ -7416,20 +7409,14 @@
+         CG_GetLocalClientWeaponInfo(localClientNum, cent->nextState.lerp.u.player.primaryWeapon);
+     else
+         CG_GetLocalClientWeaponInfo(localClientNum, cent->nextState.lerp.u.player.meleeWeapon);
+-    if ( eventParm == 1 )
+-    {
+-        if ( cg_blood->current.enabled && CG_IsMature() )
+-            CG_PlayBoltedEffect(localClientNum, cgMedia.fxNonFatalHero, dobjHandle, scr_const.tag_knife_fx);
+-        else
+-            CG_PlayBoltedEffect(localClientNum, cgMedia.fxBodyArmorSmall, dobjHandle, scr_const.tag_knife_fx);
+-    }
+-    else if ( eventParm == 2 )
+-    {
+-        if ( cg_blood->current.enabled && CG_IsMature() )
+-            CG_PlayBoltedEffect(localClientNum, cgMedia.fxNonFatalHero, dobjHandle, scr_const.tag_bayonet);
+-        else
+-            CG_PlayBoltedEffect(localClientNum, cgMedia.fxBodyArmorSmall, dobjHandle, scr_const.tag_bayonet);
+-    }
++    const FxEffectDef *melee = cg_blood->current.enabled && CG_IsMature()
++        ? cgMedia.fxKnifeBlood : cgMedia.fxKnifeNoBlood;
++    if (!melee)
++        return;
++    if (eventParm == 1)
++        CG_PlayBoltedEffect(localClientNum, melee, dobjHandle, scr_const.tag_knife_fx);
++    else if (eventParm == 2)
++        CG_PlayBoltedEffect(localClientNum, melee, dobjHandle, scr_const.tag_bayonet);
+ }
+ 
+ void __cdecl CG_SetBaseWeaponForStats(const WeaponVariantDef *weapVariantDef)
+diff --git a/src/cgame_mp/cg_main_mp.cpp b/src/cgame_mp/cg_main_mp.cpp
+--- a/src/cgame_mp/cg_main_mp.cpp
++++ b/src/cgame_mp/cg_main_mp.cpp
+@@ -92,6 +92,7 @@
+ #include "cg_predict_mp.h"
+ #include <cgame/cg_local.h>
+ #include <win32/win_main.h>
++#include <database/nexo_zone_catalog.h>
+ 
+ const char *cg_thirdPersonModeNames[4] =
+ { "Free", "Fixed", "Locked", NULL };
+@@ -2443,8 +2444,9 @@
+     Com_DPrintf(14, "Playing smoke grenades at time %i\n", cgameGlob->time);
+     for ( i = 0; i < 27; ++i )
+     {
+-        if ( !cgs->grenadeFx[i] )
+-            return;
++        // A sparse replay catalog must not abort the rewind at the first hole.
++        if (!cgs->grenadeFx[i])
++            continue;
+         FX_KillEffectDef(localClientNum, cgs->grenadeFx[i]);
+     }
+     FX_RewindTo(localClientNum, cgameGlob->time);
+@@ -2454,12 +2456,14 @@
+         for ( ia = 0; ia < nextSnap->numEntities; ++ia )
+         {
+             v6 = &nextSnap->entities[ia];
+-            weaponDef = BG_GetWeaponDef(nextSnap->entities[ia].weapon);
+             if ( (nextSnap->entities[ia].lerp.eFlags & 0x4000) != 0
+                 && nextSnap->entities[ia].time2 >= cgameGlob->time
+                 && nextSnap->entities[ia].lerp.u.actor.actorNum <= cgameGlob->time
+                 && !nextSnap->entities[ia].eType )
+             {
++                weaponDef = BG_GetWeaponDef(v6->weapon);
++                if (!weaponDef || !weaponDef->projExplosionEffect)
++                    continue;
+                 eventIndex = ((unsigned __int8)nextSnap->entities[ia].eventSequence - 1) & 3;
+                 if ( v6->events[eventIndex] != 66
+                     && v6->events[eventIndex] != 67
+@@ -3300,10 +3304,28 @@
+     }
+ }
+ 
++// Called during CG_Init, after the level fastfiles have been synchronized.
++// The replay catalog and optional HUD features span different maps/modes.
++// Unlike configstrings, their mere presence here does not require a map to
++// supply them. Keep native registration for actual resources and loose files.
++static const FxEffectDef *CG_MapCatalogEffect(const char *name)
++{
++    if (useFastFile->current.enabled && !NexoZoneHasAsset(ASSET_TYPE_FX, name))
++        return nullptr;
++    return FX_Register(name);
++}
++
++static Material *CG_MapCatalogIcon(const char *name, int track)
++{
++    if (useFastFile->current.enabled && !NexoZoneHasAsset(ASSET_TYPE_MATERIAL, name))
++        return nullptr;
++    return Material_RegisterHandle(name, track);
++}
++
+ #ifdef KISAK_SP
+ static void CG_RegisterHudMaterials_SP()
+ {
+-    cgMedia.nightVisionOverlay = Material_RegisterHandle("nightvision_overlay_goggles", 7);
++    cgMedia.nightVisionOverlay = CG_MapCatalogIcon("nightvision_overlay_goggles", 7);
+     cgMedia.hudDpadArrow = Material_RegisterHandle("hud_dpad_arrow", 7);
+     cgMedia.hudDpadCircle = Material_RegisterHandle("hud_dpad_eqip_count_backing", 7);
+     cgMedia.hudDpadLeftHighlight = Material_RegisterHandle("hud_dpad_outer_frame_highlight_side", 7);
+@@ -3469,12 +3491,12 @@
+     cgMedia.whiteMaterial = Material_RegisterHandle("white", 7);
+     cgMedia.smallDevFont = CL_RegisterFont("fonts/smallDevFont", 1);
+     cgMedia.bigDevFont = CL_RegisterFont("fonts/bigDevFont", 1);
+-    Material_RegisterHandle("net_disconnect", 7);
++    CG_MapCatalogIcon("net_disconnect", 7);
+ #ifdef KISAK_SP
+     CG_RegisterHudMaterials_SP();
+ #else
+-    cgMedia.nightVisionOverlay = Material_RegisterHandle("nightvision_overlay_goggles", 7);
+-    cgMedia.hudIconNVG = Material_RegisterHandle("hud_icon_nvg", 7);
++    cgMedia.nightVisionOverlay = CG_MapCatalogIcon("nightvision_overlay_goggles", 7);
++    cgMedia.hudIconNVG = CG_MapCatalogIcon("hud_icon_nvg", 7);
+     cgMedia.hudDpadArrow = Material_RegisterHandle("hud_dpad_arrow", 7);
+     cgMedia.hudDpadCircle = Material_RegisterHandle("hud_dpad_eqip_count_backing", 7);
+     cgMedia.hudDpadLeftHighlight = Material_RegisterHandle("hud_dpad_outer_frame_highlight_side", 7);
+@@ -3490,20 +3512,20 @@
+     cgMedia.textDecodeCharactersGlow = Material_RegisterHandle("decode_characters_glow", 7);
+ #endif
+ 
+-    Material_RegisterHandle("code_warning_soundcpu", 7);
+-    Material_RegisterHandle("code_warning_snapshotents", 7);
+-    Material_RegisterHandle("code_warning_maxeffects", 7);
+-    Material_RegisterHandle("code_warning_models", 7);
+-    Material_RegisterHandle("code_warning_file", 7);
+-    Material_RegisterHandle("code_warning_fps", 7);
+-    Material_RegisterHandle("code_warning_serverfps", 7);
+-    Material_RegisterHandle("code_warning_collision", 7);
+-    Material_RegisterHandle("killicondied", 7);
+-    Material_RegisterHandle("killiconcrush", 7);
+-    Material_RegisterHandle("killiconfalling", 7);
+-    Material_RegisterHandle("killiconsuicide", 7);
+-    Material_RegisterHandle("killiconheadshot", 7);
+-    Material_RegisterHandle("killiconmelee", 7);
++    CG_MapCatalogIcon("code_warning_soundcpu", 7);
++    CG_MapCatalogIcon("code_warning_snapshotents", 7);
++    CG_MapCatalogIcon("code_warning_maxeffects", 7);
++    CG_MapCatalogIcon("code_warning_models", 7);
++    CG_MapCatalogIcon("code_warning_file", 7);
++    CG_MapCatalogIcon("code_warning_fps", 7);
++    CG_MapCatalogIcon("code_warning_serverfps", 7);
++    CG_MapCatalogIcon("code_warning_collision", 7);
++    CG_MapCatalogIcon("killicondied", 7);
++    CG_MapCatalogIcon("killiconcrush", 7);
++    CG_MapCatalogIcon("killiconfalling", 7);
++    CG_MapCatalogIcon("killiconsuicide", 7);
++    CG_MapCatalogIcon("killiconheadshot", 7);
++    CG_MapCatalogIcon("killiconmelee", 7);
+ 
+     if ( cg_fs_debug->current.integer == 2 )
+         Dvar_SetInt((dvar_s*)cg_fs_debug, 0);
+@@ -3699,8 +3721,6 @@
+ 
+ void __cdecl CG_RegisterGraphics(int localClientNum, const char *mapname)
+ {
+-    const FxEffectDef *v2; // eax
+-    const FxEffectDef *v3; // eax
+     shellshock_parms_t *ShellshockParms; // eax
+     const char *shellshock; // [esp+0h] [ebp-94h]
+     const char *effectname; // [esp+4h] [ebp-90h]
+@@ -3708,18 +3728,12 @@
+     const char *EffectNames[27]; // [esp+Ch] [ebp-88h]
+     cgs_t *cgs; // [esp+80h] [ebp-14h]
+     int i; // [esp+84h] [ebp-10h]
+-    const char *fireEffectNames[3]; // [esp+88h] [ebp-Ch]
+ 
+     SCR_UpdateLoadScreen();
+     CG_LoadingString(localClientNum, " - textures");
+     cgMedia.lagometerMaterial = Material_RegisterHandle("lagometer", 7);
+     cgMedia.connectionMaterial = Material_RegisterHandle("headicondisconnected", 7);
+     cgMedia.youInKillCamMaterial = Material_RegisterHandle("headiconyouinkillcam", 7);
+-    Material_RegisterHandle("killiconmelee", 7);
+-    Material_RegisterHandle("killiconsuicide", 7);
+-    Material_RegisterHandle("killiconfalling", 7);
+-    Material_RegisterHandle("killiconcrush", 7);
+-    Material_RegisterHandle("killicondied", 7);
+     cgMedia.redTracerMaterial = Material_RegisterHandle("gfx_red_tracer", 6);
+     cgMedia.greenTracerMaterial = Material_RegisterHandle("gfx_green_tracer", 6);
+     cgMedia.bulletMaterial = Material_RegisterHandle("gfx_bullet", 6);
+@@ -3766,9 +3780,9 @@
+ #ifdef KISAK_SP
+     cgMedia.compass_objective_coop_SP = Material_RegisterHandle("objective_coop", 7);
+ #endif
+-    cgMedia.compassping_enemyyelling = Material_RegisterHandle("compassping_enemyyelling", 7);
+-    cgMedia.compassping_grenade = Material_RegisterHandle("compassping_grenade", 7);
+-    cgMedia.compassping_explosion = Material_RegisterHandle("compassping_explosion", 7);
++    cgMedia.compassping_enemyyelling = CG_MapCatalogIcon("compassping_enemyyelling", 7);
++    cgMedia.compassping_grenade = CG_MapCatalogIcon("compassping_grenade", 7);
++    cgMedia.compassping_explosion = CG_MapCatalogIcon("compassping_explosion", 7);
+     cgMedia.compassping_firstplace = Material_RegisterHandle("compassping_firstplace", 7);
+     cgMedia.compass_radarline = Material_RegisterHandle("compass_radarline", 7);
+     cgMedia.compass_acoustic_ping = Material_RegisterHandle("compass_acoustic_ping", 7);
+@@ -3776,9 +3790,9 @@
+     cgMedia.watch_hour = Material_RegisterHandle("watch_hour", 7);
+     cgMedia.watch_minute = Material_RegisterHandle("watch_minute", 7);
+     cgMedia.watch_second = Material_RegisterHandle("watch_second", 7);
+-    cgMedia.acoustic_ping = Material_RegisterHandle("acoustic_ping", 7);
+-    cgMedia.acoustic_wedge = Material_RegisterHandle("acoustic_wedge", 7);
+-    cgMedia.acoustic_grid = Material_RegisterHandle("acoustic_grid", 7);
++    cgMedia.acoustic_ping = CG_MapCatalogIcon("acoustic_ping", 7);
++    cgMedia.acoustic_wedge = CG_MapCatalogIcon("acoustic_wedge", 7);
++    cgMedia.acoustic_grid = CG_MapCatalogIcon("acoustic_grid", 7);
+     cgMedia.compass_scrambler_large = Material_RegisterHandle("compass_scrambler_large", 7);
+     cgMedia.compass_mortar_selector = Material_RegisterHandle("waypoint_recon_artillery_strike", 7);
+     cgMedia.compass_artillery_enemy = Material_RegisterHandle("compass_objpoint_flak_busy", 7);
+@@ -3821,7 +3835,9 @@
+     cgMedia.teamStatusBar = Material_RegisterHandle("hudcolorbar", 7);
+     CG_LoadingString(localClientNum, " - models");
+     cgMedia.afkLightbulb = Material_RegisterHandle("headicontalkballoon", 7);
++#ifndef KISAK_SP
+     CG_RegisterScoreboardGraphics();
++#endif
+     CG_LoadingString(localClientNum, " - items");
+     CG_RegisterItems(localClientNum);
+     CG_LoadingString(localClientNum, " - inline models");
+@@ -3882,38 +3898,11 @@
+     EffectNames[25] = "weapon/grenade/fx_gas_poison_mp_25r";
+     EffectNames[26] = "weapon/grenade/fx_gas_poison_mp";
+     for (i = 0; i < 27; ++i)
+-    {
+-        v2 = FX_Register(EffectNames[i]);
+-        cgs->grenadeFx[i] = v2;
+-        if (!cgs->grenadeFx[i]
+-            && !Assert_MyHandler(
+-                "C:\\projects_pc\\cod\\codsrc\\src\\cgame_mp\\cg_main_mp.cpp",
+-                1710,
+-                0,
+-                "%s",
+-                "cgs->grenadeFx[i]"))
+-        {
+-            __debugbreak();
+-        }
+-    }
+-    fireEffectNames[0] = "env/fire/fx_fire_player_torso_mp";
+-    fireEffectNames[1] = "env/fire/fx_fire_player_sm_mp";
+-    fireEffectNames[2] = "env/fire/fx_fire_player_md_mp";
++        cgs->grenadeFx[i] = CG_MapCatalogEffect(EffectNames[i]);
++
++    // The three player fire effects are already slots 11..13 in that table.
+     for (i = 0; i < 3; ++i)
+-    {
+-        v3 = FX_Register(fireEffectNames[i]);
+-        cgs->playerFireFx[i] = v3;
+-        if (!cgs->playerFireFx[i]
+-            && !Assert_MyHandler(
+-                "C:\\projects_pc\\cod\\codsrc\\src\\cgame_mp\\cg_main_mp.cpp",
+-                1727,
+-                0,
+-                "%s",
+-                "cgs->playerFireFx[i]"))
+-        {
+-            __debugbreak();
+-        }
+-    }
++        cgs->playerFireFx[i] = cgs->grenadeFx[11 + i];
+     for (i = 1; i < 16; ++i)
+     {
+         shellshock = CL_GetConfigString(i + 2532);
+@@ -3932,32 +3921,32 @@
+     if (!cgMedia.fx)
+         Com_Error(ERR_DROP, "Error reading CSV files in the fx directory to identify impact effects");
+     cgMedia.fxNoBloodFleshHit = FX_Register("impacts/fx_flesh_hit_noblood");
+-    cgMedia.fxKnifeBlood = FX_Register("impacts/fx_flesh_hit_knife_mp");
++    cgMedia.fxKnifeBlood = cgs->grenadeFx[17];
+     cgMedia.fxKnifeNoBlood = FX_Register("impacts/fx_flesh_hit_knife_noblood");
+-    cgMedia.fxDogBlood = FX_Register("impacts/fx_deathfx_dogbite");
+-    cgMedia.fxDogNoBlood = FX_Register("impacts/fx_flesh_hit_knife_noblood");
+-    cgMedia.fxNonFatalHero = FX_Register("impacts/fx_flesh_hit_body_nonfatal_hero");
+-    cgMedia.fxBodyArmorSmall = FX_Register("impacts/fx_small_metalhit_bodyarmor");
+-    cgMedia.fxBodyArmorLarge = FX_Register("impacts/fx_xlarge_metalhit_bodyarmor");
++    cgMedia.fxDogBlood = CG_MapCatalogEffect("impacts/fx_deathfx_dogbite");
++    cgMedia.fxDogNoBlood = cgMedia.fxKnifeNoBlood;
++    cgMedia.fxNonFatalHero = CG_MapCatalogEffect("impacts/fx_flesh_hit_body_nonfatal_hero");
++    cgMedia.fxBodyArmorSmall = CG_MapCatalogEffect("impacts/fx_small_metalhit_bodyarmor");
++    cgMedia.fxBodyArmorLarge = CG_MapCatalogEffect("impacts/fx_xlarge_metalhit_bodyarmor");
+     cgMedia.fxDtpArmSlide1 = FX_Register("bio/player/fx_player_arm_dust_slide");
+     cgMedia.fxDtpArmSlide2 = FX_Register("bio/player/fx_player_arm_dust_slide_rk");
+     cgMedia.fxPlayerSliding = FX_Register("system_elements/fx_snow_sm_em");
+     cgMedia.fxPuff = FX_Register("bio/player/fx_player_dust_inair");
+-    cgMedia.heliDustEffect = FX_Register("vehicle/treadfx/fx_heli_dust_default");
+-    cgMedia.heliWaterEffect = FX_Register("vehicle/treadfx/fx_heli_water_spray");
+-    cgMedia.helicopterLightSmoke = FX_Register("trail/fx_trail_heli_white_smoke");
+-    cgMedia.helicopterHeavySmoke = FX_Register("trail/fx_trail_heli_black_smoke");
+-    cgMedia.helicopterOnFire = FX_Register("trail/fx_trail_fire_smoke");
+-    cgMedia.jetAfterburner = FX_Register("vehicle/exhaust/fx_exhaust_jet_afterburner");
+-    cgMedia.physicsWaterEffects[0] = FX_Register("impacts/fx_water_hit_sm");
+-    cgMedia.physicsWaterEffects[1] = FX_Register("impacts/fx_water_hit_md");
+-    cgMedia.physicsWaterEffects[2] = FX_Register("impacts/fx_water_hit_lg");
+-    cgMedia.physicsWaterEffects[3] = FX_Register("impacts/fx_water_object_ripple");
+-    cgMedia.physicsWaterEffects[4] = FX_Register("bio/player/fx_water_hit_player_bubbles");
+-    cgMedia.physicsWaterEffects[5] = FX_Register("bio/player/fx_player_water_waist_ripple");
+-    cgMedia.physicsWaterEffects[6] = FX_Register("bio/player/fx_player_water_knee_ripple");
+-    cgMedia.physicsWaterEffects[7] = FX_Register("bio/player/fx_player_water_splash_impact");
+-    cgMedia.infraredHeartbeat = FX_Register("weapon/ir_scope/fx_ir_scope_heartbeat");
++    cgMedia.heliDustEffect = CG_MapCatalogEffect("vehicle/treadfx/fx_heli_dust_default");
++    cgMedia.heliWaterEffect = CG_MapCatalogEffect("vehicle/treadfx/fx_heli_water_spray");
++    cgMedia.helicopterLightSmoke = CG_MapCatalogEffect("trail/fx_trail_heli_white_smoke");
++    cgMedia.helicopterHeavySmoke = CG_MapCatalogEffect("trail/fx_trail_heli_black_smoke");
++    cgMedia.helicopterOnFire = CG_MapCatalogEffect("trail/fx_trail_fire_smoke");
++    cgMedia.jetAfterburner = CG_MapCatalogEffect("vehicle/exhaust/fx_exhaust_jet_afterburner");
++    cgMedia.physicsWaterEffects[0] = CG_MapCatalogEffect("impacts/fx_water_hit_sm");
++    cgMedia.physicsWaterEffects[1] = CG_MapCatalogEffect("impacts/fx_water_hit_md");
++    cgMedia.physicsWaterEffects[2] = CG_MapCatalogEffect("impacts/fx_water_hit_lg");
++    cgMedia.physicsWaterEffects[3] = CG_MapCatalogEffect("impacts/fx_water_object_ripple");
++    cgMedia.physicsWaterEffects[4] = CG_MapCatalogEffect("bio/player/fx_water_hit_player_bubbles");
++    cgMedia.physicsWaterEffects[5] = CG_MapCatalogEffect("bio/player/fx_player_water_waist_ripple");
++    cgMedia.physicsWaterEffects[6] = CG_MapCatalogEffect("bio/player/fx_player_water_knee_ripple");
++    cgMedia.physicsWaterEffects[7] = CG_MapCatalogEffect("bio/player/fx_player_water_splash_impact");
++    cgMedia.infraredHeartbeat = CG_MapCatalogEffect("weapon/ir_scope/fx_ir_scope_heartbeat");
+     CG_LoadingString(localClientNum, " - game media done");
+ }
+ 
+diff --git a/src/cgame_mp/cg_players_mp.cpp b/src/cgame_mp/cg_players_mp.cpp
+--- a/src/cgame_mp/cg_players_mp.cpp
++++ b/src/cgame_mp/cg_players_mp.cpp
+@@ -716,10 +716,10 @@
+                         {
+                             const unsigned int nextSlideTime = (unsigned int)time + (unsigned int)delta;
+                             memcpy(&cent->nextSlideFX, &nextSlideTime, sizeof(nextSlideTime));
+-                            if (!r_zombieDisableSlideEffect->current.enabled)
++                            if (!r_zombieDisableSlideEffect->current.enabled && obj && cgMedia.fxPlayerSliding
++                                && CG_DObjGetWorldTagMatrix(&cent->pose, obj, scr_const.j_ankle_le, footMatrix, footPos_le)
++                                && CG_DObjGetWorldTagMatrix(&cent->pose, obj, scr_const.j_ankle_ri, footMatrix, footPos_ri))
+                             {
+-                                CG_DObjGetWorldTagMatrix(&cent->pose, obj, scr_const.j_ankle_le, footMatrix, footPos_le);
+-                                CG_DObjGetWorldTagMatrix(&cent->pose, obj, scr_const.j_ankle_ri, footMatrix, footPos_ri);
+                                 for (int axis = 0; axis != 3; ++axis)
+                                 {
+                                     volatile float footSum = footPos_le[axis] + footPos_ri[axis];
+@@ -740,14 +740,14 @@
+                         if (cent->nextSlideFX < time)
+                         {
+                             cent->nextSlideFX = delta + time;
+-                            if (obj)
++                            if (obj && cgMedia.fxPlayerSliding
++                                && CG_DObjGetWorldTagMatrix(&cent->pose, obj, scr_const.j_ankle_le, footMatrix, footPos_le)
++                                && CG_DObjGetWorldTagMatrix(&cent->pose, obj, scr_const.j_ankle_ri, footMatrix, footPos_ri))
+                             {
+-                                CG_DObjGetWorldTagMatrix(&cent->pose, obj, scr_const.j_ankle_le, footMatrix, footPos_le);
+-                                CG_DObjGetWorldTagMatrix(&cent->pose, obj, scr_const.j_ankle_ri, footMatrix, footPos_ri);
+                                 pos[0] = 0.5 * (float)(footPos_le[0] + footPos_ri[0]);
+                                 pos[1] = 0.5 * (float)(footPos_le[1] + footPos_ri[1]);
+                                 pos[2] = 0.5 * (float)(footPos_le[2] + footPos_ri[2]);
+-                                FX_PlayOrientedEffect(localClientNum, cgMedia.helicopterLightSmoke, cgameGlob->time, pos, footMatrix);
++                                FX_PlayOrientedEffect(localClientNum, cgMedia.fxPlayerSliding, cgameGlob->time, pos, footMatrix);
+                             }
+                         }
+                     }
+@@ -902,7 +902,7 @@
+                         else
+                         {
+                             renderFxFlags |= 0x80u;
+-                            if ( !cent->fxHeartbeat && inClientTeam )
++                            if (!cent->fxHeartbeat && inClientTeam && cgMedia.infraredHeartbeat && obj)
+                             {
+                                 String = SL_FindString("j_spine4", SCRIPTINSTANCE_SERVER);
+                                 if ( DObjGetBoneIndex(obj, String, &boneIndex, -1) )
+diff --git a/src/cgame_mp/cg_view_mp.cpp b/src/cgame_mp/cg_view_mp.cpp
+--- a/src/cgame_mp/cg_view_mp.cpp
++++ b/src/cgame_mp/cg_view_mp.cpp
+@@ -263,8 +263,8 @@
+         const float fxPos[3] = {pos[0], pos[1], waterHeight};
+         const float axis[3][3] = {{0.0f,0.0f,1.0f},{0.0f,-1.0f,0.0f},{1.0f,0.0f,0.0f}};
+         const int waterEffect = waterHeight - pos[2] >= 30.0f ? 5 : 6;
+-        FX_PlayOrientedEffect(localClientNum, cgMedia.physicsWaterEffects[waterEffect],
+-            cgameGlob->time, fxPos, axis);
++        if (const FxEffectDef *ripple = cgMedia.physicsWaterEffects[waterEffect])
++            FX_PlayOrientedEffect(localClientNum, ripple, cgameGlob->time, fxPos, axis);
+     }
+     const int frequency = cg_waterTrailRippleFrequency->current.integer;
+     const int maximum = CG_AddWaterTime_SP(frequency,
+@@ -431,7 +431,8 @@
+     else
+         waterEffect = 5;
+ 
+-    FX_PlayOrientedEffect(localClientNum, cgMedia.physicsWaterEffects[waterEffect], cgameGlob->time, fxPos, axis);
++    if (const FxEffectDef *ripple = cgMedia.physicsWaterEffects[waterEffect])
++        FX_PlayOrientedEffect(localClientNum, ripple, cgameGlob->time, fxPos, axis);
+ }
+ 
+ int __cdecl CG_GetNextRippleTime(centity_s *cent)
+diff --git a/src/gfx_d3d/r_material.cpp b/src/gfx_d3d/r_material.cpp
+--- a/src/gfx_d3d/r_material.cpp
++++ b/src/gfx_d3d/r_material.cpp
+@@ -6,6 +6,7 @@
+ #include "r_init.h"
+ #include "rb_resource.h"
+ #include <database/db_file_load.h>
++#include <database/nexo_zone_catalog.h>
+ #include "rb_logfile.h"
+ #include "r_utils.h"
+ #include "r_material_load_obj.h"
+@@ -1729,7 +1730,7 @@
+     rgp.permapAssets.flameThrowerFXMaterial = 0;
+     rgp.permapAssets.electrifiedFXMaterial = 0;
+     rgp.permapAssets.transportedFXMaterial = 0;
+-    Material_LoadPerMap(s_permapMaterials, 3);
++    Material_LoadPerMap(s_permapMaterials, ARRAY_COUNT(s_permapMaterials));
+ }
+ 
+ void __cdecl Material_LoadPerMap(const PerMapMaterialTable *mtlTable, int mtlTableCount)
+@@ -1748,6 +1749,11 @@
+         {
+             __debugbreak();
+         }
++        // Map-local overlays are capabilities, not common assets. An absent
++        // overlay must stay null instead of resolving to a default material.
++        if (useFastFile->current.enabled
++            && !NexoZoneHasAsset(ASSET_TYPE_MATERIAL, mtlTable[permapMtlIndex].name))
++            continue;
+         *mtlTable[permapMtlIndex].material = Material_Register((char *)mtlTable[permapMtlIndex].name, 0);
+         if ( !*mtlTable[permapMtlIndex].material )
+             Com_Error(ERR_FATAL, "Could not find permap material '%s'", mtlTable[permapMtlIndex].name);
+diff --git a/src/gfx_d3d/rb_postfx.cpp b/src/gfx_d3d/rb_postfx.cpp
+--- a/src/gfx_d3d/rb_postfx.cpp
++++ b/src/gfx_d3d/rb_postfx.cpp
+@@ -25,7 +25,7 @@
+ 
+ bool __cdecl RB_UsingFlameFX(const GfxViewInfo *viewInfo)
+ {
+-    if ( !r_flame_allowed->current.enabled )
++    if (!rgp.permapAssets.flameThrowerFXMaterial || !r_flame_allowed->current.enabled)
+         return 0;
+     if ( viewInfo->flameFx.enabled )
+         return 1;
+@@ -34,7 +34,7 @@
+ 
+ bool __cdecl RB_UsingElectrifiedFX(const GfxViewInfo *viewInfo)
+ {
+-    if ( !r_flame_allowed->current.enabled )
++    if (!rgp.permapAssets.electrifiedFXMaterial || !r_flame_allowed->current.enabled)
+         return 0;
+     if ( viewInfo->electrifiedFx.enabled )
+         return 1;
+@@ -48,7 +48,7 @@
+     {
+         __debugbreak();
+     }
+-    if ( !r_flame_allowed->current.enabled )
++    if (!rgp.permapAssets.transportedFXMaterial || !r_flame_allowed->current.enabled)
+         return 0;
+     if ( viewInfo->transportedFx.enabled )
+         return 1;
+diff --git a/src/physics/phys_main.cpp b/src/physics/phys_main.cpp
+--- a/src/physics/phys_main.cpp
++++ b/src/physics/phys_main.cpp
+@@ -3427,6 +3427,9 @@
+ 
+ static void Phys_PlayWaterEffect_SP(const FxEffectDef *effect, const float *pos)
+ {
++    if (!effect)
++        return;
++
+     float axis[3][3];
+     axis[0][0] = axis[0][1] = 0.0f;
+     axis[0][2] = 1.0f;

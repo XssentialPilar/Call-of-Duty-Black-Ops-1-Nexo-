@@ -1,0 +1,49 @@
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -3,4 +3,6 @@
+ #include <win32/native4_qa.h>
+ #include "bo1_menu_fit.h"
++#include "bo1_menu_probe.h"
++#include "bo1_graphics_language.h"
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+@@ -11414,4 +11416,14 @@
+                     indent=0;
+                 }else bounds.w=cut;
++            }
++        }
++        if(NexoMenuProbe::painting && textPtr && *textPtr){
++            ++NexoMenuProbe::texts;
++            if(NexoMenuProbe::frames==2){
++                auto *face=Item_GetFont(dc->contextIndex,item);
++                if(face)BO1_Trace(va("Probe text %d %s type=%d box=%.1fx%.1f at=%.1f,%.1f natural=%dx%d",
++                    NexoMenuProbe::locales[NexoMenuProbe::locale],NexoMenuProbe::pages[NexoMenuProbe::index],
++                    item->type,bounds.w,bounds.h,bounds.x,bounds.y,(int)UI_TextWidth(textPtr,0,face,textDefPtr->textscale),
++                    (int)UI_TextHeight(face,textDefPtr->textscale)));
+             }
+         }
+@@ -13543,4 +13555,7 @@
+     
+     {
++#ifdef BO1_LOCAL_MODULES
++#include "bo1_menu_probe_draw.inl"
++#endif
+         PROF_SCOPED("g_debugMode");
+         if (g_debugMode)
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -2,4 +2,6 @@
+ #include <win32/bo1_languages.h>
+ #include "bo1_menu_fit.h"
++#include "bo1_menu_probe.h"
++#include "bo1_graphics_language.h"
+ #include <win32/win_content.h>
+ #endif
+@@ -1119,4 +1121,5 @@
+ #ifdef BO1_LOCAL_MODULES
+     if (!BO1_DisplayReady()) return;
++#include "bo1_menu_probe_run.inl"
+ #include "bo1_menu_catalog_qa.inl"
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)

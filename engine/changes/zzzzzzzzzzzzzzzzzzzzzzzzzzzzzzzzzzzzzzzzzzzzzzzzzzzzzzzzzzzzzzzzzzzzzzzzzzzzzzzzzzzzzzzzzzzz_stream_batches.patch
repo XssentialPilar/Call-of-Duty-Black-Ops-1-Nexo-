@@ -1,0 +1,99 @@
+diff --git a/src/gfx_d3d/r_stream.cpp b/src/gfx_d3d/r_stream.cpp
+--- a/src/gfx_d3d/r_stream.cpp
++++ b/src/gfx_d3d/r_stream.cpp
+@@ -218,7 +218,7 @@
+         complete += CountBitsEnabled(streamFrontendGlob.imageUseBits[idx] & bits);
+     }
+     if (total)
+-        return (double)complete / (double)total + 0.001;
++        return (double)complete / (double)total;
+     else
+         return 1.0;
+ }
+@@ -1009,6 +1009,11 @@
+     float progress; // [esp+0h] [ebp-4h]
+ 
+     R_BeginRemoteScreenUpdate();
++    // This loop waits on optional texture streaming only. A request that
++    // never completes must not wedge the loading screen. Do not cancel or
++    // free any pending reads; the normal frame pump will still retire them.
++    unsigned lastAdvance = static_cast<unsigned>(Sys_Milliseconds());
++    double best = -1.0;
+     while (R_IsRemoteScreenUpdateActive())
+     {
+         if (!R_StreamIsEnabled())
+@@ -1020,6 +1025,17 @@
+         R_StreamAlloc_Unlock();
+         if (progress >= 1.0 || streamFrontendGlob.initialLoadAllocFailures > 0)
+             break;
++        const unsigned now = static_cast<unsigned>(Sys_Milliseconds());
++        if (progress > best)
++        {
++            best = progress;
++            lastAdvance = now;
++        }
++        else if (now - lastAdvance >= 8000u)
++        {
++            Com_PrintWarning(14, "Texture preload stalled at %.2f%%, continuing streaming in game.\n", progress * 100.0);
++            break;
++        }
+         NET_Sleep(0xAu);
+     }
+     R_EndRemoteScreenUpdate(pumpfunc);
+@@ -1069,10 +1085,11 @@
+     }
+ }
+ 
+-void __cdecl R_Stream_AddImagePartImportance(int imagePartIndex, float importance)
++// Only called while holding streamListMutex. A camera typically submits
++// hundreds of resident parts before any worker has to see the list.
++static inline void R_Stream_AddImagePartImportanceLocked(int imagePartIndex, float importance)
+ {
+     if (static_cast<unsigned>(imagePartIndex) >= STREAM_IMAGES) return;
+-    std::lock_guard<std::mutex> guard(streamListMutex);
+     auto &g = streamFrontendGlob;
+     const int word = imagePartIndex >> 5;
+     const unsigned mask = 1u << (imagePartIndex & 31);
+@@ -1085,6 +1102,12 @@
+     g.sortedImages[g.sortedImageCount++] = imagePartIndex;
+     g.imageInSortedListBits[word] |= mask;
+     g.diskOrderImagesNeedSorting = true;
++}
++
++void __cdecl R_Stream_AddImagePartImportance(int imagePartIndex, float importance)
++{
++    std::lock_guard<std::mutex> guard(streamListMutex);
++    R_Stream_AddImagePartImportanceLocked(imagePartIndex, importance);
+ }
+ 
+ void __cdecl R_StreamUpdate_EndQuery()
+@@ -1486,14 +1509,16 @@
+ 
+ void __cdecl R_StreamUpdate_AddInitialImages(float importance)
+ {
++    std::lock_guard<std::mutex> guard(streamListMutex);
+     BO1StreamWalk::marked<STREAM_IMAGES>(streamFrontendGlob.imageInitialBits, [&](unsigned index) {
+-        R_Stream_AddImagePartImportance(index, importance);
++        R_Stream_AddImagePartImportanceLocked(index, importance);
+     });
+ }
+ 
+ // aislop to remove bitscan
+ void R_StreamUpdate_AddForcedImages(float forceImportance, float touchImportance)
+ {
++    std::lock_guard<std::mutex> guard(streamListMutex);
+     streamFrontendGlob.activeImageTouchBits ^= 1u;
+ 
+     for (int index = 0; index < STREAM_IMAGE_WORDS; ++index)
+@@ -1515,9 +1540,9 @@
+             const float priority = (touchBits & mask) ? touchImportance :
+                                    (forceBits & mask) ? forceImportance : 0.0f;
+ #ifdef BO1_LOCAL_MODULES
+-            R_Stream_AddImagePartImportance(int(bit) + 32 * index,priority>0.f?priority:ZoneHistory::retention(bit+32*index));
++            R_Stream_AddImagePartImportanceLocked(int(bit) + 32 * index,priority>0.f?priority:ZoneHistory::retention(bit+32*index));
+ #else
+-            R_Stream_AddImagePartImportance(int(bit) + 32 * index,priority);
++            R_Stream_AddImagePartImportanceLocked(int(bit) + 32 * index,priority);
+ #endif
+         }
+     }

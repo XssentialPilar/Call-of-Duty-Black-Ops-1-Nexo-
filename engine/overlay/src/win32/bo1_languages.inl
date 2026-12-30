@@ -303,22 +303,35 @@ static void scanTracks(bool reload){
     if(!readers.load())retired.clear();
     LanguageFile::Tracks tracks;
     const bool readable=LanguageFile::load(trackFile(),tracks,known);
+    // A stock first line describes the mounted data, not a NEXO choice.
+    // Keep manual NEXO blocks and legacy profile settings authoritative.
+    const bool stock=readable && !tracks.marked && number(tracks.game.c_str())==boot.load();
+    bool initialize=stock;
     char path[MAX_PATH];
     for(auto k:{Game,Voice,Subtitle}){
         char code[32]{};
         if(ini(path))GetPrivateProfileStringA("Profiles",pref(k),"",code,sizeof code,path);
         int value=number(code);
+        const bool legacy=value>=0;
+        if(legacy)initialize=false;
+        bool detect=stock && !legacy;
         if(readable && tracks.marked){
             const auto &entry=k==Game?tracks.game:k==Voice?tracks.voice:tracks.subtitle;
             value=number(entry.c_str());
-        }else if(readable && k==Game){
-            // Migrate existing interface-only preferences on the next change.
-            const int id=number(tracks.game.c_str());
-            if(id!=boot || !bundled(value))value=id;
+            detect=k!=Game && entry=="auto";
+        }else if(readable && k==Game && !legacy){
+            value=number(tracks.game.c_str());
         }
         // Upgrade the former bundled Spanish UI preference only. Never
         // reinterpret a user's voice or subtitle choice as another locale.
-        if(k==Game && value==6 && !installed(Game,6) && bundled(latinAmerica))value=latinAmerica;
+        if(k==Game && legacy && !tracks.marked && value==6 && !installed(Game,6) && bundled(latinAmerica))
+            value=latinAmerica;
+        if(detect){
+            unsigned choices=0;
+            for(int i=0;i<count;++i)if(selectable(k,i))choices|=1u<<i;
+            const int match=NexoLocale::service->preferred(choices);
+            if(selectable(k,match))value=match;
+        }
         if(!selectable(k,value)){
             value=selectable(k,boot)?boot.load():-1;
             if(value<0)for(int n=0;n<count;++n)if(selectable(k,n)){value=n;break;}
@@ -326,6 +339,15 @@ static void scanTracks(bool reload){
         if(k==Game && bundled(value) && !NexoText::prepare(col[value]))value=boot;
         chosen[k].store(value,std::memory_order_release);
     }
+    // Write once through the same atomic transaction as the menu. If the
+    // install is read-only, retain these choices in memory. Keep "auto" for
+    // voice banks which may still be undergoing background validation.
+    if(initialize && selectable(Game,current(Game))){
+        const bool stored=storeTracks(Game,current(Game));
+        if(N4_BackgroundTest())BO1_Trace(stored?"Initial language saved":"Initial language in memory");
+    }
+    if(N4_BackgroundTest())BO1_Trace(va("Tracks game=%i voice=%i subtitles=%i initial=%i",
+        current(Game),current(Voice),current(Subtitle),int(initialize)));
     textEpoch.fetch_add(1,std::memory_order_release);
 }
 void scan(){scanTracks(false);}

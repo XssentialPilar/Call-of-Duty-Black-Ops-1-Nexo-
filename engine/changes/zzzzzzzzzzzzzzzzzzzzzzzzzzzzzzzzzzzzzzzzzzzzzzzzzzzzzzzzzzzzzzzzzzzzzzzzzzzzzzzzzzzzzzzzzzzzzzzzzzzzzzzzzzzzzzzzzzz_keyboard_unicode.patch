@@ -1,0 +1,99 @@
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -42,6 +42,8 @@
+ #include <client/cl_gamepad.h>
+ #include <client/bo1_caption_text.h>
+ #include <gfx_d3d/r_font.h>
++#include <gfx_d3d/bo1_type.h>
++#include <win32/bo1_keyboard_events.h>
+ #include <client/bo1_lan.h>
+ #include <client/bo1_p2p.h>
+ #include <client_mp/cl_input_mp.h>
+@@ -442,6 +444,15 @@
+ }
+ bool BO1_KeyboardActive(){return bo1pad::Party::editing();}
+ bool BO1_KeyboardChar(int c){
++    // An editor can close while a character is still waiting in the queue.
++    // Discard that event instead of redirecting it to console or chat.
++    if ((c&0xffff0000u)==NexoKeyboard::utf16) {
++        if(BO1_KeyboardActive() && bo1pad::Party::Osk::edit.list==bo1pad::Party::Osk::List::None){
++            bo1pad::Party::message[0]=0;
++            bo1pad::Party::Osk::physical(c);
++        }
++        return true;
++    }
+     // Clipboard shortcuts belong to the private exchange before console,
+     // chat or frontend key catchers can redirect them.
+     if(bo1pad::Online::Pair::open && (c==3 || c==22)){
+diff --git a/src/gfx_d3d/rb_backend.cpp b/src/gfx_d3d/rb_backend.cpp
+--- a/src/gfx_d3d/rb_backend.cpp
++++ b/src/gfx_d3d/rb_backend.cpp
+@@ -66,6 +66,31 @@
+ #include <ui/ui_main_pc.h>
+ 
+ int g_msgTime;
++#ifdef BO1_LOCAL_MODULES
++#include <win32/win_main.h>
++#include <win32/win_wndproc.h>
++#include <win32/bo1_keyboard_events.h>
++// Preserve the native ANSI path outside the editor. Retrieve the message
++// with the W API before the system can reduce it to the process code page.
++static void BO1_PumpWindowMessages(){
++    MSG msg;
++    while(true){
++        const bool wide=NexoKeyboard::visible.load(std::memory_order_relaxed);
++        if(!(wide ? PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)
++                  : PeekMessageA(&msg,nullptr,0,0,PM_REMOVE)))break;
++        if(msg.message==WM_QUIT){Sys_SetWin32QuitEvent();break;}
++        g_msgTime=msg.time;
++        if(wide && msg.hwnd==g_wv.hWnd && msg.message==WM_CHAR &&
++           msg.wParam>=128 && msg.wParam<=0xffff){
++            Sys_QueEvent(msg.time,SE_CHAR,NexoKeyboard::utf16|int(msg.wParam),0,0,nullptr);
++            continue;
++        }
++        TranslateMessage(&msg);
++        if(wide)DispatchMessageW(&msg);
++        else DispatchMessageA(&msg);
++    }
++}
++#endif
+ bool assets_released;
+ bool g_showCursor;
+ const float MY_OFFSETS[4][2] = { { -1.0, -1.0 }, { -1.0, 1.0 }, { 1.0, -1.0 }, { 1.0, 1.0 } };
+@@ -5087,6 +5112,9 @@
+ #ifdef BO1_LOCAL_MODULES
+         }
+ #endif
++#ifdef BO1_LOCAL_MODULES
++        BO1_PumpWindowMessages();
++#else
+         while (PeekMessageA(&msg, 0, 0, 0, 0))
+         {
+             if (!GetMessageA(&msg, 0, 0, 0))
+@@ -5095,6 +5123,7 @@
+             TranslateMessage(&msg);
+             DispatchMessageA(&msg);
+         }
++#endif
+     }
+ 
+     dx.nvStereoActivated = 0;
+@@ -5168,6 +5197,9 @@
+ 
+             PROF_SCOPED("(#2) Win32 Msg Pump"); // LWSS ADD
+ 
++#ifdef BO1_LOCAL_MODULES
++            BO1_PumpWindowMessages();
++#else
+             while ( PeekMessageA(&msg, 0, 0, 0, 0) )
+             {
+                 if ( !GetMessageA(&msg, 0, 0, 0) )
+@@ -5176,6 +5208,7 @@
+                 TranslateMessage(&msg);
+                 DispatchMessageA(&msg);
+             }
++#endif
+         }
+         Sys_SetD3DDeviceOKEvent();
+     }

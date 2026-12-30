@@ -1,0 +1,38 @@
+diff --git a/src/gfx_d3d/r_bsp.cpp b/src/gfx_d3d/r_bsp.cpp
+--- a/src/gfx_d3d/r_bsp.cpp
++++ b/src/gfx_d3d/r_bsp.cpp
+@@ -13,6 +13,8 @@
+ #include "r_staticmodelcache.h"
+ #include "r_reflection_probe.h"
+ #include "r_model.h"
++#include <universal/q_shared.h>
++#include <xanim/xmodel.h>
+ 
+ GfxWorld s_world;
+ int g_pmemLocation;
+@@ -194,7 +196,10 @@
+     R_UpdateLightsFromDvars();
+     R_FlushSun();
+     R_ClearSkyboxModel();
+-    R_RegisterSkyboxModel();
++    // ui_viewer_mp.ff references an editor sky from Hotel. UIViewer::LoadMap
++    // explicitly clears it before the first render. Do not request it at all.
++    if (I_stricmp(name, "maps/mp/mp_ui_viewer.d3dbsp"))
++        R_RegisterSkyboxModel();
+     R_InitDynamicData();
+     R_ResetModelLighting();
+     RB_ResetCoronas();
+@@ -435,6 +440,10 @@
+ 
+ void __cdecl R_RegisterSkyboxModel(char *xmodelName)
+ {
+-    g_skyboxModel = R_RegisterModel(xmodelName);
+-}
+-
++    // A failed model registration can return a non-null default. Publishing
++    // it would suppress BSP sky surfaces and draw the placeholder at the eye.
++    // Keep the normal registration path and diagnostics for actual maps.
++    XModel *model = xmodelName && *xmodelName ? R_RegisterModel(xmodelName) : nullptr;
++    g_skyboxModel = model && !XModelBad(model) ? model : nullptr;
++}
++

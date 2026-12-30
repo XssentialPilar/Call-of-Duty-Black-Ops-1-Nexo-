@@ -1,0 +1,183 @@
+diff --git a/src/win32/win_input.cpp b/src/win32/win_input.cpp
+--- a/src/win32/win_input.cpp
++++ b/src/win32/win_input.cpp
+@@ -1,5 +1,9 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include "bo1_pad_edges.h"
++#include <ui/ui_main.h>
++extern bool BO1_KeyboardActive();
++static bool s_resyncPadFocus;
+ #include <ui_mp/ui_main_mp.h>
+ #include <client/cl_keys.h>
+ #include <ui/keycodes.h>
+@@ -274,6 +278,9 @@
+ 
+ void __cdecl IN_Activate(int active)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (!active) s_resyncPadFocus = true;
++#endif
+     in_appactive = active;
+     if ( active )
+         IN_ActivateMouse(1);
+@@ -428,6 +435,27 @@
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+     static bool routed[GPAD_PORT_COUNT];
+     static unsigned int routedButtons[GPAD_PORT_COUNT];
++#ifdef BO1_LOCAL_MODULES
++    static bo1pad::actions::Port menuInput[GPAD_PORT_COUNT]{};
++    const int logicalHost=Com_LocalClient_GetControllerIndex(0);
++    // Retire the old port before processing a lower-numbered replacement.
++    // Otherwise an old release can erase a new press on the shared client.
++    for(int p=0;p<GPAD_PORT_COUNT;++p) {
++        if(!routed[p] || (p==menuController && GPad_IsActive(p) &&
++           !CL_SplitGuestOwnsController(p) && !CL_SplitGuestOwnsMenu()))continue;
++        for(unsigned axis=0;axis<6;++axis)CL_GamepadEvent(logicalHost,axis,0);
++        for(unsigned i=0;i<16;++i)
++            if(routedButtons[p]&(1u<<i))
++                CL_GamepadButtonEventForPort(logicalHost,buttonList[2*i+1],0,time,GPAD_NONE);
++        menuInput[p]={};
++        routed[p]=false;
++        routedButtons[p]=0;
++    }
++    if(s_resyncPadFocus) {
++        for(auto &port:menuInput)port.neutral=true;
++        CL_GamepadUpdateMenuStick(0,0,time);
++    }
++#endif
+ #endif
+     for (controllerIndex = 0; controllerIndex < GPAD_PORT_COUNT; ++controllerIndex)
+     {
+@@ -446,6 +474,9 @@
+ #else
+         const int logical=controllerIndex;
+ #endif
++#ifdef BO1_LOCAL_MODULES
++        const bool newlyRouted=!routed[controllerIndex];
++#else
+         if (routed[controllerIndex] && !route)
+         {
+             // Release the host's old pad state on unplug or guest reassignment.
+@@ -457,6 +488,7 @@
+                         time, buttonList[2 * butIndex]);
+             routedButtons[controllerIndex] = 0;
+         }
++#endif
+         routed[controllerIndex] = route;
+         if (!route)
+             continue;
+@@ -476,6 +508,9 @@
+             {
+                 menuStickX = static_cast<float>(leftX);
+                 menuStickY = static_cast<float>(leftY);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_EXPERIMENTAL_SPLITSCREEN)
++                menuInput[controllerIndex].stick(menuStickX,menuStickY);
++#endif
+             }
+ #endif
+             rx = (int)(GPad_GetStick(controllerIndex, GPAD_RX) * 65535.0);
+@@ -486,6 +521,15 @@
+             CL_GamepadEvent(logical, 1u, ry);
+             CL_GamepadEvent(logical, 2u, lx);
+             CL_GamepadEvent(logical, 3u, ly);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_EXPERIMENTAL_SPLITSCREEN)
++            const auto &edges=menuInput[controllerIndex].buttons;
++            const bool editorOpen=BO1_KeyboardActive();
++            // Indices 4 and 5 in buttonList are the physical LT and RT.
++            if(edges[4].blockAxis(editorOpen,s_resyncPadFocus ||
++                (newlyRouted && !GPad_IsButtonPressed(controllerIndex,GPAD_L_TRIG))))leftTrig=0;
++            if(edges[5].blockAxis(editorOpen,s_resyncPadFocus ||
++                (newlyRouted && !GPad_IsButtonPressed(controllerIndex,GPAD_R_TRIG))))rightTrig=0;
++#endif
+             CL_GamepadEvent(logical, 5u, leftTrig);
+             CL_GamepadEvent(logical, 4u, rightTrig);
+             for (butIndex = 0; butIndex < 0x10; ++butIndex)
+@@ -493,6 +537,26 @@
+ #ifdef BO1_LOCAL_MODULES
+                 if(buttonList[2 * butIndex]==GPAD_START && CL_SplitScreenSessionRequested() && CL_SplitGuestHasViewport()) continue;
+ #endif
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_EXPERIMENTAL_SPLITSCREEN)
++                const auto button=buttonList[2*butIndex];
++                const int key=buttonList[2*butIndex+1];
++                const bool analog=button==GPAD_L_TRIG || button==GPAD_R_TRIG;
++                const bool pressed=GPad_IsButtonPressed(controllerIndex,button);
++                const float level=static_cast<float>(GPad_GetButton(controllerIndex,button));
++                auto &state=menuInput[controllerIndex].buttons[butIndex];
++                if(!state.held && !state.blocked && level<=0.f)continue;
++                const auto mode=BO1_KeyboardActive() ? bo1pad::actions::Editor :
++                    Key_IsCatcherActive(0,0x50) ? bo1pad::actions::Menu : bo1pad::actions::Play;
++                const bool repeat=(key>=K_DPAD_UP && key<=K_DPAD_RIGHT) ||
++                    key==K_BUTTON_X || key==K_BUTTON_LSHLDR || key==K_BUTTON_RSHLDR;
++                const auto edge=state.sample(time,mode,level,analog,pressed,repeat,
++                    s_resyncPadFocus || (newlyRouted && !pressed && level>0.f));
++                if(edge==bo1pad::actions::Repeat) {
++                    if(BO1_KeyboardActive()) UI_KeyEvent(0,key,2);
++                } else if(edge!=bo1pad::actions::None) {
++                    CL_GamepadButtonEventForPort(logical,key,edge,time,button);
++                }
++#else
+                 if (GPad_IsButtonPressed(controllerIndex, buttonList[2 * butIndex]))
+                 {
+                     CL_GamepadButtonEventForPort(logical, buttonList[2 * butIndex + 1], 1, time, buttonList[2 * butIndex]);
+@@ -505,17 +569,25 @@
+                 {
+                     CL_GamepadButtonEventForPort(logical, buttonList[2 * butIndex + 1], 0, time, buttonList[2 * butIndex]);
+                 }
++#endif
+             }
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+             routedButtons[controllerIndex] = 0;
+             for (butIndex = 0; butIndex < 0x10; ++butIndex)
++#ifdef BO1_LOCAL_MODULES
++                if (menuInput[controllerIndex].buttons[butIndex].held)
++#else
+                 if (GPad_GetButton(controllerIndex, buttonList[2 * butIndex]) > 0.0)
++#endif
+                     routedButtons[controllerIndex] |= 1u << butIndex;
+ #endif
+         }
+     }
+ #if defined(KISAK_NX) || defined(BO1_LOCAL_MODULES)
+     CL_GamepadUpdateMenuStick(menuStickX, menuStickY, time);
++#ifdef BO1_LOCAL_MODULES
++    s_resyncPadFocus=false;
++#endif
+ #endif
+     if (gpad_present && gpad_present->current.color[0] != gpadPresent)
+         Dvar_SetBool((dvar_s*)gpad_present, gpadPresent);
+diff --git a/src/client/cl_gamepad.cpp b/src/client/cl_gamepad.cpp
+--- a/src/client/cl_gamepad.cpp
++++ b/src/client/cl_gamepad.cpp
+@@ -621,6 +621,12 @@
+             return;
+         }
+         keys = playerKeys[localClientNum].keys;
++#ifdef BO1_LOCAL_MODULES
++        // Pressure updates are not presses or releases. Even if a menu
++        // opens during dispatch they must not run an action or reset Shift.
++        if(buttonEvent==2 && (!keys[key].down || (LocalClientUIGlobals->keyCatchers&0x158)))return;
++        if((buttonEvent==1 && keys[key].down) || (!buttonEvent && !keys[key].down))return;
++#endif
+         keys[key].down = v15;
+         clcState = CL_GetLocalClientConnectionState(localClientNum);
+         if ( time
+@@ -633,7 +639,7 @@
+             if ( ++keys[key].repeats == 1 )
+                 ++playerKeys[localClientNum].anyKeyDown;
+         }
+-        else
++        else if(buttonEvent==0)
+         {
+             keys[key].repeats = 0;
+             if ( --playerKeys[localClientNum].anyKeyDown < 0 )
+@@ -814,6 +820,9 @@
+                                         {
+                                             if ( kba )
+                                             {
++#ifdef BO1_LOCAL_MODULES
++                                                if(buttonEvent==2 && *kba!='+')continue;
++#endif
+                                                 if ( CG_TranslateGamepadButton(localClientNum, key, kba) )
+                                                 {
+                                                     if ( i == 1 )

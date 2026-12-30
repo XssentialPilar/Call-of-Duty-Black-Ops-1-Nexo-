@@ -85,7 +85,7 @@ namespace BO1Prefs {
                     if (v.first.rfind("r_",0)==0 || v.first.rfind("sm_",0)==0 || v.first=="fx_marks")
                         values[v.first]=v.second;
         }
-        if (!LocalModes::me && !values.empty() && !save(values)) BO1_Trace("preferences migration failed");
+        if (!LocalModes::me && !values.empty() && !save(values)) BO1_Emergency("preferences migration failed");
         return values;
     }
 }
@@ -102,7 +102,7 @@ bool BO1_SavePreferences() {
     values["r_fullscreen"]=read(page->windowed) ? "0" : "1";
     if (values!=old || !BO1Store::seal(path())) {
         if (save(values)) BO1_Trace("preferences saved");
-        else { BO1_Trace("preferences write failed"); return false; }
+        else { BO1_Emergency("preferences write failed"); return false; }
     }
     return true;
 }
@@ -110,6 +110,7 @@ void BO1_LoadPreferences(bool boot) {
     using namespace LocalModes;
     using namespace BO1Prefs;
     if (!page) return;
+    if(boot)bo1pad::importProfileNames(nullptr);
     auto values=load();
     if (boot && !me && !N4_BackgroundTest() && values.count("r_fullscreen"))
         InterlockedExchange(&page->windowed,values["r_fullscreen"]=="0");
@@ -140,5 +141,8 @@ void BO1_LoadPreferences(bool boot) {
     // default bindings did not. Leave manually edited banks untouched.
     if(values.count("gpad_sticksConfig"))bo1pad::applyLayout(true,!newSticks);
     if(values.count("gpad_buttonsConfig"))bo1pad::applyLayout(false,true);
+#ifdef BO1_LOCAL_MODULES
+    BO1_DisplayBootProgress();
+#endif
     if (changes) BO1_Trace("preferences applied");
 }

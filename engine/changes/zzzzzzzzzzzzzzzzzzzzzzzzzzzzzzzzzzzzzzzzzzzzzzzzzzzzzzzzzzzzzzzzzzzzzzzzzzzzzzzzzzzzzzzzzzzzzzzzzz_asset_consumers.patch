@@ -1,0 +1,540 @@
+diff --git a/src/bgame/bg_weapons_def.cpp b/src/bgame/bg_weapons_def.cpp
+--- a/src/bgame/bg_weapons_def.cpp
++++ b/src/bgame/bg_weapons_def.cpp
+@@ -1,4 +1,7 @@
+ #include "bg_weapons_def.h"
++#include <qcommon/common.h>
++#include <qcommon/threads.h>
++#include <database/nexo_zone_catalog.h>
+ #include "bg_weapons.h"
+ #ifdef KISAK_SP
+ #include "bg_misc.h"
+@@ -667,6 +670,12 @@
+     unsigned int weaponIndex; // [esp+18h] [ebp-4h]
+ 
+     v4 = va("%s%s", namePrefix, namePostfix);
++    // The attachment recursion enumerates a Cartesian product. Not all
++    // combinations ship, even when each attachment has a standalone variant.
++    // Probe only generated candidates. Base, alternate and explicitly requested
++    // weapons still take the normal loader, including its failure diagnostics.
++    if (NexoZoneAbsent(ASSET_TYPE_WEAPON, v4))
++        return;
+     weaponIndex = BG_GetWeaponIndexForName(v4, regWeap);
+     if ( weaponIndex )
+     {
+diff --git a/src/game/g_scr_vehicle.cpp b/src/game/g_scr_vehicle.cpp
+--- a/src/game/g_scr_vehicle.cpp
++++ b/src/game/g_scr_vehicle.cpp
+@@ -1,4 +1,8 @@
+ #include "g_scr_vehicle.h"
++#include <bgame/bg_weapons_def.h>
++#include <qcommon/common.h>
++#include <qcommon/threads.h>
++#include <database/nexo_zone_catalog.h>
+ #include <new>
+ #include <universal/q_shared.h>
+ #include <clientscript/cscr_vm.h>
+@@ -715,6 +719,29 @@
+     return seatIdx >= 5 && seatIdx < info->numberOfSeats - info->numberOfGunners - info->isDrivable + 5;
+ }
+ 
++// Vehicle definitions can carry the SP basename even in the MP package.
++// Resolve the same variant for precache, seat selection, spawn and fire.
++// Never edit the shared vehicle definition or keep a pointer across levels.
++static int NexoTurretWeapon(const char *name)
++{
++    if (!name || !*name || !I_stricmp(name, "none"))
++        return 0;
++#ifdef KISAK_MP
++    const size_t length = strlen(name);
++    char mp[68];
++    if (length + sizeof("_mp") <= sizeof(mp) &&
++        (length < 3 || I_stricmp(name + length - 3, "_mp")) &&
++        useFastFile->current.enabled && !BG_FindWeaponIndexForName(name) &&
++        !NexoZoneHasAsset(ASSET_TYPE_WEAPON, name))
++    {
++        Com_sprintf(mp, sizeof(mp), "%s_mp", name);
++        if (NexoZoneHasAsset(ASSET_TYPE_WEAPON, mp))
++            return G_GetWeaponIndexForName(mp);
++    }
++#endif
++    return G_GetWeaponIndexForName(const_cast<char *>(name));
++}
++
+ int __cdecl VEH_GetSeatWeaponIndex(gentity_s *const vehicle, int seatIndex)
+ {
+     const vehicle_info_t *info; // [esp+8h] [ebp-4h]
+@@ -723,7 +750,7 @@
+     if ( !VEH_IsSeatPresent(0, seatIndex, info) )
+         return 0;
+     if ( !seatIndex )
+-        return G_GetWeaponIndexForName((char*)info->turretWeapon);
++        return NexoTurretWeapon(info->turretWeapon);
+     if ( seatIndex - 1 >= info->numberOfGunners )
+         return 0;
+     else
+@@ -1005,7 +1032,7 @@
+     ent->s.loopSoundFade = 0;
+     if ( !g_connectpaths->current.integer )
+     {
+-        WeaponIndexForName = G_GetWeaponIndexForName((char*)info->turretWeapon);
++        WeaponIndexForName = NexoTurretWeapon(info->turretWeapon);
+         AssignToSmallerType<unsigned short>(&ent->s.weapon, WeaponIndexForName);
+     }
+     ent->s.weaponModel = 0;
+@@ -3377,7 +3404,7 @@
+     if ( !level.initializing )
+     {
+         info = BG_GetVehicleInfo(infoIdx);
+-        weapIdx = G_GetWeaponIndexForName((char*)info->turretWeapon);
++        weapIdx = NexoTurretWeapon(info->turretWeapon);
+         if ( !IsItemRegistered(weapIdx) )
+         {
+             v3 = va("vehicle '%s' not precached", info->name);
+@@ -3999,7 +4026,7 @@
+         Scr_Error(v0, 0);
+     }
+     info = BG_GetVehicleInfo(infoIdx);
+-    G_GetWeaponIndexForName((char*)info->turretWeapon);
++    NexoTurretWeapon(info->turretWeapon);
+ }
+ 
+ void __cdecl GScr_GetVehicleTreadFXArray()
+diff --git a/src/cgame/cg_compass.cpp b/src/cgame/cg_compass.cpp
+--- a/src/cgame/cg_compass.cpp
++++ b/src/cgame/cg_compass.cpp
+@@ -1,4 +1,7 @@
+ #include "cg_compass.h"
++#include <qcommon/common.h>
++#include <qcommon/threads.h>
++#include <database/nexo_zone_catalog.h>
+ #include <qcommon/common.h>
+ #include <cgame_mp/cg_newDraw_mp.h>
+ #include <client_mp/cl_cgame_mp.h>
+@@ -3509,47 +3512,31 @@
+     if ( !G_ExitAfterToolComplete() )
+     {
+         memset(gridPointStatus, 0, sizeof(gridPointStatus));
+-        StringTable_GetAsset("mp/gridPointsTable.csv", (XAssetHeader *)&gridStringTable);
+-        if ( !gridStringTable
+-            && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\cgame\\cg_compass.cpp", 2260, 0, "%s", "gridStringTable") )
+-        {
+-            __debugbreak();
+-        }
++        // The grid is optional outside MP. A zone-zero string table is
++        // not a map grid. Keep the cleared state when switching modes.
++        const char *path = "mp/gridpointstable.csv";
++        if (NexoZoneAbsent(ASSET_TYPE_STRINGTABLE, path))
++            return;
++        StringTable_GetAsset(path, (XAssetHeader *)&gridStringTable);
++        if (!gridStringTable)
++            return;
+         mapname = Dvar_GetString("ui_mapname");
+         tableRow = StringTable_LookupRowNumForValue(gridStringTable, 0, mapname);
+-        if ( tableRow >= 0 )
+-        {
+-            tableCol = 1;
+-            col = 0;
+-            for ( gridPoint = StringTable_GetColumnValueForRow(gridStringTable, tableRow, 1);
+-                        strcmp(gridPoint, "");
+-                        gridPoint = StringTable_GetColumnValueForRow(gridStringTable, tableRow, tableCol) )
++        if (tableRow < 0)
++            return;
++        for (tableCol = 1; tableCol < gridStringTable->columnCount; ++tableCol)
++        {
++            gridPoint = StringTable_GetColumnValueForRow(gridStringTable, tableRow, tableCol);
++            if (!gridPoint || !gridPoint[0])
++                break;
++            row = gridPoint[0] - 'A';
++            col = gridPoint[1] - '1';
++            if ((unsigned)row >= 9 || (unsigned)col >= 9 || gridPoint[2])
+             {
+-                row = *gridPoint - 65;
+-                col = gridPoint[1] - 49;
+-                if ( row >= 9
+-                    && !Assert_MyHandler(
+-                                "C:\\projects_pc\\cod\\codsrc\\src\\cgame\\cg_compass.cpp",
+-                                2281,
+-                                0,
+-                                "%s",
+-                                "row < MAX_GRID_ROWS") )
+-                {
+-                    __debugbreak();
+-                }
+-                if ( col >= 9
+-                    && !Assert_MyHandler(
+-                                "C:\\projects_pc\\cod\\codsrc\\src\\cgame\\cg_compass.cpp",
+-                                2282,
+-                                0,
+-                                "%s",
+-                                "col < MAX_GRID_COLS") )
+-                {
+-                    __debugbreak();
+-                }
+-                gridPointStatus[row][col] = 1;
+-                ++tableCol;
++                Com_PrintWarning(14, "Invalid map grid cell in row %d column %d\n", tableRow, tableCol);
++                continue;
+             }
++            gridPointStatus[row][col] = 1;
+         }
+     }
+ }
+diff --git a/src/live/live_stats.cpp b/src/live/live_stats.cpp
+--- a/src/live/live_stats.cpp
++++ b/src/live/live_stats.cpp
+@@ -5148,7 +5148,7 @@
+             LiveStats_PresetigeStatsResetCmd,
+             &LiveStats_PresetigeStatsResetCmd_VAR);
+         ui_challengeSort = _Dvar_RegisterInt("ui_challengeSort", 3, 0, 4, 0, "Sort order for challenges");
+-        debugStats = _Dvar_RegisterBool("debugStats", 1, 0, "Print messages showing when persistent stats are set");
++        debugStats = _Dvar_RegisterBool("debugStats", 0, 0, "Print messages showing when persistent stats are set");
+         ui_numPersonalBests = _Dvar_RegisterInt(
+                                                         "ui_numPersonalBests",
+                                                         3,
+diff --git a/src/ui/ui_main.cpp b/src/ui/ui_main.cpp
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -18,6 +18,8 @@
+ #include <universal/com_stringtable.h>
+ #include <qcommon/common.h>
+ #include <database/db_registry.h>
++#include <qcommon/threads.h>
++#include <database/nexo_zone_catalog.h>
+ #include <gfx_d3d/r_font.h>
+ #include <universal/com_buildinfo.h>
+ #include <client_mp/cl_cgame_mp.h>
+@@ -1036,6 +1038,29 @@
+     uiInfo_s *uiInfo; // [esp+0h] [ebp-8h]
+     MenuList *menuList; // [esp+4h] [ebp-4h]
+ 
++    if (useFastFile->current.enabled && pszMenu && *pszMenu)
++    {
++        // A server menu name is not necessarily a standalone .menu file.
++        // Prefer a real packaged list (it can install dependencies). Otherwise
++        // bind the ordinary UI definition, never a zone-zero placeholder.
++        char list[260];
++        Com_sprintf(list, sizeof(list), SP_UI_DIR "scriptmenus/%s.menu", pszMenu);
++        if (NexoZoneAbsent(ASSET_TYPE_MENULIST, list))
++        {
++            auto *dc = &UI_GetInfo(localClientNum)->uiDC;
++            if (Menus_FindByName(dc, pszMenu))
++                return 1;
++            if (NexoZoneHasAsset(ASSET_TYPE_MENU, pszMenu))
++            {
++                auto *menu = DB_FindXAssetHeader(ASSET_TYPE_MENU, const_cast<char *>(pszMenu), true, -1).menu;
++                if (menu && menu->window.name && !I_stricmp(menu->window.name, pszMenu))
++                {
++                    UI_AddMenu(localClientNum, dc, menu, 1);
++                    return 1;
++                }
++            }
++        }
++    }
+     menuList = Load_ScriptMenuInternal(pszMenu, imageTrack);
+     if ( !menuList )
+         return 0;
+diff --git a/src/cgame_mp/cg_main_mp.cpp b/src/cgame_mp/cg_main_mp.cpp
+--- a/src/cgame_mp/cg_main_mp.cpp
++++ b/src/cgame_mp/cg_main_mp.cpp
+@@ -93,6 +93,7 @@
+ #include <cgame/cg_local.h>
+ #include <win32/win_main.h>
+ #include <database/nexo_zone_catalog.h>
++#include <universal/com_files.h>
+ 
+ const char *cg_thirdPersonModeNames[4] =
+ { "Free", "Fixed", "Locked", NULL };
+@@ -2596,6 +2597,23 @@
+         return 0;
+     if ( functions->count < functions->maxSize )
+     {
++#ifdef KISAK_SP
++        // Only these rows are optional in CScr_SetScriptAndLabel. Preserve
++        // their slots even when the zone does not ship the corresponding file.
++        if (inst == SCRIPTINSTANCE_CLIENT && (!fs_gameDirVar || !*fs_gameDirVar->current.string) &&
++            (!I_stricmp(filename, "clientscripts/_destructible") ||
++             !I_stricmp(filename, "clientscripts/_zombiemode") ||
++             !I_stricmp(filename, "clientscripts/_zombietron")))
++        {
++            char path[96];
++            Com_sprintf(path, sizeof(path), "%s.csc", filename);
++            if (NexoZoneAbsent(ASSET_TYPE_RAWFILE, path))
++            {
++                functions->address[functions->count++] = 0;
++                return 0;
++            }
++        }
++#endif
+         if ( Scr_LoadScript(inst, (char*)filename) )
+         {
+             func = Scr_GetFunctionHandle(inst, filename, label);
+@@ -2904,12 +2922,9 @@
+     CGScr_LoadScriptAndLabel(SCRIPTINSTANCE_CLIENT, "clientscripts/_callbacks", "sound_notify", functions);
+     // --- 0x00655725-0x00655745: EDI = "clientscripts/_zombietron" (0x009dab44) when the
+     //     `zombietron` dvar is set, else "clientscripts/_zombiemode" (0x009cc4d4).
+-    // TODO(SP): `zombietron` is registered in Com_InitDvars at 0x0082bcf0 with default 0 and
+-    // flags 0x40, so the DEFAULT path is _zombiemode; that is what is hardcoded here. Wire the
+-    // real branch up if/when a `zombietron` dvar is added to this reconstruction (it is not
+-    // registered anywhere in this tree today). Non-fatal either way: consumer row is
+-    // bEnforceExists=0 and neither .csc ships in the campaign zones.
+-    CGScr_LoadScriptAndLabel(SCRIPTINSTANCE_CLIENT, "clientscripts/_zombiemode", "zombie_eye_callback", functions);
++    CGScr_LoadScriptAndLabel(SCRIPTINSTANCE_CLIENT,
++        Dvar_GetBool("zombietron") ? "clientscripts/_zombietron" : "clientscripts/_zombiemode",
++        "zombie_eye_callback", functions);
+     // --- EDI back to "clientscripts/_callbacks" (set at 0x00655754) ------------------------
+     CGScr_LoadScriptAndLabel(
+         SCRIPTINSTANCE_CLIENT,
+@@ -3544,8 +3559,11 @@
+     }
+     if ( !com_sv_running->current.enabled )
+         Mantle_CreateAnims(Hunk_AllocXAnimClient);
++#ifndef KISAK_SP
++    // Campaign and Zombies register their actor trees from scripts.
+     if ( !com_sv_running->current.enabled )
+         Dog_CreateAnims(Hunk_AllocXAnimClient);
++#endif
+     VehAnim_Init();
+ 
+     iassert(bgs == 0);
+@@ -3914,8 +3932,15 @@
+             BG_SetShellShockParmsFromDvars(ShellshockParms);
+         }
+     }
+-    if (!BG_LoadShellShockDvars("hold_breath_mp"))
+-        Com_Error(ERR_DROP, "Couldn't find shock file [hold_breath_mp.shock]\n");
++    // code_post_gfx contains hold_breath.shock. The competitive
++    // variant only ships with MP. Keep the actual mode's vision/sound.
++#ifdef KISAK_SP
++    const char *breath = "hold_breath";
++#else
++    const char *breath = "hold_breath_mp";
++#endif
++    if (!BG_LoadShellShockDvars(breath))
++        Com_Error(ERR_DROP, "Couldn't find shock file [%s.shock]\n", breath);
+     BG_SetShellShockParmsFromDvars(&cgs->holdBreathParams);
+     cgMedia.fx = CG_RegisterImpactEffects(mapname);
+     if (!cgMedia.fx)
+@@ -4053,7 +4078,7 @@
+     // The non-NULL guard is retail's (0x0088F0A0) and this reconstruction lacked it.
+     String = Dvar_GetString("mapname");
+     v4 = va(SP_UI_DIR "hud_%s.txt", String);
+-    menuLista = UI_LoadMenus(v4, 7);
++    menuLista = NexoZoneAbsent(ASSET_TYPE_MENULIST, v4) ? nullptr : UI_LoadMenus(v4, 7);
+     if ( menuLista )
+         UI_AddMenuList(localClientNum, &cgDC[localClientNum], menuLista, 0);
+     // ui/vs_hud.txt when ui_gametype's string is "vs" (I_stricmp against 0x009B04D4 at 0x0088F0C5).
+diff --git a/src/game_mp/g_scr_main_mp.cpp b/src/game_mp/g_scr_main_mp.cpp
+--- a/src/game_mp/g_scr_main_mp.cpp
++++ b/src/game_mp/g_scr_main_mp.cpp
+@@ -2,6 +2,8 @@
+ #include <client/bo1_lan.h>
+ #endif
+ #include <bgame/bg_unlock_policy.h>
++#include <database/nexo_zone_catalog.h>
++#include <universal/com_files.h>
+ #include "g_checkpoint_sp.h"
+ #include <cgame/cg_spawn.h>
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+@@ -348,10 +350,15 @@
+     // does and is not the bug; something else is meant to populate it before a level load, and
+     // nothing in this tree does. Until then this load can only ever miss -- which is the same
+     // outcome the old g_gametype spelling had, so this is not a regression.
+-    if ( ui_gametype )
++    if (ui_gametype && *ui_gametype->current.string)
+     {
+         Com_sprintf(filename, 0x40u, GSCR_GAMETYPE_DIR "%s", ui_gametype->current.string);
+-        g_scr_data.gametype.main = GScr_LoadScriptAndLabel(SCRIPTINSTANCE_SERVER, filename, "init", 0);
++        char path[72];
++        Com_sprintf(path, sizeof(path), "%s.gsc", filename);
++        const bool optionalAbsent = (!fs_gameDirVar || !*fs_gameDirVar->current.string) &&
++            NexoZoneAbsent(ASSET_TYPE_RAWFILE, path);
++        g_scr_data.gametype.main = optionalAbsent ? 0 :
++            GScr_LoadScriptAndLabel(SCRIPTINSTANCE_SERVER, filename, "init", 0);
+     }
+     else
+     {
+diff --git a/src/database/nexo_zone_catalog.h b/src/database/nexo_zone_catalog.h
+--- a/src/database/nexo_zone_catalog.h
++++ b/src/database/nexo_zone_catalog.h
+@@ -1,4 +1,6 @@
+ #pragma once
++#include <qcommon/common.h>
++#include <qcommon/threads.h>
+ #include <database/db_registry.h>
+ 
+ // Snapshot of an already linked zone. Only for optional catalog entries after
+@@ -16,3 +18,13 @@
+     Sys_LeaveCriticalSection(CRITSECT_DBHASH);
+     return present;
+ }
++
++// When the loader is still linking, let the consumer's normal wait path
++// decide. Recheck after the event because a worker may have linked the
++// resource between the first lookup and completion. No cached pointers.
++inline bool NexoZoneAbsent(XAssetType type, const char *name)
++{
++    return useFastFile && useFastFile->current.enabled &&
++        !NexoZoneHasAsset(type, name) && Sys_IsDatabaseReady2() &&
++        !NexoZoneHasAsset(type, name);
++}
+diff --git a/src/gfx_d3d/r_image.cpp b/src/gfx_d3d/r_image.cpp
+--- a/src/gfx_d3d/r_image.cpp
++++ b/src/gfx_d3d/r_image.cpp
+@@ -1,4 +1,5 @@
+ #include "r_image.h"
++#include <database/nexo_zone_catalog.h>
+ #include <universal/com_memory.h>
+ #ifdef KISAK_64BIT
+ #include <database/db_kbz.h>
+@@ -1349,6 +1350,56 @@
+     return result;
+ }
+ 
++// These one-texel code textures are generated by the loose-file path,
++// but are not shipped by every PC fastfile. Keep them outside the asset
++// pool. A managed texture survives Reset and is released at renderer teardown.
++static GfxImage codeTexels[2]{};
++void BO1_ReleaseCodeTexels()
++{
++    for (auto &image : codeTexels)
++    {
++        if (image.texture.map)
++            image.texture.map->Release();
++        image = {};
++    }
++}
++
++static GfxImage *Image_RegisterCodeTexel(char *name, unsigned index)
++{
++    if (!useFastFile->current.enabled || NexoZoneHasAsset(ASSET_TYPE_IMAGE, name))
++        return Image_Register(name, 1u, 0);
++    auto &image = codeTexels[index];
++    if (image.texture.map)
++        return &image;
++    // Match Image_LoadG16R16 and Image_LoadR5G6B5. CreateTexture can fail
++    // on older drivers. Never leave a partially initialized texture bound.
++    const D3DFORMAT format = index ? D3DFMT_R5G6B5 : D3DFMT_G16R16;
++    const unsigned data = index ? 16392u : 0x3f800000u;
++    IDirect3DTexture9 *texture = nullptr;
++    if (dx.device && r_loadForRenderer->current.enabled && Sys_CanCreateDeviceResourcesInline() &&
++        SUCCEEDED(dx.device->CreateTexture(1, 1, 1, 0, format, D3DPOOL_MANAGED, &texture, nullptr)))
++    {
++        D3DLOCKED_RECT bits{};
++        if (SUCCEEDED(texture->LockRect(0, &bits, nullptr, 0)))
++        {
++            memcpy(bits.pBits, &data, index ? 2 : 4);
++            if (SUCCEEDED(texture->UnlockRect(0)))
++            {
++                image.name = name;
++                image.mapType = 3;
++                image.semantic = image.category = 1;
++                image.width = image.height = image.depth = image.levelCount = 1;
++                image.noPicmip = true;
++                image.texture.map = texture;
++                return &image;
++            }
++        }
++        texture->Release();
++    }
++    Com_PrintWarning(8, "Code texture %s unavailable on this device, using native fallback.\n", name);
++    return Image_Register(name, 1u, 0);
++}
++
+ GfxImage *R_InitCodeImages()
+ {
+     GfxImage *result; // eax
+@@ -1371,13 +1422,13 @@
+     {
+         __debugbreak();
+     }
+-    rgp.g16r16Image = Image_Register("$g16r16", 1u, 0);
++    rgp.g16r16Image = Image_RegisterCodeTexel("$g16r16", 0);
+     if ( !rgp.g16r16Image
+         && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_image.cpp", 1520, 1, "%s", "rgp.g16r16Image") )
+     {
+         __debugbreak();
+     }
+-    rgp.r5g6b5Image = Image_Register("$r5g6b5", 1u, 0);
++    rgp.r5g6b5Image = Image_RegisterCodeTexel("$r5g6b5", 1);
+     if ( !rgp.r5g6b5Image
+         && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_image.cpp", 1523, 1, "%s", "rgp.r5g6b5Image") )
+     {
+@@ -1411,7 +1462,10 @@
+     {
+         __debugbreak();
+     }
+-    rgp.blackTransparentImage = Image_Register("$blacktransparent", 1u, 0);
++    // Both built-in names use Image_LoadBlackTransparent.
++    rgp.blackTransparentImage = useFastFile->current.enabled && rgp.blankImage &&
++        !NexoZoneHasAsset(ASSET_TYPE_IMAGE, "$blacktransparent") ?
++        rgp.blankImage : Image_Register("$blacktransparent", 1u, 0);
+     if ( !rgp.blackTransparentImage
+         && !Assert_MyHandler(
+                     "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_image.cpp",
+diff --git a/src/gfx_d3d/r_init.cpp b/src/gfx_d3d/r_init.cpp
+--- a/src/gfx_d3d/r_init.cpp
++++ b/src/gfx_d3d/r_init.cpp
+@@ -205,8 +205,9 @@
+ namespace {
+     IDXGIOutput *localOutput;
+     bool desktopSync;
+-    volatile LONG outputDirty;
++    volatile LONG outputDirty, completedBlank;
+     void releaseOutput() {
++        InterlockedExchange(&completedBlank, 0);
+         if (localOutput) localOutput->Release();
+         localOutput=nullptr;
+     }
+@@ -233,10 +234,24 @@
+     }
+ }
+ void BO1_RefreshOutput() { InterlockedExchange(&outputDirty,1); }
++bool BO1_ConsumeVBlank() {
++    return InterlockedExchange(&completedBlank, 0) != 0;
++}
+ bool BO1_WaitDisplay() {
+     if (!desktopSync) return false;
+     if (outputDirty && InterlockedExchange(&outputDirty,0)) selectOutput(dx.windows[0].hwnd);
+-    if (localOutput && SUCCEEDED(localOutput->WaitForVBlank())) return true;
++    if (localOutput) {
++        LARGE_INTEGER begin, end, hz;
++        QueryPerformanceCounter(&begin);
++        if (SUCCEEDED(localOutput->WaitForVBlank())) {
++            QueryPerformanceCounter(&end);
++            QueryPerformanceFrequency(&hz);
++            // Some remote/virtual drivers report success without waiting.
++            if ((end.QuadPart-begin.QuadPart)*1000 >= hz.QuadPart)
++                InterlockedExchange(&completedBlank, 1);
++            return true;
++        }
++    }
+     releaseOutput();
+     return SUCCEEDED(DwmFlush());
+ }
+@@ -1967,6 +1982,8 @@
+         R_ShutdownLightDefs();
+         R_ShutdownWorld();
+         R_ShutdownModels();
++        extern void BO1_ReleaseCodeTexels();
++        BO1_ReleaseCodeTexels();
+         if ( !useFastFile->current.enabled )
+         {
+             R_ShutdownLoadWater();
+diff --git a/src/qcommon/common.cpp b/src/qcommon/common.cpp
+--- a/src/qcommon/common.cpp
++++ b/src/qcommon/common.cpp
+@@ -3711,6 +3711,13 @@
+     Com_EventLoop();
+     const auto start=clock.read();
+     auto now=start;
++    // A completed wait on the selected desktop output already paced this
++    // frame. Consume it once, without banking time for a later burst. Keep
++    // software pacing for menus, load caps, failed waits and inactive views.
++    extern bool BO1_ConsumeVBlank();
++    if (BO1_ConsumeVBlank() && synchronized && rate > 0 && rate == BO1_DisplayHz() &&
++        bo1flow::active.load(std::memory_order_relaxed) && !BO1_LoadingMode())
++        localCadence = {};
+     for(;;) {
+         const auto remaining=localCadence.remaining(now,clock.hz,rate,synchronized);
+         const unsigned ms=clock.millis(now);

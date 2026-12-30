@@ -1,0 +1,18 @@
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1,5 +1,6 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <win32/bo1_languages.h>
++#include "bo1_menu_fit.h"
+ #include <win32/win_content.h>
+ #endif
+ #include <bgame/bg_unlock_policy.h>
+@@ -1117,6 +1118,7 @@
+     if (!scenario) return;
+ #ifdef BO1_LOCAL_MODULES
+     if (!BO1_DisplayReady()) return;
++#include "bo1_menu_catalog_qa.inl"
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
+     if(std::getenv("NEXO_QA_POV")){
+         static bool queued=false,done=false;

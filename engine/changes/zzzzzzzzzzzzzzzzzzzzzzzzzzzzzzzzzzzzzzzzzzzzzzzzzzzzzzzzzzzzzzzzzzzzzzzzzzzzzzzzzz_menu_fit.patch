@@ -1,0 +1,218 @@
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -1,5 +1,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <win32/bo1_languages.h>
++#include <win32/native4_qa.h>
++#include "bo1_menu_fit.h"
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
+@@ -11274,11 +11276,18 @@
+         textPtr = UI_SafeTranslateString(textPtr + 1);
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+-    // Literal settings labels can bypass the localized string table.
+-    // Do not translate editable fields, player names, dvar values or subtitles.
+-    if(!cinematic && textPtr && textDefPtr && (item->type==3 || (textDefPtr->text && !item->dvar)) &&
+-       item->parent && item->parent->window.name &&
+-       (bo1action::compact(item) || !I_strnicmp(item->parent->window.name,"options",7)))
++    // Resolve only authored menu text. A dvar, player alias, input field
++    // or expression may contain the same English word as a UI action.
++    const char *menuName=item->parent?item->parent->window.name:nullptr;
++    const bool label=menuName && textDefPtr->text && !item->dvar &&
++                     !textDefPtr->textExpData && (item->type==1 || item->type==3);
++    const bool menuRow=menuName && I_strnicmp(menuName,"hud",3) &&
++                       I_strnicmp(menuName,"scoreboard",10) &&
++                       I_strnicmp(menuName,"cinematic",9);
++    // Item_Multi_Paint sets text to the authored dvarList label, not the
++    // backing dvar string. Only translate that label, never free user text.
++    const bool choice=item->dataType==10 && item->type==10 && !textDefPtr->textExpData;
++    if(!cinematic && menuRow && (label || choice) && textPtr && textPtr==textDefPtr->text && *textPtr!='@')
+         textPtr=const_cast<char *>(LocalLanguage::menu(textPtr));
+     if(cinematic){
+         if(!textPtr || !I_stricmp(textPtr,"cinematicsubtitle") || !I_stricmp(textPtr,"NOT USING CINEMATIC_SUBTITLES"))return;
+@@ -11362,47 +11371,99 @@
+         }
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+-        // Native one-line option rows can share a panel with another field.
+-        // Use the authored anchor and leave room for both selector arrows.
+-        // Do not change nameplates, input fields, HUD, movies or wrapped text.
+-        const auto &bounds=item->window.rect;
++        auto bounds=item->window.rect;
+         const bool selector=item->type==10 || item->type==11;
+-        const bool bounded=dc->contextIndex==0 && !cinematic && !item->window.rotation && bounds.w>=24 && bounds.h>=9 &&
+-            (item->window.staticFlags&0x800000)==0 && !strchr(textPtr,'\n') &&
+-            item->parent && item->parent->window.name &&
+-            ((textDefPtr->text && textDefPtr->text[0]=='@' &&
+-              (item->type==1 || item->type==3) && (item->window.style || item->window.border)) ||
+-             ((!I_strnicmp(item->parent->window.name,"options",7) ||
+-               !I_strnicmp(item->parent->window.name,"basictraining_settings",22)) &&
+-              (selector || item->type==1 || item->type==3))) &&
+-            fabsf(textDefPtr->textalignx)<bounds.w*.65f;
++        const bool setting=menuName && (!I_strnicmp(menuName,"options",7) ||
++                                  !I_strnicmp(menuName,"basictraining_settings",22));
++        const bool lobby=menuRow && (!I_strnicmp(menuName,"menu_xboxlive",13) ||
++            !I_strnicmp(menuName,"custom_",7) || !I_stricmp(menuName,"server_settings"));
++        const bool rulesPanel=menuRow && (!I_strnicmp(menuName,"custom_settings_",16) ||
++            !I_stricmp(menuName,"popup_respawn_settings") || !I_stricmp(menuName,"popup_lives_and_health_settings") ||
++            !I_stricmp(menuName,"popup_team_settings") || !I_stricmp(menuName,"popup_ffa_spectate_settings"));
++        // A focused option has a white highlight shared by the caption and value.
++        // Set the ink for both the text and native arrows, preserving fade alpha.
++        if(rulesPanel && selector && Window_HasFocus(dc->contextIndex,&item->window))
++            color[0]=color[1]=color[2]=0.f;
++        // In the rules editor the label and value may share one full-width
++        // window. Recover the divider from the value anchor, not the locale.
++        // Only partition matching geometry. Never change the hit rectangle.
++        float indent=fabsf(textDefPtr->textalignx);
++        if((lobby || setting || rulesPanel) && bounds.w>=120 && bounds.h>=9 && bounds.h<=28 &&
++           (textDefPtr->textAlignMode&3)==0){
++            float divider=0;
++            if(selector && indent>bounds.w*.5f && indent<bounds.w)
++                divider=indent;
++            else if(item->type==1 && indent<bounds.w*.5f){
++                for(int i=0;i<item->parent->itemCount;++i){
++                    auto *peer=item->parent->items[i];
++                    if(!peer || (peer->type!=10 && peer->type!=11 && peer->type!=7))continue;
++                    const auto &r=peer->window.rectClient;
++                    const auto &own=item->window.rectClient;
++                    if(r.x!=own.x || r.y!=own.y || r.w!=own.w || r.h!=own.h)continue;
++                    const auto *value=Item_GetTextDef(peer);
++                    if(value && !(value->textAlignMode&3) && value->textalignx>bounds.w*.5f &&
++                        value->textalignx<bounds.w){divider=value->textalignx;break;}
++                }
++            }
++            if(divider>0){
++                // Leave space for the left arrow and the column gutter.
++                const float cut=divider-bounds.h-3.f;
++                if(selector){
++                    bounds.x+=cut;
++                    bounds.w-=cut;
++                    indent=0;
++                }else bounds.w=cut;
++            }
++        }
++        const bool status=menuRow && !subtitle && NexoMenuFit::statusRow(menuName,item->type,bounds.w,bounds.h);
++        const bool bounded=menuRow && !cinematic && !item->window.rotation &&
++            bounds.w>=24 && bounds.h>=9 && (status || !(item->window.staticFlags&0x800000)) &&
++            !strchr(textPtr,'\n') && !strchr(textPtr,'\r') &&
++            (selector || item->type==9 || item->type==3 ||
++             (item->type==1 && (status || lobby || setting || rulesPanel || item->window.border || item->window.style ||
++                (label && (*textDefPtr->text=='@' || textDefPtr->text!=textPtr)) ||
++                !I_stricmp(menuName,"main_text") || !I_stricmp(menuName,"live_flyout") ||
++                !I_stricmp(menuName,"menu_xboxlive")))) &&
++            indent<bounds.w;
+         const float authoredScale=textDefPtr->textscale;
++        float edge=0;
+         if(bounded){
+-            for(int pass=0;pass<5;++pass){
+-                Font_s *face=Item_GetFont(dc->contextIndex,item);
+-                if(!face)break;
+-                const float scale=textDefPtr->textscale;
+-                const float margin=(std::max)(3.f,item->window.borderSize+2.f);
+-                const float reserve=selector?float(UI_TextHeight(face,scale)):0.f;
+-                const float left=(std::max)(reserve+margin,fabsf(textDefPtr->textalignx));
+-                const float space=bounds.w-left-reserve-margin;
+-                const float width=float(UI_TextWidth(textPtr,0,face,scale));
+-                if(width<=space || width<=0)break;
+-                if(bounds.w<=margin*2+2.f)break;
+-                const float factor=(bounds.w-2.f*margin-1.f)/
+-                    (width+reserve+(std::max)(reserve,left-margin));
+-                textDefPtr->textscale*=(std::clamp)(factor,.45f,.99f);
+-            }
+-            textDefPtr->textRect[0].w=0;
++            const auto result=NexoMenuFit::fit(bounds.w,bounds.h,item->window.borderSize,
++                authoredScale,selector,indent,[&](float scale)->NexoMenuFit::Metrics{
++                    textDefPtr->textscale=scale;
++                    Font_s *face=Item_GetFont(dc->contextIndex,item);
++                    if(!face)return {0,0};
++                    return {float(UI_TextWidth(textPtr,0,face,scale)),float(UI_TextHeight(face,scale))};
++                });
++            textDefPtr->textscale=result.scale;
++            edge=result.pad;
++            textDefPtr->textRect[dc->contextIndex].w=0;
+         }
+ #endif
+         Item_SetTextExtents(dc->contextIndex, item, textPtr);
+ #ifdef BO1_LOCAL_MODULES
+-        if(bounded){
+-            auto &b=textDefPtr->textRect[0];
+-            const float edge=(selector?b.h:0.f)+(std::max)(3.f,item->window.borderSize+2.f);
+-            if(b.w+edge*2.f<=bounds.w)
+-                b.x=(std::clamp)(b.x,bounds.x+edge,bounds.x+bounds.w-edge-b.w);
++        if(bounded && edge>0){
++            auto &b=textDefPtr->textRect[dc->contextIndex];
++            b.x=NexoMenuFit::anchor(b.x,b.w,bounds.x,bounds.w,edge);
++            if(N4_BackgroundTest() && std::getenv("NEXO_QA_MENU_BOUNDS")){
++                static int samples=0,shrunk=0,failed=0;
++                if(textDefPtr->textscale<authoredScale)++shrunk;
++                if(b.x<bounds.x+edge-.01f || b.x+b.w>bounds.x+bounds.w-edge+.01f || b.h>bounds.h+.01f){
++                    if(++failed<=10)BO1_Trace(va("Menu overflow %s type=%d box=%.1f x %.1f text=%.1f x %.1f",
++                        menuName,int(item->type),bounds.w,bounds.h,b.w,b.h));
++                }
++                if(menuName && !I_stricmp(menuName,"live_flyout") && item->type==3){
++                    static const itemDef_s *checked[16];static int count=0;
++                    int n=0;while(n<count && checked[n]!=item)++n;
++                    if(n==count && count<16){
++                        checked[count++]=item;
++                        BO1_Trace(va("Play row %s width=%.1f available=%.1f inset=%.1f",
++                            item->window.name?item->window.name:"-",b.w,bounds.x+bounds.w-edge-b.x,b.x-bounds.x));
++                    }
++                }
++                if(++samples==1 || samples%500==0)
++                    BO1_Trace(va("Menu bounds samples=%d resized=%d overflow=%d",samples,shrunk,failed));
++            }
+         }
+ #endif
+ #ifdef KISAK_SP
+@@ -12617,16 +12678,46 @@
+             color.vector[2] = listPtr->elementHighlightColor[2];
+         }
+         languageMultiplier = Item_ListBox_LanguageScale(language, (int)listPtr->special, col);
++        float listScale=textDefPtr->textscale*languageMultiplier;
++        float listX=float(x+xadj)+textDefPtr->textalignx;
++#ifdef BO1_LOCAL_MODULES
++        // The feeder supplies resolved text, independently of Item_Text_Paint.
++        // A column can be wider than the visible list. Use their intersection
++        // and leave the original click target and cursor position intact.
++        const float remain=rect->x+rect->w-x;
++        const float span=w>0 && w<remain?w:remain;
++        if(font && span>=24 && h>=9 && fabsf(textDefPtr->textalignx)<span &&
++           !strchr(text,'\n') && !strchr(text,'\r') && !item->window.rotation){
++            const float indent=fabsf(textDefPtr->textalignx);
++            const auto fit=NexoMenuFit::fit(span,h,0,listScale,false,indent,
++                [&](float scale)->NexoMenuFit::Metrics{
++                    return {float(UI_TextWidth(text,maxChars,font,scale)),float(UI_TextHeight(font,scale))};
++                });
++            if(fit.pad>0){
++                listScale=fit.scale;
++                const float width=float(UI_TextWidth(text,maxChars,font,listScale));
++                listX=NexoMenuFit::anchor(float(x+Item_GetTextAlignAdj(halignment,span,width))+
++                    textDefPtr->textalignx,width,x,span,fit.pad);
++                if(N4_BackgroundTest() && std::getenv("NEXO_QA_MENU_BOUNDS")){
++                    static int samples=0,failed=0;
++                    if(listX<x+fit.pad-.01f || listX+width>x+span-fit.pad+.01f ||
++                       UI_TextHeight(font,listScale)>h+.01f)++failed;
++                    if(++samples==1 || samples%500==0)
++                        BO1_Trace(va("List bounds samples=%d overflow=%d",samples,failed));
++                }
++            }
++        }
++#endif
+         UI_DrawText(
+             scrPlace,
+             (char *)text,
+             maxChars,
+             font,
+-            (float)(x + xadj) + textDefPtr->textalignx,
++            listX,
+             (float)(y + h) + textDefPtr->textaligny,
+             rect->horzAlign,
+             rect->vertAlign,
+-            textDefPtr->textscale * languageMultiplier,
++            listScale,
+             &color.value,
+             textDefPtr->textStyle);
+     }

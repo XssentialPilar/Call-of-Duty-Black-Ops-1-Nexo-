@@ -1,0 +1,26 @@
+diff --git a/src/live/live_storage.cpp b/src/live/live_storage.cpp
+--- a/src/live/live_storage.cpp
++++ b/src/live/live_storage.cpp
+@@ -165,8 +165,7 @@
+ static LocalStats::Journal<STATS_BUFFER_SIZE> s_matchStats;
+ void BO1_StageRemote(const unsigned char *data,unsigned offset,unsigned bits){
+     if(offset<320)return;
+-    s_matchStats.push(false,offset,bits,data);
+-    s_matchStats.push(true,offset,bits,data);
++    s_matchStats.pushBoth(offset,bits,data);
+ }
+ bool BO1_RewardPending(){return s_matchStats.pending();}
+ void BO1_StageStat(const ddlState_t *s,const char *src){
+@@ -175,9 +174,10 @@
+        s->absoluteOffset>=STATS_BUFFER_SIZE*8-320)return;
+     const unsigned bits=m->size/m->arraySize;
+     // UI reads NORMAL for challenge tiers and purchases, GLOBAL for rank.
+-    s_matchStats.push(false,320+s->absoluteOffset,bits,(const unsigned char*)src);
+     if(m->permission==2)
+-        s_matchStats.push(true,320+s->absoluteOffset,bits,(const unsigned char*)src);
++        s_matchStats.pushBoth(320+s->absoluteOffset,bits,(const unsigned char*)src);
++    else
++        s_matchStats.push(false,320+s->absoluteOffset,bits,(const unsigned char*)src);
+ }
+ #endif
+ 

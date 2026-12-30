@@ -29,7 +29,7 @@ struct Layout {
         else if(*value)text(edge-9,y(i)+15,value,144,.30f,hot,0,true,hot?1.f:.86f);
     }
     void finish(const char *hint,bool edit=false,bool save=false,bool forget=false) const {
-        text(-edge,y(rows)+20,hint,edge*2,.293f);
+        Party::drawHomeHelp(-edge,y(rows)+20,hint,int(edge*2),true);
         box(-edge,footer()-17,edge*2,1,.2f,1);
         char a[12]="Enter",b[12]="Esc",x[12]="F5",yKey[12]="F2";
         int p=bo1pad::host();

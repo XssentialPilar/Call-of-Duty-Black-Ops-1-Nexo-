@@ -2,7 +2,7 @@
 
 # Set up your controllers
 
-[Guía en español](guia-1.4.0.md#elegir-mando-y-teclado) · [Layout screenshots](gallery.md#controllers) · [Earlier controller tests](validation-1.3.0.md#controllers)
+[Guía en español](guia-1.4.1.md#elegir-mando-y-teclado) · [Layout screenshots](gallery.md#controllers) · [Earlier controller tests](validation-1.3.0.md#controllers)
 
 ## First connection
 
@@ -34,7 +34,7 @@
 
 A manual selection only changes prompts. Change the action bindings in **Gamepad**. After enabling motion aiming, close the guide and hold the left trigger in a match. Motion, rear controls, touchpads, vibration and lights depend on the reports the device and its driver provide. A diagram alone cannot confirm that those inputs are available.
 
-[![Xbox 360 guide with the four brands and Button HUD row](media/v1312/controller-layout.png)](gallery.md#controllers)
+[![Xbox 360 guide in Spanish with four controller brands and button assignments](media/v141/controller-layout.png)](gallery.md#controllers)
 
 ## If a controller looks wrong
 

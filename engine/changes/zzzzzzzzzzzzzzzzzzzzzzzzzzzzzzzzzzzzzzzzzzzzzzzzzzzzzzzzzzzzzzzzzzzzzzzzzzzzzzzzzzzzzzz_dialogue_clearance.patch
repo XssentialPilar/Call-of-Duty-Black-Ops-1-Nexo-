@@ -1,0 +1,71 @@
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -8573,4 +8573,17 @@
+ }
+ 
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++static bool BO1_CalibrationActive(UiContext *dc)
++{
++    if(NexoMenuProbe::safeArea())return true;
++    for(int i=dc->openMenuCount-1;i>=0;--i){
++        auto *m=dc->menuStack[i].menu;
++        if(m && m->window.name && !I_stricmp(m->window.name,"first_time_safe_area_adjust") &&
++           Window_IsVisible(dc->contextIndex,&m->window))return true;
++    }
++    return false;
++}
++#endif
++
+ void __cdecl UI_DrawWrappedText(
+                 const ScreenPlacement *scrPlace,
+@@ -8670,13 +8683,5 @@
+         // Calibration uses point anchors at +100, +130 and +150. A cue
+         // from the background movie otherwise crosses both resize prompts.
+-        auto &context=UI_GetInfo(0)->uiDC;
+-        bool calibration=NexoMenuProbe::safeArea();
+-        for(int i=context.openMenuCount-1;i>=0 && !calibration;--i){
+-            auto *m=context.menuStack[i].menu;
+-            calibration=m && m->window.name &&
+-                !I_stricmp(m->window.name,"first_time_safe_area_adjust") &&
+-                Window_IsVisible(context.contextIndex,&m->window);
+-        }
+-        if(calibration){
++        if(BO1_CalibrationActive(&UI_GetInfo(0)->uiDC)){
+             const float limit=base+size*.44f;
+             if(limit<bottom)bottom=limit;
+@@ -11198,8 +11203,4 @@
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
+         videoText=NexoMovie::now();
+-        // Isolated visual regression only. Render a real, two-line localized
+-        // cue while the controls are on screen, independent of movie timing.
+-        if(NexoMenuProbe::safeArea() && NexoMenuProbe::subtitle>=0)
+-            videoText=LocalLanguage::lookup("VIDSUBTITLES_ZOMBIE_THEATER_A_VIDEO13",true);
+         if(videoText && N4_BackgroundTest() && std::getenv("NEXO_QA_MOVIE_BOUNDS")){
+             static constexpr const char *cases[]={"VIDSUBTITLES_REBIRTH_A_VIDEO11",
+@@ -13241,9 +13242,24 @@
+         rect = Window_GetRect(&item->window);
+         font = Item_GetFont(dc->contextIndex, item);
++        int messageY=(int)rect->y;
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++        // Frontend dialogue uses channel 4 (window 2), independently of
++        // the cinematic text renderer. Move the complete group, not just
++        // the current line. Keep long lines above the side arrows at 50%.
++        if(gameMsgPtr->gameMsgWindowIndex==2 && BO1_CalibrationActive(dc)){
++            const auto *placement=&scrPlaceView[dc->contextIndex];
++            const float limit=placement->realViewportBase[1]+placement->realViewportSize[1]*.44f;
++            const float y=ScrPlace_ApplyYinverse(placement,limit,rect->vertAlign);
++            if(y<messageY)messageY=(int)floorf(y);
++            if(NexoMenuProbe::safeArea() && NexoMenuProbe::frames==2)
++                BO1_Trace(va("Probe dialogue %d from=%d to=%d",NexoMenuProbe::locales[NexoMenuProbe::locale],
++                             int(rect->y),messageY));
++        }
++#endif
+         Con_DrawGameMessageWindow(
+             localClientNum,
+             gameMsgPtr->gameMsgWindowIndex,
+             (int)rect->x,
+-            (int)rect->y,
++            messageY,
+             rect->horzAlign,
+             rect->vertAlign,

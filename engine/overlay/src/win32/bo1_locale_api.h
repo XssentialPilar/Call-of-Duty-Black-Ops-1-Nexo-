@@ -5,7 +5,7 @@
 // the exact private provider it built against. No over-the-wire types, calls
 // into game code on worker threads, or STL object ownership across CRTs.
 namespace NexoLocale {
-constexpr std::uint32_t version=0x01400006u;
+constexpr std::uint32_t version=0x01400007u;
 using Sink=int (__cdecl *)(void *,const char *key,const char *value);
 struct Provider {
     std::uint32_t abi,bytes;
@@ -28,12 +28,15 @@ struct Provider {
                                     unsigned char *data,unsigned capacity);
     int (__cdecl *verified)();
     void (__cdecl *shutdown)();
+    // One bit per verified LocalLanguage slot for this track (not pack
+    // columns). Returns -1 when no Windows preference can be satisfied.
+    int (__cdecl *preferred)(unsigned selectable);
 };
 using Connect=const Provider *(__cdecl *)(std::uint32_t);
 inline const Provider *service=nullptr;
 inline bool accept(const Provider *api){
     return api && api->abi==version && api->bytes==sizeof(Provider) &&
         api->manifest && api->refresh && api->available && api->extensions && api->text &&
-        api->subtitleMask && api->subtitle && api->readZone && api->visit && api->inspect && api->maps && api->voiceMask && api->hasVoice && api->streamVoice && api->verified && api->shutdown;
+        api->subtitleMask && api->subtitle && api->readZone && api->visit && api->inspect && api->maps && api->voiceMask && api->hasVoice && api->streamVoice && api->verified && api->shutdown && api->preferred;
 }
 }

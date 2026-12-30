@@ -1,0 +1,183 @@
+diff --git a/src/bgame/bg_slidemove.cpp b/src/bgame/bg_slidemove.cpp
+--- a/src/bgame/bg_slidemove.cpp
++++ b/src/bgame/bg_slidemove.cpp
+@@ -149,7 +149,7 @@
+ void BG_ClearServerGjkccInfo_SP()
+ {
+     g_gjkcc_info_server_database.Lock();
+-    generic_avl_map_destroy_all_SP(&g_gjkcc_info_server_database.m_map,
++    generic_avl_map_destroy_all(&g_gjkcc_info_server_database.m_map,
+         BG_DestroyGjkccInfoForMap_SP);
+     g_gjkcc_info_server_database.m_gcci_count = 0;
+     g_gjkcc_info_server_database.Unlock();
+diff --git a/src/cgame_mp/cg_ents_mp.cpp b/src/cgame_mp/cg_ents_mp.cpp
+--- a/src/cgame_mp/cg_ents_mp.cpp
++++ b/src/cgame_mp/cg_ents_mp.cpp
+@@ -1949,11 +1949,13 @@
+     PROF_SCOPED("add packet ents");
+ 
+     cgs = CG_GetLocalClientStaticGlobals(localClientNum);
+-    contextKey = cgs[1].processedSnapshotNum;
+-    cgs[1].processedSnapshotNum = LOBYTE(cgs[1].processedSnapshotNum) == 0;
++    // The dependency pass belongs to this view. cgs already points at
++    // localClientNum, so indexing the next slot would corrupt another view
++    // or run off the allocation on the last one.
++    contextKey = cgs->entUpdateToggleContextKey;
++    cgs->entUpdateToggleContextKey = !contextKey;
+     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+     cgameGlob->rumbleScale = 0.0f;
+-    numEntities = cgameGlob->nextSnap->numEntities;
+     numEntities = cgameGlob->nextSnap->numEntities;
+     if (numEntities)
+         _mm_prefetch((const char *)&CG_GetEntity(localClientNum, cgameGlob->nextSnap->entities[0].number)->nextState, 1);
+diff --git a/src/cgame_mp/cg_servercmds_mp.cpp b/src/cgame_mp/cg_servercmds_mp.cpp
+--- a/src/cgame_mp/cg_servercmds_mp.cpp
++++ b/src/cgame_mp/cg_servercmds_mp.cpp
+@@ -205,6 +205,13 @@
+     v4 = Info_ValueForKey(info, "sv_ranked");
+     v5 = atoi(v4);
+     IsServerRanked = SV_IsServerRanked(v5);
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_MP)
++    // A local POV replay reuses serverinfo for map/teams, but has no live
++    // session. Recorded training/private flags require onlinegame and must
++    // never change the viewer's matchmaking state.
++    if (clientConnections && clientConnections[localClientNum].demoplaying)
++        return;
++#endif
+     Dvar_SetBoolByName("ui_ranked", IsServerRanked);
+     v7 = Info_ValueForKey(info, "xblive_privatematch");
+     v8 = atoi(v7);
+diff --git a/src/game/g_mover.cpp b/src/game/g_mover.cpp
+--- a/src/game/g_mover.cpp
++++ b/src/game/g_mover.cpp
+@@ -27,8 +27,8 @@
+ #ifdef KISAK_SP
+ #include <game_mp/g_scr_main_mp.h>
+ #include <bgame/bg_perks.h>
++#endif
+ #include <physics/phys_collision.h>
+-#endif
+ 
+ const char *hintStrings[8] =
+ {
+@@ -73,17 +73,15 @@
+     return mi;
+ }
+ 
+-#ifdef KISAK_SP
+-static void __cdecl G_DestroyMoverInfoForMap_SP(void *data)
++static void __cdecl G_DestroyMoverInfoForMap(void *data)
+ {
+     g_mover_info_allocator.free(static_cast<mover_info_t *>(data));
+ }
+ 
+-void G_ClearMoverInfo_SP()
+-{
+-    generic_avl_map_destroy_all_SP(&g_mover_info_map, G_DestroyMoverInfoForMap_SP);
+-}
+-#endif
++void G_ClearMoverInfo()
++{
++    generic_avl_map_destroy_all(&g_mover_info_map, G_DestroyMoverInfoForMap);
++}
+ 
+ bool __cdecl entity_is_a_mover(int entnum)
+ {
+@@ -879,12 +877,10 @@
+                 mover_info = create_mover_info(ent);
+             BG_EvaluateTrajectory(&ent->s.lerp.pos, level.time, origin);
+             BG_EvaluateTrajectory(&ent->s.lerp.apos, level.time, angles);
+-#ifdef KISAK_SP
+-            // Retail SP G_MoverTeam_New (0x004A8B40) passes the entity's prior origin and angles.
++            // G_MoverPush adds current minus previous position each tick.
++            // Using Euler angles for prev_origin translates even a stationary
++            // pivot and compounds the error on every unlink/relink.
+             mover_info->init(origin, angles, ent->r.currentOrigin, ent->r.currentAngles, true);
+-#else
+-            mover_info->init(origin, angles, ent->r.currentAngles, ent->r.currentAngles, true);
+-#endif
+             G_MoverTeam(ent, mover_info);
+         }
+     }
+diff --git a/src/game/g_mover.h b/src/game/g_mover.h
+--- a/src/game/g_mover.h
++++ b/src/game/g_mover.h
+@@ -43,9 +43,7 @@
+ 
+ mover_info_t *__cdecl get_mover_info(gentity_s *ent);
+ mover_info_t *__cdecl create_mover_info(gentity_s *ent);
+-#ifdef KISAK_SP
+-void G_ClearMoverInfo_SP();
+-#endif
++void G_ClearMoverInfo();
+ bool __cdecl entity_is_a_mover(int entnum);
+ 
+ void __cdecl G_PushEntity(gentity_s *check, gentity_s *pusher, const float *move, const float *amove, mover_info_t *mi);
+diff --git a/src/game_mp/g_main_mp.cpp b/src/game_mp/g_main_mp.cpp
+--- a/src/game_mp/g_main_mp.cpp
++++ b/src/game_mp/g_main_mp.cpp
+@@ -1142,8 +1142,10 @@
+     G_InitTurrets();
+     GlassSv_Init();
+     DynEntSv_InitEntities();
+-#ifdef KISAK_SP
+-    G_ClearMoverInfo_SP();
++    // The mover cache uses entity addresses. Both builds reuse the same
++    // slots on restarts and rotations, even for unrelated entity types.
++    G_ClearMoverInfo();
++#ifdef KISAK_SP
+     BG_ClearServerGjkccInfo_SP();
+     // retail SP G_InitGame @ 0051e8f0: reset the pathnode AVL maps (FUN_004587d0) and spawn entities first;
+     // path nodes are only dropped to the floor once, AFTER the entities exist (see below).
+diff --git a/src/physics/phys_collision.cpp b/src/physics/phys_collision.cpp
+--- a/src/physics/phys_collision.cpp
++++ b/src/physics/phys_collision.cpp
+@@ -1511,27 +1511,25 @@
+     return gamn;
+ }
+ 
+-#ifdef KISAK_SP
+-static void GenericAvlMapDestroyTree_SP(generic_avl_map_node_t *node,
++static void GenericAvlMapDestroyTree(generic_avl_map_node_t *node,
+     void (__cdecl *destroyData)(void *))
+ {
+     if (!node)
+         return;
+ 
+-    GenericAvlMapDestroyTree_SP(node->m_avl_tree_node.m_left, destroyData);
+-    GenericAvlMapDestroyTree_SP(node->m_avl_tree_node.m_right, destroyData);
++    GenericAvlMapDestroyTree(node->m_avl_tree_node.m_left, destroyData);
++    GenericAvlMapDestroyTree(node->m_avl_tree_node.m_right, destroyData);
+     destroyData(node->m_data);
+     g_generic_avl_map_node_allocator.free(node);
+ }
+ 
+-void __cdecl generic_avl_map_destroy_all_SP(
++void __cdecl generic_avl_map_destroy_all(
+     phys_inplace_avl_tree<uintptr_t, generic_avl_map_node_t, generic_avl_map_node_t> *map,
+     void (__cdecl *destroyData)(void *))
+ {
+-    GenericAvlMapDestroyTree_SP(map->m_tree_root, destroyData);
++    GenericAvlMapDestroyTree(map->m_tree_root, destroyData);
+     map->m_tree_root = nullptr;
+ }
+-#endif
+ 
+ void *__cdecl generic_avl_map_destroy(
+     phys_inplace_avl_tree<uintptr_t, generic_avl_map_node_t, generic_avl_map_node_t> *gam,
+diff --git a/src/physics/phys_collision.h b/src/physics/phys_collision.h
+--- a/src/physics/phys_collision.h
++++ b/src/physics/phys_collision.h
+@@ -81,10 +81,8 @@
+     phys_inplace_avl_tree<uintptr_t, generic_avl_map_node_t, generic_avl_map_node_t> *gam,
+     uintptr_t avl_key);
+ 
+-#ifdef KISAK_SP
+-void __cdecl generic_avl_map_destroy_all_SP(
++void __cdecl generic_avl_map_destroy_all(
+     phys_inplace_avl_tree<uintptr_t, generic_avl_map_node_t, generic_avl_map_node_t> *map,
+     void (__cdecl *destroyData)(void *));
+-#endif
+ 
+ struct PhysObjUserData *__cdecl Phys_GetUserData(intptr_t id);
+\ No newline at end of file

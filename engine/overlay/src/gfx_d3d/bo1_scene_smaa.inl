@@ -133,7 +133,9 @@ struct Guard {
     D3DVIEWPORT9 vp{};
     RECT clip{};
     bool active=false;
-    bool begin() {
+    // Bind the pass's actual vertex state once. Filmic restores the quad
+    // state after mesh velocity draws; no binding survives this guard.
+    bool begin(IDirect3DVertexShader9 *vs=nullptr,DWORD fvf=D3DFVF_XYZRHW|D3DFVF_TEX1) {
         if (FAILED(state->Capture()) || FAILED(d->GetRenderTarget(0,&colors[0])) ||
             FAILED(d->GetViewport(&vp)) || FAILED(d->GetScissorRect(&clip))) return false;
         for (UINT i=1;i<mrtCount;++i) {
@@ -146,7 +148,7 @@ struct Guard {
         if (depth && FAILED(d->SetDepthStencilSurface(nullptr))) return false;
         for (UINT i=1;i<mrtCount;++i)
             if (colors[i] && FAILED(d->SetRenderTarget(i,nullptr))) return false;
-        if (FAILED(d->SetVertexShader(nullptr)) || FAILED(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_TEX1)) ||
+        if (FAILED(d->SetVertexShader(vs)) || FAILED(d->SetFVF(fvf)) ||
             FAILED(d->SetStreamSourceFreq(0,1))) return false;
         for (auto s:{D3DRS_ZENABLE,D3DRS_ZWRITEENABLE,D3DRS_ALPHATESTENABLE,D3DRS_ALPHABLENDENABLE,
                 D3DRS_SEPARATEALPHABLENDENABLE,D3DRS_STENCILENABLE,D3DRS_SCISSORTESTENABLE,
@@ -156,13 +158,19 @@ struct Guard {
             FAILED(d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE)) ||
             FAILED(d->SetRenderState(D3DRS_FILLMODE,D3DFILL_SOLID)) ||
             FAILED(d->SetRenderState(D3DRS_COLORWRITEENABLE,15))) return false;
-        for (int i=0;i<3;++i) {
-            d->SetSamplerState(i,D3DSAMP_SRGBTEXTURE,0);
-            d->SetSamplerState(i,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP);
-            d->SetSamplerState(i,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP);
-            d->SetSamplerState(i,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR);
-            d->SetSamplerState(i,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);
-            d->SetSamplerState(i,D3DSAMP_MIPFILTER,D3DTEXF_NONE);
+        return true;
+    }
+    // SMAA takes three linear samplers. Motion sets four point samplers,
+    // never sampling the intermediate linear state of the old shared setup.
+    bool samplers(D3DTEXTUREFILTERTYPE filter,bool detach) {
+        for (int i=0;i<textures;++i) {
+            if ((detach && FAILED(d->SetTexture(i,nullptr))) ||
+                FAILED(d->SetSamplerState(i,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP)) ||
+                FAILED(d->SetSamplerState(i,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP)) ||
+                FAILED(d->SetSamplerState(i,D3DSAMP_SRGBTEXTURE,0)) ||
+                FAILED(d->SetSamplerState(i,D3DSAMP_MINFILTER,filter)) ||
+                FAILED(d->SetSamplerState(i,D3DSAMP_MAGFILTER,filter)) ||
+                FAILED(d->SetSamplerState(i,D3DSAMP_MIPFILTER,D3DTEXF_NONE))) return false;
         }
         return true;
     }
@@ -384,7 +392,7 @@ struct Pass {
     }
     bool process(int sample,bool finalScene,float previous,const float (&rows)[3][4]) {
         Guard guard;
-        if (!guard.begin()) return false;
+        if (!guard.begin() || !guard.samplers(D3DTEXF_LINEAR,false)) return false;
         auto *d=dx.device;
         if (desc.Width==UINT(v->w) && desc.Height==UINT(v->h)) {
             if (FAILED(d->StretchRect(target,nullptr,v->scene.rt,nullptr,D3DTEXF_NONE))) return false;
@@ -392,15 +400,17 @@ struct Pass {
             const RECT region={v->x,v->y,v->x+v->w,v->y+v->h};
             if (FAILED(d->StretchRect(target,&region,v->scene.rt,nullptr,D3DTEXF_NONE))) return false;
         }
-        const float metrics[]={1.f/v->w,1.f/v->h,float(v->w),float(v->h)};
-        // For S2x/4x, first combine geometry with the correct subsample
-        // patterns. The late pass sees a centered pair, not either offset.
+        // The atlas coordinates and reprojection belong to this sample and
+        // camera. c0..c5 are contiguous and consumed together by the first draw.
         const bool centered=finalScene && count==2;
-        const float opts[]={previous,(finalScene && v->history.tex)?sharpness:0.f,float(sample),centered?1.f:0.f};
-        if (FAILED(d->SetPixelShaderConstantF(0,metrics,1)) ||
-            FAILED(d->SetPixelShaderConstantF(1,patterns[centered?0:index+sample].idx,1)) ||
-            FAILED(d->SetPixelShaderConstantF(2,opts,1)) ||
-            FAILED(d->SetPixelShaderConstantF(3,rows[0],3))) return false;
+        const auto &idx=patterns[centered?0:index+sample].idx;
+        float constants[24]={
+            1.f/v->w,1.f/v->h,float(v->w),float(v->h),
+            idx[0],idx[1],idx[2],idx[3],
+            previous,(finalScene && v->history.tex)?sharpness:0.f,float(sample),centered?1.f:0.f
+        };
+        memcpy(constants+12,rows,sizeof(rows));
+        if (FAILED(d->SetPixelShaderConstantF(0,constants,6))) return false;
         if (!draw(*v,v->edges.rt,detect,v->scene.tex) ||
             !draw(*v,v->weights.rt,weights,v->edges.tex,area,search)) return false;
         bool last=finalScene || sample==count-1;

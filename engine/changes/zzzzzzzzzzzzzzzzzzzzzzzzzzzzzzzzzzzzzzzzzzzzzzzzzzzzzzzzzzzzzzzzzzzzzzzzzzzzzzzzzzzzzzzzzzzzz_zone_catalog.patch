@@ -1,0 +1,23 @@
+diff --git a/src/database/nexo_zone_catalog.h b/src/database/nexo_zone_catalog.h
+new file mode 100644
+--- /dev/null
++++ b/src/database/nexo_zone_catalog.h
+@@ -0,0 +1,18 @@
++#pragma once
++#include <database/db_registry.h>
++
++// Snapshot of an already linked zone. Only for optional catalog entries after
++// map load. Required and pending assets must use the normal registration path.
++// Even DB_FindXAssetHeader(..., false, ...) creates a zone-zero placeholder.
++// Do not publish a pointer from the hash table or mark the probe as a use.
++inline bool NexoZoneHasAsset(XAssetType type, const char *name)
++{
++    if (!name || !*name)
++        return false;
++
++    Sys_EnterCriticalSection(CRITSECT_DBHASH);
++    const XAssetEntryPoolEntry *entry = DB_FindXAssetEntry(type, name);
++    const bool present = entry && entry->entry.zoneIndex != 0 && entry->entry.asset.header.data;
++    Sys_LeaveCriticalSection(CRITSECT_DBHASH);
++    return present;
++}

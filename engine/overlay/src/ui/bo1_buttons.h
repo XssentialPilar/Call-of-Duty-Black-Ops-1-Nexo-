@@ -82,6 +82,7 @@ bool paused(int slot);
 bool unanimous();
 void clearVotes();
 float pauseBlur(int slot);
+bool flushProfiles();
 void finishProfiles();
 void stopFeedback();
 bool pauseKey(int key,int down);

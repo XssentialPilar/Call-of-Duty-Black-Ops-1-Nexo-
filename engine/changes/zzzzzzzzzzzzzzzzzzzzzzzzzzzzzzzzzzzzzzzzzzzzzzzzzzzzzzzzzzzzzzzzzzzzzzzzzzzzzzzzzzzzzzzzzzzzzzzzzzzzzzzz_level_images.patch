@@ -1,0 +1,33 @@
+diff --git a/src/database/db_registry.cpp b/src/database/db_registry.cpp
+--- a/src/database/db_registry.cpp
++++ b/src/database/db_registry.cpp
+@@ -1343,6 +1343,29 @@
+     Sys_LeaveCriticalSection(CRITSECT_DBHASH);
+ }
+ 
++#ifdef BO1_LOCAL_MODULES
++// Match the active database head only. An override in a retired zone or a
++// default placeholder is not a dependency of the new map. Resolve the
++// ownership while the same lock that protects the native iterator is held.
++void BO1_EnumLevelImages(void (*visit)(XAssetHeader, const char *, void *), void *ctx)
++{
++    Sys_EnterCriticalSection(CRITSECT_DBHASH);
++    for (unsigned hash=0;hash<0x8000;++hash)
++    {
++        for (unsigned id=db_hashTable[hash];id;id=g_assetEntryPool[id].entry.nextHash)
++        {
++            const auto &entry=g_assetEntryPool[id].entry;
++            if (entry.asset.type!=ASSET_TYPE_IMAGE)continue;
++            const unsigned index=entry.zoneIndex;
++            const char *owner=index && index<sizeof(g_zoneNames)/sizeof(*g_zoneNames)
++                                ? g_zoneNames[index].name : nullptr;
++            visit(entry.asset.header,owner,ctx);
++        }
++    }
++    Sys_LeaveCriticalSection(CRITSECT_DBHASH);
++}
++#endif
++
+ void __cdecl DB_LoadDelayedImages()
+ {
+     unsigned int copyIter; // [esp+0h] [ebp-4h]

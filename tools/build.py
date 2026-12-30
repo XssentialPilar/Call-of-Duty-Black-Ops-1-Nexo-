@@ -24,7 +24,7 @@ def prepare(folder):
     shutil.copytree(PROJECT / "engine" / "overlay", src, dirs_exist_ok=True)
     return src
 
-def build(folder, generator):
+def build(folder, generator, *, native_audio_only=False):
     if __package__:
         from . import prepare_dtls, prepare_ice
     else:
@@ -43,10 +43,11 @@ def build(folder, generator):
         from . import prepare_sofa
     else:
         import prepare_sofa
-    prepare_sofa.prepare(folder, generator)
-    build_audio_targets(folder, generator)
+    if not native_audio_only:
+        prepare_sofa.prepare(folder, generator)
+        build_audio_targets(folder, generator)
     build_languages(folder, generator)
-    build_host(folder)
+    build_host(folder, native_audio_only=native_audio_only)
 
 
 def build_languages(folder, generator):
@@ -70,14 +71,14 @@ def build_audio_targets(folder, generator):
         shutil.copyfile(directory / "Release" / filename, folder / "bin" / filename)
 
 
-def build_host(folder):
+def build_host(folder, *, native_audio_only=False):
     # Link only after both engine images are final. The binding table lives
     # in the build directory and is never loaded from a writable sidecar.
     if __package__:
         from . import private_images
     else:
         import private_images
-    private_images.write_header(folder)
+    private_images.write_header(folder, native_audio_only=native_audio_only)
     run("cmake", "--build", folder / "story", "--config", "Release", "--target", "BO1Host",
         "--", "/verbosity:minimal")
 
@@ -86,6 +87,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("output", type=Path)
     p.add_argument("--generator", default="Visual Studio 18 2026")
+    p.add_argument("--native-audio-only", action="store_true", help="Omit and disable the optional external spatial renderer")
     p.add_argument("--prepare-only", action="store_true")
     p.add_argument("--verify-symbols", action="store_true",
                    help="Verify matching private Release PDB/MAP files after building (requires pefile)")
@@ -101,7 +103,7 @@ if __name__ == "__main__":
             sys.exit("Output directory is not empty. Use a new directory or --resume.")
         prepare(path)
     if not args.prepare_only:
-        build(path, args.generator)
+        build(path, args.generator, native_audio_only=args.native_audio_only)
         if args.verify_symbols:
             run(sys.executable, PROJECT / "tools" / "symbols.py", path / "bin",
                 "--output", path / "symbols.json")

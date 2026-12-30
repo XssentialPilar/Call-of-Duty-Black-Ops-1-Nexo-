@@ -1,0 +1,118 @@
+"""Build localized T5 rescue art from paths. Run with python -B and resvg_py.
+The source SVG is resolution independent. The paired RGBA image is a Win32
+build resource, never a file or font dependency of the running game.
+"""
+import json
+import sys
+from pathlib import Path
+import resvg_py
+from cjk import glyph
+
+ENGINE = Path(__file__).resolve().parents[2]
+DEST = ENGINE / "overlay/src/win32/bo1_hud"
+# Interface identifiers from LocalLanguage, not voice/subtitle indices.
+LOCALES = {0: "extra.en-US", 19: "es-419", 1: "fr", 3: "de", 5: "it",
+           14: "pt-BR", 16: "nl", 15: "tr", 9: "pl", 8: "ru", 17: "uk",
+           10: "ko", 11: "ja", 18: "zh-CN"}
+
+# Native regional IDs share the same imperative on this short marker.
+# These aliases are for artwork only. Never alias installed language tracks.
+ALIASES = {0: 7, 1: 2, 3: 4, 11: 13, 19: 6}
+
+# Cap height 69, stem weight 7.7. Counter shapes use even-odd winding.
+FORMS = {
+    "R": (31, "M0 0H17Q28.2 0 28.2 12V25Q28.2 34 21 36.3L30.7 69H21L12.5 38H7.7V69H0Z M7.7 7.7V30.6H15Q20.5 30.6 20.5 24V14Q20.5 7.7 15 7.7Z"),
+    "E": (23, "M0 0H23V7.7H7.7V30.7H20.5V38.4H7.7V61.4H23V69H0Z"),
+    "V": (30.7, "M0 0H7.9L15.35 53.5 22.8 0H30.7L19 69H11.7Z"),
+    "I": (7.7, "M0 0H7.7V69H0Z"),
+    "S": (28, "M27.7 18H20V13Q20 7 14 7T8 13V18C8 25 10 25.5 16 30C25 37 28 39 28 50V56Q28 69 14 69T0 56V50H8V56Q8 62 14 62T20 56V50C20 43 18 42 11.5 37C3 31 0 27 0 18V13Q0 0 14 0T27.7 13Z"),
+    "C": (28, "M28 22H20.3V13.6Q20.3 7.4 14 7.4T7.7 13.6V55.4Q7.7 61.6 14 61.6T20.3 55.4V47H28V55.4Q28 69 14 69T0 55.4V13.6Q0 0 14 0T28 13.6Z"),
+    "A": (31, "M0 69L11 0H20L31 69H23L20.8 53H10.2L8 69Z M11.2 45.5H19.8L15.5 13Z"),
+    "T": (28, "M0 0H28V7.7H17.9V69H10.1V7.7H0Z"),
+    "N": (31, "M0 0H8L23.6 45V0H31V69H23L7.4 24V69H0Z"),
+    "M": (38, "M0 0H9L19 42L29 0H38V69H30.6V24L22 59H16L7.4 24V69H0Z"),
+    "J": (23, "M15 0H23V55Q23 69 9 69H0V61.4H9Q15 61.4 15 55Z"),
+    "U": (29, "M0 0H7.7V55Q7.7 61.6 14.5 61.6T21.3 55V0H29V55Q29 69 14.5 69T0 55Z"),
+    "L": (23, "M0 0H7.7V61.4H23V69H0Z"),
+    "W": (46, "M0 0H8L13 48L19.5 0H26.5L33 48L38 0H46L37 69H29L23 24L17 69H9Z"),
+    "D": (29, "M0 0H14Q29 0 29 15V54Q29 69 14 69H0Z M7.7 7.7V61.4H14Q21.3 61.4 21.3 54V15Q21.3 7.7 14 7.7Z"),
+    "B": (29, "M0 0H15Q28 0 28 13V23Q28 31 22 34Q29 37 29 45V56Q29 69 15 69H0Z M7.7 7.7V30.5H14Q20.3 30.5 20.3 23.5V14Q20.3 7.7 14 7.7Z M7.7 38V61.4H14Q21.3 61.4 21.3 55V45Q21.3 38 14 38Z"),
+    "Р": (28, "M0 0H14Q28 0 28 14V25Q28 39 14 39H7.7V69H0Z M7.7 7.7V31.4H14Q20.3 31.4 20.3 25V14Q20.3 7.7 14 7.7Z"),
+    "Н": (29, "M0 0H7.7V30H21.3V0H29V69H21.3V38H7.7V69H0Z"),
+    "И": (32, "M0 0H7.5V45L24 0H32V69H24.5V24L8 69H0Z"),
+    "О": (29, "M0 14Q0 0 14.5 0T29 14V55Q29 69 14.5 69T0 55Z M7.7 14V55Q7.7 61.6 14.5 61.6T21.3 55V14Q21.3 7.4 14.5 7.4T7.7 14Z"),
+    "У": (31, "M0 0H8L16 35L23 0H31L18 57Q15 69 5 69H1V61H5Q10 61 11 56L12 51Z"),
+    "Ь": (28, "M0 0H7.7V30H14Q28 30 28 44V55Q28 69 14 69H0Z M7.7 37.6V61.4H14Q20.3 61.4 20.3 55V44Q20.3 37.6 14 37.6Z"),
+}
+for c,base in zip("АВЕМТІ", "ABEMTI"):
+    FORMS[c] = FORMS[base]
+FORMS["É"] = (23, FORMS["E"][1] + " M6 -5L14 -17H23L12 -5Z")
+
+
+def lettering(word):
+    if word[0] in "蘇소救":
+        return "".join(f'<g transform="translate({54+i*84} 28) scale(1.23 1)">{glyph(c)}</g>' for i,c in enumerate(word))
+    # The reference has asymmetric bearings. Retain the original English
+    # origins. Keep the baseline and tracking when fitting other alphabets.
+    fixed = (20.45, 64, 99.85, 140.8, 158.7, 202.2) if word=="REVIVE" else None
+    positions, cursor = [], 0.
+    for i,c in enumerate(word):
+        if i:
+            cursor += 6.4 if word[i-1:i+1] in ("TA","AT","VA","AV") else 10.8
+        positions.append(fixed[i] if fixed else cursor)
+        cursor += FORMS[c][0]
+    sx = 1 if fixed else min(1, 222/cursor)
+    x = 0 if fixed else (256-cursor*sx)/2
+    letters = [f'<g transform="translate({x:.4f} 28.1) scale({sx:.6f} 1)">']
+    for c,u in zip(word,positions):
+        letters.append(f'  <path transform="translate({u:.2f})" d="{FORMS[c][1]}"/>')
+    return "\n".join(letters+["</g>"])
+
+
+def marker(word):
+    stripes = " ".join(f"M0 {135.68 + 17.92*i:.2f}H256" for i in range(5))
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="white" fill-rule="evenodd">
+<title>{word}</title>
+<defs><clipPath id="tip"><path d="M17.92 117.76H238.08L128 230.4Z"/></clipPath></defs>
+<path fill="black" d="M0 0H256V120.32L128 256 0 120.32Z"/>
+{lettering(word)}
+<g clip-path="url(#tip)">
+  <path d="M0 117H256V231H0Z"/>
+  <path stroke="#bfbfbf" stroke-width="4.096" d="{stripes}"/>
+</g>
+</svg>
+"""
+
+
+def main():
+    check = "--check" in sys.argv
+    def write(file, data):
+        if check:
+            if file.read_bytes() != data:
+                raise SystemExit(f"Out of date: {file}")
+        else:
+            file.write_bytes(data)
+    rc = []
+    mapping = ["// Generated by engine/artwork/waypoints/build.py. Native English is 711.",
+               "static constexpr int localizedRevive(int game) {", "    switch(game) {"]
+    for i,(game,tag) in enumerate(LOCALES.items()):
+        word = json.loads((ENGINE/"text"/(tag+".json")).read_text(encoding="utf8"))["NEXO_REVIVE_CAPS"]
+        name = "waypoint_revive" + ("_"+tag if i else "")
+        svg = marker(word)
+        write(DEST/(name+".svg"), svg.encode())
+        write(DEST/(name+".png"), resvg_py.svg_to_bytes(svg_string=svg, skip_system_fonts=True))
+        if game in ALIASES:
+            mapping.append(f"    case {ALIASES[game]}:")
+        if i:
+            rc.append(f'{712+i} RCDATA "win32/bo1_hud/{name}.png"')
+            mapping.append(f"    case {game}: return {3+i}; // {tag}")
+        else:
+            mapping.append("    case 0: return 2; // en")
+    mapping += ["    default: return -1;", "    }", "}", f"static constexpr int hudArtCount={3+len(LOCALES)};"]
+    write(DEST/"revive.rcinc", ("\n".join(rc)+"\n").encode())
+    write(DEST/"revive.inc", ("\n".join(mapping)+"\n").encode())
+    print(f"Verified {len(LOCALES)} rescue markers and their language IDs.")
+
+
+if __name__=="__main__":
+    main()

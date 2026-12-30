@@ -184,7 +184,9 @@ static void connectGuest(){
     if(!NexoLan::nearby(selected.ip)){error(LocalLanguage::menu("Host is no longer on this network."));return;}
     auto peer=selected;
     char alias[sizeof draft],level[32]{};
-    strcpy_s(alias,draft);
+    // The editor buffer is scratch space. A child menu may have reused it.
+    if(!NexoLan::validName(NexoLan::Lobby::nick))return;
+    strcpy_s(alias,NexoLan::Lobby::nick);
     if(map && *map)I_strncpyz(level,map,sizeof level);
     close(true);
     Menus_CloseAll(0,&UI_GetInfo(0)->uiDC);
@@ -293,13 +295,20 @@ static void pollGuest(){
         live->inLobby?"lobby":live->inProgress?"playing":"waiting",
         Ice::relayCount()?"bridge":action==Action::Manual?"direct":"list"));
 }
-static void prompt(Action request){
+static void prompt(Action request,bool link=false,bool anonymous=false){
     hovered=-1;
     action=request;page=Page::Name;
-    draft[0]=message[0]=0;
-    if(nexoGuest)strcpy_s(draft,"NEXO");
+    message[0]=0;
+    // The directory guest flag is not a name preference. Local seats use
+    // their own profiles, with a single keystroke to replace a suggestion.
+    const char *input=primaryAlias();
+    if(request==Action::Guest){
+        const int id=guest>0 && guest<room.count && guest<4?records::chosen[guest]:-1;
+        input=unsigned(id)<8?records::names[id]:nullptr;
+    }
+    strcpy_s(draft,NexoLan::GuestId::suggested(input,link,anonymous));
     Osk::reset();
-    if(nexoGuest)Osk::all();
+    if(*draft)Osk::all();
 }
 static bool guests(){
     if(!room.active || !room.lan)return false;
@@ -419,13 +428,13 @@ static void confirm(){
     }
     if(!nearby(selected.ip)){error(LocalLanguage::menu("Host is no longer on this network."));return;}
     if(Ice::sharedGuest()){
-        // A pasted link authorizes the NEXO alias by default. If the player
-        // opted into editing it, reuse the same secure session after entry.
         joiningRoom.resume(GetTickCount());
-        I_strncpyz(Lobby::nick,draft,sizeof Lobby::nick);
     }else if(!secureBegin(selected,action==Action::Listed ? chosen.name : nullptr)){
         error(LocalLanguage::menu("Could not start a secure connection."));return;
     }
+    // Commit exactly once for both LAN and link joins. The same bytes go
+    // into the private room query, local card, game handshake and return.
+    I_strncpyz(Lobby::nick,draft,sizeof Lobby::nick);
     submittedKey=requestedRoom=false;
     page=Page::Inspect;hovered=-1;message[0]=0;
 }
@@ -878,13 +887,14 @@ static void backdrop(){
 static void pointerMark(float x,float y){
     NexoArrows::draw(x,y,12,true,colorWhite);
 }
-static void drawHomeHelp(float x,float y,const char *label,int limit){
+static void drawHomeHelp(float x,float y,const char *label,int limit,bool centeredPair=false){
     constexpr float scale=.28f;
     auto *font=UI_GetFontHandle(&scrPlaceFull,0,scale);
     if(!font || !label)return;
     const auto measure=[&](const char *v){return UI_TextWidth(v,0,font,scale);};
     char first[512];
     if(const char *tail=NexoFit::helpLines(label,first,limit,measure)){
+        if(centeredPair)y-=7.f;
         const int widest=(std::max)(measure(first),measure(tail));
         const float fit=widest>limit?scale*(limit-1.f)/widest:scale;
         text(x,y,first,float(limit),fit);

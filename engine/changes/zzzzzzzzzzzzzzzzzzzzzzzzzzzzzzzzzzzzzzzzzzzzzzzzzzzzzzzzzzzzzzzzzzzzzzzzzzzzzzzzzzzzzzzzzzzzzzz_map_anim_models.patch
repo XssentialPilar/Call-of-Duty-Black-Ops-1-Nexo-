@@ -1,0 +1,309 @@
+diff --git a/src/clientscript/cscr_animtree.cpp b/src/clientscript/cscr_animtree.cpp
+--- a/src/clientscript/cscr_animtree.cpp
++++ b/src/clientscript/cscr_animtree.cpp
+@@ -15,6 +15,9 @@
+ #include <server_mp/sv_main_mp.h>
+ 
+ #undef GetObject
++
++void NexoCreateScriptLeaf(XAnim_s *anims, unsigned index, char *name, unsigned short id);
++void NexoReportScriptLeaves(const XAnim_s *anims, const char *filename);
+ 
+ const char *VALUES_ROOT_NAME =
+ "valueRoot";
+@@ -1003,6 +1006,7 @@
+                 v13 = GetVariable(inst, fileId, 1u);
+                 SetVariableValue(inst, v13, &tempValue);
+                 XAnimSetupSyncNodes(animtree.anims);
++                NexoReportScriptLeaves(animtree.anims, SL_ConvertToString(filenameId, inst));
+                 gScrAnimPub[inst].xanim_lookup[user][index] = animtree;
+                 gGScrXAnimTreesForClient[user][index].animTree = animtree;
+                 strFilename = SL_ConvertToString(filenameId, inst);
+@@ -2588,7 +2592,10 @@
+                         gScrVarPub[inst].checksum += parentIndexa;
+                     }
+                     v15 = SL_ConvertToString(name, inst);
+-                    XAnimCreate(anims, parentIndexa, v15);
++                    if (inst == SCRIPTINSTANCE_SERVER && !gScrAnimGlob[inst].bAnimCheck)
++                        NexoCreateScriptLeaf(anims, parentIndexa, v15, static_cast<unsigned short>(name));
++                    else
++                        XAnimCreate(anims, parentIndexa, v15);
+                 }
+                 if (GetValueType(inst, nodeRefa) == 1)
+                 {
+diff --git a/src/game_mp/g_checkpoint_world_sp.cpp b/src/game_mp/g_checkpoint_world_sp.cpp
+--- a/src/game_mp/g_checkpoint_world_sp.cpp
++++ b/src/game_mp/g_checkpoint_world_sp.cpp
+@@ -41,6 +41,7 @@
+ #include <clientscript/cscr_stringlist.h>
+ #include <qcommon/threads.h>
+ extern Destructible s_destructibles[G_MAX_DESTRUCTIBLES_SP];
++extern XModel *cached_models[MAX_MODELS];
+ extern unsigned s_numDestructibles;
+ extern HunkUser* g_pieceArrayHunk;
+ extern unsigned holdrand;
+@@ -264,7 +265,17 @@
+         case 9:{SavedGlobals globals;GlobalFields(reader,globals);std::memcpy(g_path.pathLinkInfoArray,globals.blockers,sizeof(globals.blockers));g_path.pathLinkInfoArrayInited=globals.blockersInitialized;g_threatBias=globals.threat;holdrand=globals.random;physGlob.timeLastSnapshot=globals.physicsSnapshot;physGlob.timeLastUpdate=globals.physicsUpdate;G_SetAILimit_SP(globals.aiLimit);
+             for(unsigned i=0;i<MAX_CONFIGSTRINGS;++i){const char* text=globals.configstrings[i]?globals.configstrings[i]:"";
+                 const char* existing=sv.configstrings[i]?SL_ConvertToString(sv.configstrings[i],SCRIPTINSTANCE_SERVER):"";
+-                if(std::strcmp(existing?existing:"",text))SV_SetConfigstring(i,const_cast<char*>(text));}
++                if (std::strcmp(existing ? existing : "", text))
++                {
++                    // Saves contain numeric model indices. Older maps included
++                    // unused editor previews in these slots. Rebind the server
++                    // table with the restored configstring before DObj rebuild.
++                    constexpr unsigned modelBase = 1568;
++                    if (i > modelBase && i < modelBase + MAX_MODELS)
++                        cached_models[i - modelBase] = *text ? SV_XModelGet(const_cast<char *>(text)) : nullptr;
++                    SV_SetConfigstring(i, const_cast<char *>(text));
++                }
++            }
+             G_SetTargetsFromCheckpoint(globals.targets);
+             break;}
+         default:throw std::runtime_error("unsupported live world record");
+diff --git a/src/game_mp/g_spawn_mp.cpp b/src/game_mp/g_spawn_mp.cpp
+--- a/src/game_mp/g_spawn_mp.cpp
++++ b/src/game_mp/g_spawn_mp.cpp
+@@ -1,4 +1,8 @@
+ #include "g_spawn_mp.h"
++#include <initializer_list>
++#include <qcommon/threads.h>
++#include <database/nexo_zone_catalog.h>
++#include <physics/destructible.h>
+ #include <game/g_sp_crosshair.h>
+ #include <game/g_load_utils.h>
+ #include <clientscript/cscr_vm.h>
+@@ -219,6 +223,45 @@
+     return index;
+ }
+ 
++// Radiant exports editor preview names alongside the actual model source.
++// Resolve these only on a completed map load. Keep brush models, runtime
++// updates, present assets and unrecognized entities on the native path.
++static const char *NexoSpawnModel(const SpawnVar *spawnVar, const char *value)
++{
++    if (!value || !*value || *value == '*' || !useFastFile->current.enabled)
++        return value;
++
++    const char *classname = nullptr;
++    if (!G_SpawnString(spawnVar, "classname", "", &classname) || !classname)
++        return value;
++    const bool actor = !strncmp(classname, "actor_", 6);
++    if (!actor && strcmp(classname, "script_model"))
++        return value;
++
++    const char *model = Com_IsLegacyXModelName(value) ? value + 7 : value;
++    if (!*model || NexoZoneHasAsset(ASSET_TYPE_XMODEL, model) ||
++        !Sys_IsDatabaseReady2() || NexoZoneHasAsset(ASSET_TYPE_XMODEL, model))
++        return value;
++
++    // SP_actor clears ent->model before any code reads it, including the
++    // spawner path. The actor script supplies the live model independently.
++    if (actor)
++        return nullptr;
++
++    const char *name = nullptr;
++    if (!G_SpawnString(spawnVar, "destructibledef", "", &name) ||
++        !NexoZoneHasAsset(ASSET_TYPE_DESTRUCTIBLEDEF, name))
++        return value;
++    const DestructibleDef *def = DestructibleDefPrecache(name);
++    if (!def || def->clientOnly)
++        return value;
++    // Match the intact-state selection in physics/destructible.cpp.
++    for (const XModel *candidate : {def->pristineModel, def->model})
++        if (candidate && NexoZoneHasAsset(ASSET_TYPE_XMODEL, candidate->name))
++            return candidate->name;
++    return value;
++}
++
+ void __cdecl G_ParseEntityFields(const SpawnVar *spawnVar, gentity_s *ent, int radiant_update)
+ {
+     int i; // [esp+0h] [ebp-4h]
+@@ -234,7 +277,17 @@
+         __debugbreak();
+     }
+     for ( i = 0; i < spawnVar->numSpawnVars; ++i )
+-        G_ParseEntityField(spawnVar->spawnVars[i][0], spawnVar->spawnVars[i][1], ent, radiant_update);
++    {
++        const char *key = spawnVar->spawnVars[i][0];
++        const char *value = spawnVar->spawnVars[i][1];
++        if (!radiant_update && !I_stricmp(key, "model"))
++        {
++            value = NexoSpawnModel(spawnVar, value);
++            if (!value)
++                continue;
++        }
++        G_ParseEntityField(key, const_cast<char *>(value), ent, radiant_update);
++    }
+     G_SetOrigin(ent, ent->r.currentOrigin);
+     G_SetAngle(ent, ent->r.currentAngles);
+ }
+diff --git a/src/xanim/xanim.cpp b/src/xanim/xanim.cpp
+--- a/src/xanim/xanim.cpp
++++ b/src/xanim/xanim.cpp
+@@ -10,7 +10,9 @@
+ #include <qcommon/threads.h>
+ #include <cgame_mp/cg_local_mp.h>
+ #include <clientscript/cscr_vm.h>
++#include <climits>
+ #include <database/db_registry.h>
++#include <database/nexo_zone_catalog.h>
+ #include <gfx_d3d/r_rendercmds.h>
+ 
+ XAnimInfo g_xAnimInfo[4096];
+@@ -150,6 +152,58 @@
+ XAnimParts *__cdecl XAnimFindData_FastFile(const char *name)
+ {
+     return DB_FindXAssetHeader(ASSET_TYPE_XANIMPARTS, (char *)name, 1, -1).parts;
++}
++
++// The variable-length tree owns both tables after the parameters. Keep the
++// x86 entry layout, indices, client mappings and savegame representation intact.
++static unsigned short *NexoScriptLeafIds(const XAnim_s *anims)
++{
++    return reinterpret_cast<unsigned short *>(anims->wasLoggedIfMissing) - anims->size;
++}
++
++static const char *NexoUnlinkedLeaf(const XAnim_s *anims, unsigned int index)
++{
++    const unsigned short id = NexoScriptLeafIds(anims)[index];
++    return id ? SL_ConvertToString(id, SCRIPTINSTANCE_SERVER) : nullptr;
++}
++
++// Shared ATR files include complete branches for other missions. A missing
++// branch still needs a valid neutral leaf for the script and sync graph.
++// Creating a DB default for each such name exhausts the same pool as real
++// animations. Never bypass a pending zone, an explicit animation check, or
++// the normal loading/error path for the neutral asset itself.
++void NexoCreateScriptLeaf(XAnim_s *anims, unsigned index, char *name, unsigned short id)
++{
++    if (!g_anim_developer && useFastFile->current.enabled && id &&
++        !NexoZoneHasAsset(ASSET_TYPE_XANIMPARTS, name) && Sys_IsDatabaseReady2() &&
++        !NexoZoneHasAsset(ASSET_TYPE_XANIMPARTS, name) &&
++        NexoZoneHasAsset(ASSET_TYPE_XANIMPARTS, "void"))
++    {
++        XAnimCreate(anims, index, const_cast<char *>("void"));
++        // The parser's temporary user (2) is released at Scr_EndLoadAnimTrees.
++        // Keep the real name with the script (1) through Scr_FreeScripts.
++        SL_AddUser(id, 1u, SCRIPTINSTANCE_SERVER);
++        NexoScriptLeafIds(anims)[index] = id;
++        return;
++    }
++    XAnimCreate(anims, index, name);
++}
++
++void NexoReportScriptLeaves(const XAnim_s *anims, const char *filename)
++{
++    unsigned missing = 0;
++    const char *first = nullptr;
++    for (unsigned i = 0; i < anims->size; ++i)
++    {
++        if (!NexoScriptLeafIds(anims)[i])
++            continue;
++        if (!missing)
++            first = NexoUnlinkedLeaf(anims, i);
++        ++missing;
++    }
++    if (missing)
++        Com_PrintWarning(10, "NEXO: animtrees/%s.atr has %u unlinked leaves (first: %s). Playback reports missing assets individually.\n",
++                         filename, missing, first);
+ }
+ 
+ XAnimParts *__cdecl XAnimClone(XAnimParts *fromParts, void *(__cdecl *Alloc)(int))
+@@ -394,7 +448,15 @@
+     if ( !Alloc && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\xanim\\xanim.cpp", 684, 0, "%s", "Alloc") )
+         __debugbreak();
+ 
+-    const int animsSize = (int)(offsetof(XAnim_s, entries) + sizeof(XAnimEntry) * size + sizeof(XAnimParam) * iTotalValueCount);
++    static_assert(sizeof(XAnimParam) % alignof(unsigned short) == 0);
++    const size_t recordSize = sizeof(XAnimEntry) + sizeof(unsigned short) + sizeof(bool);
++    if (size <= 0 || static_cast<size_t>(size) > (INT_MAX - offsetof(XAnim_s, entries)) / recordSize ||
++        iTotalValueCount > (INT_MAX - offsetof(XAnim_s, entries) - recordSize * size) / sizeof(XAnimParam))
++    {
++        Com_Error(ERR_DROP, "Invalid animation tree size for '%s'", debugName);
++        return nullptr;
++    }
++    const int animsSize = static_cast<int>(offsetof(XAnim_s, entries) + recordSize * size + sizeof(XAnimParam) * iTotalValueCount);
+     anims = (XAnim_s *)Alloc(animsSize);
+     memset(anims, 0, animsSize);
+     anims->size = size;
+@@ -416,8 +478,11 @@
+         anims->debugAnimNames = (const char **)Hunk_UserAlloc(g_DebugHunkUser, sizeof(const char *) * size, 8, "XAnimCreateAnims");
+         memset(anims->debugAnimNames, 0, sizeof(const char *) * size);
+     }
+-    anims->wasLoggedIfMissing = (bool *)Hunk_UserAlloc(g_DebugHunkUser, size, 4, "XAnimCreateAnims");
+-    memset(anims->wasLoggedIfMissing, 0, size);
++    // Previously allocated from the debug hunk even when debug names were
++    // disabled, then freed only when those names existed. The tail is zeroed
++    // with the tree, and is released with it even after a map change.
++    anims->wasLoggedIfMissing = reinterpret_cast<bool *>(
++        reinterpret_cast<unsigned char *>(anims) + animsSize - sizeof(bool) * size);
+     if ( Hunk_DataOnHunk((unsigned __int8 *)anims) )
+         Hunk_AddData(2, anims, Alloc);
+     return anims;
+@@ -444,9 +509,10 @@
+         }
+         Hunk_UserFree(g_DebugHunkUser, anims->debugAnimNames);
+         anims->debugAnimNames = 0;
+-        Hunk_UserFree(g_DebugHunkUser, anims->wasLoggedIfMissing);
+-        anims->wasLoggedIfMissing = 0;
+-    }
++    }
++    // VIEWMODEL also calls this on a live tree before repopulating it.
++    if (anims->wasLoggedIfMissing)
++        memset(NexoScriptLeafIds(anims), 0, anims->size * (sizeof(unsigned short) + sizeof(bool)));
+ }
+ 
+ XAnimTree_s *__cdecl XAnimCreateTree(XAnim_s *anims, void *(__cdecl *Alloc)(unsigned int))
+@@ -1166,7 +1232,10 @@
+         __debugbreak();
+     }
+     if ( IsLeafNode(&anims->entries[animIndex]) )
+-        return anims->entries[animIndex].parts->name;
++    {
++        const char *requested = NexoUnlinkedLeaf(anims, animIndex);
++        return requested ? requested : anims->entries[animIndex].parts->name;
++    }
+     else
+         return "";
+ }
+@@ -1220,7 +1289,7 @@
+     }
+     else if ( IsLeafNode(anim) )
+     {
+-        return (char *)anims->entries[animIndex].parts->name;
++        return const_cast<char *>(XAnimGetAnimName(anims, animIndex));
+     }
+     else
+     {
+@@ -3576,13 +3645,16 @@
+         {
+             tree->children = infoIndex;
+         }
+-        if ( IsLeafNode(anim) )
++        if ( IsLeafNode(anim) && !tree->anims->wasLoggedIfMissing[animIndex] )
+         {
+             parts = anim->parts;
+-            v6 = useFastFile->current.enabled ? DB_IsXAssetDefault(ASSET_TYPE_XANIMPARTS, parts->name) : parts->isDefault;
+-            if ( v6 && tree->anims->wasLoggedIfMissing && !tree->anims->wasLoggedIfMissing[animIndex] )
++            const char *requested = NexoUnlinkedLeaf(tree->anims, animIndex);
++            v6 = requested || (useFastFile->current.enabled ? DB_IsXAssetDefault(ASSET_TYPE_XANIMPARTS, parts->name) : parts->isDefault);
++            if ( v6 )
+             {
+-                DB_LogMissingAsset(ASSET_TYPE_XANIMPARTS, anim->parts->name);
++                if (requested)
++                    Com_PrintWarning(10, "Could not load xanim \"%s\".\n", requested);
++                DB_LogMissingAsset(ASSET_TYPE_XANIMPARTS, requested ? requested : anim->parts->name);
+                 tree->anims->wasLoggedIfMissing[animIndex] = 1;
+             }
+         }
+@@ -4393,7 +4465,8 @@
+             {
+                 parts = anims->entries[animIndex].parts;
+                 if ( useFastFile->current.enabled )
+-                    IsXAssetDefault = DB_IsXAssetDefault(ASSET_TYPE_XANIMPARTS, parts->name);
++                    IsXAssetDefault = NexoScriptLeafIds(anims)[animIndex] != 0 ||
++                                      DB_IsXAssetDefault(ASSET_TYPE_XANIMPARTS, parts->name);
+                 else
+                     IsXAssetDefault = parts->isDefault;
+                 if ( IsXAssetDefault )

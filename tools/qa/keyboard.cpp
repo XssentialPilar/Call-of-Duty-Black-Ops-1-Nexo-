@@ -75,6 +75,10 @@ static const char *Dvar_GetString(const char*){return "";}
 static const char *I_stristr(const char *v,const char *pattern){return std::strstr(v,pattern);}
 static bool useSpanish=false;
 namespace LocalLanguage {
+    enum Kind { Game };
+    static int game=0;
+    static int current(Kind k){assert(k==Game);return game;}
+    static const char *label(int index){assert(index>=0 && index<20);return "Label";}
     static const char *caption(const char *en,const char *es){return useSpanish?es:en;}
     static const char *menu(const char *en){return en;}
 }
@@ -217,8 +221,9 @@ static void clickButton(int i){
 static void clickLanguage(int i){
     using namespace Party::Osk;
     clickButton(LanguageKey);
-    const float y=keyY+step*(i+.5f);
-    const int k=hit(0,y);assert(k==ListFirst+i);
+    const float y=keyY+layoutPitch*(i%rowsPerColumn+.5f);
+    const int k=hit(i>=rowsPerColumn?80.f:-80.f,y);assert(k==ListFirst+i);
+    assert(*Party::Osk::option(i));
     point(k);key(K_MOUSE1,1,k,0);
     assert(int(language)==i && edit.list==List::None && edit.layer==Layer::Letters);
 }
@@ -291,7 +296,42 @@ static void layouts(){
     }
     page=Page::Direct;reset();keyDown(K_F3);keyDown(K_F4);assert(edit.layer==Layer::Letters);
     assert(!available(Accents) && !available(Symbols));layoutCheck();finishInput(false);
-    puts("PASS four layouts, letters/shift/lock/symbols/accents, mouse and pad, selection preserved, available keys on each page");
+    assert(openInput(true,cancelled));
+    for(int i=0;i<languageCount;++i){
+        clickLanguage(i);layoutCheck();
+        assert(defaultLayout(Party::Osk::layouts[i].locale)==Language(i));
+        assert(character(10));
+        clickButton(Accents);layoutCheck();
+        if(bookOpen()){
+            const auto *text=book(language);int n=0;
+            for(int pageIndex=0;pageIndex<pageCount(language);++pageIndex){
+                assert(edit.bookPage==pageIndex);
+                for(int index=10;index<38;++index){
+                    const wchar_t ch=character(index);
+                    if(*text){assert(ch==*text++);++n;}
+                    else assert(!ch);
+                }
+                clickButton(39);
+            }
+            assert(!*text && n>100 && !edit.bookPage);
+            clickButton(38);assert(edit.bookPage==pageCount(language)-1);
+        }
+        clickButton(Symbols);layoutCheck();
+    }
+    physical(0x200000+0x044f);physical(0x200000+0x5b57);
+    physical(0x200000+0xd83d);physical(0x200000+0xdc30);
+    requireText(u8"\u044f\u5b57\U0001f430",9,9);
+    physical(0x200000+0xdc30);requireText(u8"\u044f\u5b57\U0001f430",9,9);
+    finishInput(false);
+    LocalLanguage::game=19;assert(openInput(true,cancelled));finishInput(false);
+    for(const auto &layout:Party::Osk::layouts){
+        LocalLanguage::game=layout.locale;
+        assert(openInput(true,cancelled));
+        assert(language==defaultLayout(layout.locale));
+        finishInput(false);
+    }
+    LocalLanguage::game=0;
+    puts("PASS 14 layouts, UTF-16, CJK pages, letters/shift/lock/symbols/accents, mouse and pad, selection preserved, available keys on each page");
 }
 static void stagedPassword(){
     StagedRoomSecret draft;

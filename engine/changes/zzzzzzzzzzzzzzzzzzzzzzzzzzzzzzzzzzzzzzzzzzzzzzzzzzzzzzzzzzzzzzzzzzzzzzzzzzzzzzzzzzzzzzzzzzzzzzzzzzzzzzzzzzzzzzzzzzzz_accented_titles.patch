@@ -1,0 +1,60 @@
+diff --git a/src/ui/ui_main.cpp b/src/ui/ui_main.cpp
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -6,6 +6,8 @@
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+ #include <ui/bo1_buttons.h>
++#include <ui/bo1_title_case.h>
++#include <stringed/stringed_hooks.h>
+ #include <ui/bo1_card_ui.h>
+ #include <client/bo1_lan.h>
+ #endif
+@@ -4562,12 +4564,22 @@
+ 
+ char *__cdecl UI_ToUpper(const char *sourceString)
+ {
++#ifdef BO1_LOCAL_MODULES
++    char upperString[1024];
++    NexoCase::title(upperString,sourceString,LocalLanguage::display()==15,
++        UI_CharToUpper,[](unsigned char lead,unsigned char trail) {
++            int count=0;
++            SEH_DecodeLetter(lead,trail,&count,nullptr);
++            return count==2;
++        });
++#else
+     unsigned int i; // [esp+0h] [ebp-40Ch]
+     char upperString[1028]; // [esp+4h] [ebp-408h] BYREF
+ 
+     memset(upperString, 0, 1024);
+     for ( i = 0; sourceString[i] && i < 0x400; ++i )
+         upperString[i] = UI_CharToUpper(sourceString[i]);
++#endif
+     return va("%s", upperString);
+ }
+ 
+diff --git a/src/stringed/stringed_hooks.cpp b/src/stringed/stringed_hooks.cpp
+--- a/src/stringed/stringed_hooks.cpp
++++ b/src/stringed/stringed_hooks.cpp
+@@ -1,6 +1,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <win32/bo1_languages.h>
+ #include <win32/bo1_utf.h>
++#include <win32/bo1_accent.h>
+ #endif
+ #include "stringed_hooks.h"
+ #include <universal/dvar.h>
+@@ -1076,6 +1077,13 @@
+ 
+ #ifdef BO1_LOCAL_MODULES
+     const auto *p=reinterpret_cast<const unsigned char*>(*text);
++    if(p[0]>='A' && p[0]<='z' && p[1]==0xcc){
++        if(const unsigned cp=NexoUtf::latinAccent(p[0],p[2])){
++            *text+=3;
++            if(isTrailingPunctuation)*isTrailingPunctuation=0;
++            return NexoUtf::tagged(cp);
++        }
++    }
+     if(p[0]>=0xc2 && p[0]<0xf0 && p[1]){
+         const unsigned cp=NexoUtf::decode(p[0],p[1],p[0]>=0xe0?p[2]:0,usedCount);
+         if(cp){

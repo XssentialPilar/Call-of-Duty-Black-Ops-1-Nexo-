@@ -1,0 +1,27 @@
+diff --git a/src/gfx_d3d/r_texturemem.cpp b/src/gfx_d3d/r_texturemem.cpp
+--- a/src/gfx_d3d/r_texturemem.cpp
++++ b/src/gfx_d3d/r_texturemem.cpp
+@@ -8,6 +8,7 @@
+ #include <win32/bo1_local.h>
+ #include "r_stream.h"
+ #include "r_image.h"
++#include "bo1_stream_memory.h"
+ #include <algorithm>
+ #include <mutex>
+ #include <atomic>
+@@ -63,12 +64,14 @@
+     const auto limit=valid ? gpu.Budget*3/4 : static_cast<unsigned long long>(dx.device->GetAvailableTextureMem())*3/4;
+     const auto occupied=valid ? gpu.CurrentUsage : 0ull;
+     const auto available=limit>occupied ? used+(limit-occupied) : used-(std::min)(used,occupied-limit);
+-    const auto host=used+(std::min)(ram.ullAvailVirtual/3,ram.ullAvailPhys/4);
++    const auto host=used+bo1memory::hostRoom(ram.ullAvailVirtual,ram.ullAvailPhys,
++                                            ram.ullAvailPageFile,valid);
+     const auto bytes=(std::min)(0x7fffffffull,(std::min)(available,host));
+     // Reduce burst size before allocation fails. Use a wider release
+     // threshold to avoid oscillation when usage hovers around the limit.
+     const bool low=BO1_LowTextureRoom();
+     bo1LowRoom.store(ram.ullAvailVirtual<(low?512:384)*mb || ram.ullAvailPhys<(low?1024:768)*mb ||
++        ram.ullAvailPageFile<(low?512:384)*mb ||
+         (valid && gpu.CurrentUsage>=gpu.Budget*(low?75:82)/100),std::memory_order_relaxed);
+     const int stream=int((std::max)(bytes,mb));
+     InterlockedExchange(reinterpret_cast<volatile LONG*>(&streamFrontendGlob.mainBufferSize),stream);

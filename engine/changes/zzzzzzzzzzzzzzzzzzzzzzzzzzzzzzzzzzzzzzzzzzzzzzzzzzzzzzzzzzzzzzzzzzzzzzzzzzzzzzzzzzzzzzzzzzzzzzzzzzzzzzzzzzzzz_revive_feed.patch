@@ -1,0 +1,25 @@
+diff --git a/src/cgame/cg_event.cpp b/src/cgame/cg_event.cpp
+--- a/src/cgame/cg_event.cpp
++++ b/src/cgame/cg_event.cpp
+@@ -2302,15 +2302,17 @@
+         {
+             if ( attacker == ps->clientNum )
+             {
+-                if ( !cgameGlob->inKillCam )
++                if ( !cgameGlob->inKillCam && targetName[0] )
+                 {
+-                    s = va("CGAME_YOUREVIVED", targetName);
++                    // CenterPrint expands &&1. Supply the player's name as one
++                    // literal argument, never as a second translation key.
++                    s = va("CGAME_YOUREVIVED\x15\x16%s", targetName);
+                     CG_PriorityCenterPrint(localClientNum, s, 0);
+                 }
+             }
+-            else if ( target == ps->clientNum && attackerCI )
++            else if ( target == ps->clientNum && attackerCI && attackerName[0] )
+             {
+-                s = va("CGAME_YOUWEREREVIVED", attackerName);
++                s = va("CGAME_YOUWEREREVIVED\x15\x16%s", attackerName);
+                 CG_PriorityCenterPrint(localClientNum, s, 0);
+             }
+         }

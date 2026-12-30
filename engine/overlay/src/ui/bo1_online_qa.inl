@@ -4,6 +4,134 @@ if(step==1){
     if(Online::active())N4_TestFailure("Play intercepted");
     step=380;return;
 }
+// Isolated UI walk, before any invitation, clipboard, browser or transport
+// action. Allow one presentation between capture and activating the next row.
+if(step>=411 && step<=434 && std::getenv("NEXO_QA_FLYOUT")){
+    const bool training=Named(std::getenv("NEXO_QA_FLYOUT"),"training");
+    const bool lobby=Named(name,training?"menu_xboxlive_basictraining":"menu_xboxlive_privatelobby");
+    if(Named(name,"basictraining_msg") || Named(name,"basictraining_difficulty")){
+        BO1_CaptureMenu(Named(name,"basictraining_msg")?"training_intro":"training_level");
+        if(!action(nullptr,"close self"))N4_TestFailure("training intro");
+        return;
+    }
+    if(step==411 || step==413 || step==415 || step==417){
+        if(!lobby)N4_TestFailure("Play expected lobby");
+        if(step==411)BO1_CaptureMenu(training?"play_training":"play_offline");
+        if(step==413 && !action(nullptr,"open select_map"))N4_TestFailure("Play maps");
+        if(step==415 && !action(nullptr,"open select_game_mode"))N4_TestFailure("Play modes");
+        if(step==417 && !action(nullptr,training?"open basictraining_settings":"open custom_game_create"))
+            N4_TestFailure("Play options");
+    }else if(step==414 || step==416){
+        if(!Named(name,step==414?"select_map":"select_game_mode"))N4_TestFailure("Play chooser");
+        if(training && step==416){
+            const auto *previous=Dvar_GetString("ui_preview");
+            const bool wasTeam=!Named(previous,"dm");
+            BO1_Trace(va("Training mode before %s",previous));
+            press(wasTeam?K_DOWNARROW:K_UPARROW);
+            step=422;return;
+        }
+        BO1_CaptureMenu(step==414?(training?"training_maps":"offline_maps"):
+                                  (training?"training_modes":"offline_modes"));
+        step=step==414?420:421;return;
+    }else if(step==422){
+        const char *mode=Dvar_GetString("ui_preview");
+        BO1_Trace(va("Training mode after %s",mode));
+        if(!Named(mode,"dm"))N4_TestFailure("training selection did not switch to FFA");
+        BO1_CaptureMenu("training_modes");
+        step=421;return;
+    }else if(step==420 || step==421){
+        press(K_ESCAPE);step=step==420?415:417;return;
+    }else if(step==418){
+        if(!Named(name,training?"basictraining_settings":"custom_game_create"))N4_TestFailure("Play settings");
+        BO1_CaptureMenu(training?"training_settings":"offline_settings");
+    }else if(step==419 && !training){
+        if(!action(nullptr,"custom_settings_general"))N4_TestFailure("general options");
+        step=423;return;
+    }else if(step==423){
+        if(!Named(name,"custom_settings_general"))N4_TestFailure("general options page");
+        BO1_CaptureMenu("offline_general");
+        step=424;return;
+    }else if(step>=424 && step<=432){
+        static const char *const pages[]={
+            "popup_respawn_settings","popup_lives_and_health_settings","popup_team_settings"};
+        const char *page=pages[(step-424)/3];
+        switch((step-424)%3){
+        case 0:
+            if(!Named(name,"custom_settings_general") || !action(nullptr,page))
+                N4_TestFailure("general settings submenu");
+            break;
+        case 1:
+            if(!Named(name,page))N4_TestFailure("wrong general settings submenu");
+            BO1_CaptureMenu(page);break;
+        case 2:press(K_ESCAPE);break;
+        }
+    }else if(step==419 || step==433){
+        BO1_Trace(training?"Training menu walk PASS":"Offline menu walk PASS");
+        Cbuf_AddText(0,"quit\n");step=96;return;
+    }
+    ++step;
+    return;
+}
+if(step>=380 && step<=410 && std::getenv("NEXO_QA_FLYOUT")){
+    if(!Named(name,NexoLan::zombies?"menu_xboxlive":"live_flyout"))return;
+    auto focusRow=[&](bool join){
+        const char *id=NexoLan::zombies?(join?"directory_zombie_join":"directory_zombie_host"):
+            (join?"ThirdFlyout":"SecondFlyout");
+        for(int i=0;i<menu->itemCount;i++){
+            auto *it=menu->items[i];
+            if(it && Named(it->window.name,id) &&
+               (Window_HasFocus(0,&it->window) || Item_SetFocus(0,dc,it,dc->cursor.x,dc->cursor.y))){
+                Menu_SetCursorItem(dc->contextIndex,menu,i);
+                return;
+            }
+        }
+        N4_TestFailure("missing private option");
+    };
+    switch(step++){
+    case 380:
+        BO1_CaptureMenu("play_menu");
+        if(std::getenv("NEXO_QA_LOBBY_ONLY"))step=410;
+        break;
+    case 381:
+        if(!action(NexoLan::zombies?"directory_zombie_browser":"FirstFlyout",nullptr))N4_TestFailure("directory");
+        break;
+    case 382:if(!Online::entry)N4_TestFailure("directory entry");BO1_CaptureMenu("play_profile");break;
+    case 383:press(K_DOWNARROW);break;
+    case 384:BO1_CaptureMenu("play_guest");break;
+    case 385:press(K_DOWNARROW);break;
+    case 386:BO1_CaptureMenu("play_launcher");break;
+    case 387:press(K_ESCAPE);break;
+    case 388:case 399:focusRow(step==400);break;
+    case 389:case 400:BO1_CaptureMenu(step==401?"play_join":"play_host");break;
+    case 390:case 401:press(K_ENTER);break;
+    case 391:case 402:
+        if(!Online::Pair::open || Online::Pair::hosting!=(step==392))N4_TestFailure("pair page");
+        BO1_CaptureMenu(step==392?"play_new":"play_link");break;
+    case 392:case 403:
+        if(Online::Pair::rows()!=2)N4_TestFailure("expected automatic route");
+        press(K_DOWNARROW);press(K_ENTER);break;
+    case 393:case 404:
+        if(!Online::Pair::expanded)N4_TestFailure("pair options");
+        BO1_CaptureMenu(step==394?"play_new_more":"play_link_more");break;
+    case 394:case 405:press(K_DOWNARROW);break;
+    case 395:case 406:BO1_CaptureMenu(step==396?"play_new_route":"play_link_route");break;
+    case 396:case 407:press(K_ESCAPE);break;
+    case 397:case 408:if(Online::active())press(K_ESCAPE);break;
+    case 398:case 409:
+        if(Online::active() || NexoOnline::pending())N4_TestFailure("back to Play");
+        break;
+    case 410:
+        BO1_Trace("Play menu walk PASS");
+        if(!NexoLan::zombies && (Named(std::getenv("NEXO_QA_FLYOUT"),"training") ||
+                                 Named(std::getenv("NEXO_QA_FLYOUT"),"offline"))){
+            if(!action(Named(std::getenv("NEXO_QA_FLYOUT"),"training")?"FourthFlyout":"FifthFlyout",nullptr))
+                N4_TestFailure("training/offline action");
+            step=411;break;
+        }
+        Cbuf_AddText(0,"quit\n");step=96;break;
+    }
+    return;
+}
 if(step==380 || step==381 || step==382 || step==383){
     if(!Named(name,NexoLan::zombies?"menu_xboxlive":"live_flyout"))return;
     const bool testPrivate=std::getenv("NEXO_QA_HOST_ONLY")!=nullptr;

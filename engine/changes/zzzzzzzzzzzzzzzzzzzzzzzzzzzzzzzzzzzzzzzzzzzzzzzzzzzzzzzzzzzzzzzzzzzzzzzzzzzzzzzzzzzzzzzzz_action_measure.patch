@@ -1,0 +1,19 @@
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -12752,6 +12752,15 @@
+             }
+         }
+ #endif
++#ifdef BO1_LOCAL_MODULES
++        if(confirm && N4_BackgroundTest() && std::getenv("NEXO_QA_MENU_BOUNDS") &&
++           NexoMenuProbe::active && NexoMenuProbe::frames==2 &&
++           NexoMenuProbe::locale>=0 && NexoMenuProbe::locale<13){
++            BO1_Trace(va("Probe action %d row=%d col=%d span=%.1f scale=%.4f width=%d",
++                NexoMenuProbe::locales[NexoMenuProbe::locale],row,col,span,listScale,
++                UI_TextWidth(text,maxChars,font,listScale)));
++        }
++#endif
+         UI_DrawText(
+             scrPlace,
+             (char *)text,

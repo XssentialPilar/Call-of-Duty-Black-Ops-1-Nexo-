@@ -1,0 +1,68 @@
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -699,6 +699,22 @@
+     return 0;
+ }
+ 
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++#include "bo1_combat_row.h"
++#endif
++
++// Use one coordinate conversion for the start, target and steady state
++// so scrolling (including a second wheel event mid-animation) stays put.
++static double Item_ExpressionX(int localClientNum, itemDef_s *item)
++{
++    const double x = GetExpressionFloat(localClientNum, item, &item->rectExpData->rectXExp);
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    return NexoCombatRow::fromFrame(item, x);
++#else
++    return x;
++#endif
++}
++
+ void __cdecl Item_AnimateToState(
+                 int localClientNum,
+                 UiContext *dc,
+@@ -740,11 +756,8 @@
+                 if ( item->rectExpData->rectXExp.filename )
+                 {
+                     parent = item->parent;
+-                    item->animInfo->currentAnimState.rectClient.x = GetExpressionFloat(
+-                                                                                                                        localClientNum,
+-                                                                                                                        item,
+-                                                                                                                        &item->rectExpData->rectXExp)
+-                                                                                                                + parent->window.rect.x;
++                    item->animInfo->currentAnimState.rectClient.x = Item_ExpressionX(localClientNum, item)
++                            + parent->window.rect.x;
+                 }
+                 if ( item->rectExpData->rectYExp.filename )
+                 {
+@@ -884,7 +897,7 @@
+             if ( item->rectExpData->rectXExp.filename )
+             {
+                 v7 = (1.0 - lerpValue) * item->animInfo->currentAnimState.rectClient.x;
+-                item->window.rectClient.x = GetExpressionFloat(localClientNum, item, &item->rectExpData->rectXExp) * lerpValue
++                item->window.rectClient.x = Item_ExpressionX(localClientNum, item) * lerpValue
+                                                                     + v7;
+             }
+             else
+@@ -10842,7 +10855,7 @@
+                     if ( item->rectExpData->rectXExp.filename )
+                     {
+                         v3 = item->parent;
+-                        item->window.rect.x = GetExpressionFloat(localClientNum, item, &item->rectExpData->rectXExp)
++                        item->window.rect.x = Item_ExpressionX(localClientNum, item)
+                                                                 + v3->window.rect.x;
+                     }
+                     if ( item->rectExpData->rectYExp.filename )
+@@ -11400,6 +11413,9 @@
+ #endif
+ #ifdef BO1_LOCAL_MODULES
+         auto bounds=item->window.rect;
++#ifndef KISAK_SP
++        NexoCombatRow::caption(item, bounds);
++#endif
+         const bool selector=item->type==10 || item->type==11;
+         const bool rulesPanel=menuRow && (!I_strnicmp(menuName,"custom_settings_",16) ||
+             !I_stricmp(menuName,"popup_respawn_settings") || !I_stricmp(menuName,"popup_lives_and_health_settings") ||

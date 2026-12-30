@@ -1,0 +1,69 @@
+diff --git a/src/cgame_mp/cg_ents_mp.cpp b/src/cgame_mp/cg_ents_mp.cpp
+--- a/src/cgame_mp/cg_ents_mp.cpp
++++ b/src/cgame_mp/cg_ents_mp.cpp
+@@ -2446,6 +2446,18 @@
+         if ( obj && (cent->nextState.lerp.eFlags & 0x200) == 0 )
+ #endif
+         {
++#ifdef KISAK_MP
++            if(!localClientNum && obj->numModels && obj->models && obj->models[0] && obj->models[0]->name && !strncmp(obj->models[0]->name,"mp_radiation_exca_",18)){
++                static int sampleTime=-1;
++                int t=CG_GetLocalClientGlobals(0)->time;
++                int id=s1->number;
++                if (sampleTime<0 || t<sampleTime || t-sampleTime>=500) sampleTime=t;
++                if (sampleTime==t){
++                    float *p=cent->pose.origin,*b=s1->lerp.pos.trBase,*d=s1->lerp.pos.trDelta;
++                    Com_Printf(14,"RADTRACE %d %d %s p %d pos %.1f %.1f %.1f base %.1f %.1f %.1f delta %.1f %.1f %.1f type %d angles %.1f %.1f %.1f\n",t,id,obj->models[0]->name,s1->clientLinkInfo.parentEnt,p[0],p[1],p[2],b[0],b[1],b[2],d[0],d[1],d[2],(int)s1->lerp.pos.trType,cent->pose.angles[0],cent->pose.angles[1],cent->pose.angles[2]);
++                }
++            }
++#endif
+             CG_GetLightingOrigin(cent, lightingOrigin);
+             renderFxFlags = 0;
+             if ( cent->destructible )
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -1853,7 +1853,11 @@
+                     step=101;when=now;return;
+                 }
+             }
+-            if(firstSpawn && now-firstSpawn>(rotate?185000u:115000u)) {
++            if(firstSpawn && now-firstSpawn>155000u && !table) {
++                BO1_CaptureMenu("radiation_end");
++                step=101;when=now;return;
++            }
++            if(firstSpawn && now-firstSpawn>180000u) {
+                 BO1_CaptureMenu("mptimeout");
+                 N4_TestFailure("MP intermission timeout");
+                 step=101;when=now;return;
+@@ -3041,8 +3045,8 @@
+             // Exercise actual intermission and its final challenge updates
+             // instead of simulating points or writing the player's stats.
+             if(std::getenv("NEXO_QA_REWARD_END")){
+-                Dvar_SetFromStringByName("scr_tdm_timelimit","1");
+-                Dvar_SetFromStringByName("scr_tdm_scorelimit","300");
++                Dvar_SetFromStringByName("scr_tdm_timelimit","10");
++                Dvar_SetFromStringByName("scr_tdm_scorelimit","30000");
+             }
+             if(!action(nullptr,"StartListenServer"))N4_TestFailure("LAN start not found");
+ #endif
+@@ -3438,7 +3442,7 @@
+             const bool off = Named(botCase,"off");
+             const bool full = Named(botCase,"full");
+             if (step==1) {
+-                Dvar_SetStringByName("ui_mapname",const_cast<char *>("mp_nuked"));
++                Dvar_SetStringByName("ui_mapname",const_cast<char *>("mp_radiation"));
+                 Dvar_SetStringByName("ui_gametype", const_cast<char *>(ffa?"dm":Named(botCase,"dom")?"dom":"tdm"));
+                 Dvar_SetIntByName("nexo_bots_friendly", full ? 8 : 0);
+                 Dvar_SetIntByName("nexo_bots_enemy", full ? 9 : 0);
+@@ -3530,8 +3534,8 @@
+                     Dvar_SetFromStringByName("scr_dom_timelimit","1");
+                     Dvar_SetFromStringByName("scr_dom_scorelimit","5");
+                 } else if(Named(botCase,"coop")) {
+-                    Dvar_SetFromStringByName("scr_tdm_timelimit","1");
+-                    Dvar_SetFromStringByName("scr_tdm_scorelimit","300");
++                    Dvar_SetFromStringByName("scr_tdm_timelimit","10");
++                    Dvar_SetFromStringByName("scr_tdm_scorelimit","30000");
+                 }
+             }
+             if(!botCase) Dvar_SetStringByName("ui_mapname",const_cast<char *>("mp_array"));

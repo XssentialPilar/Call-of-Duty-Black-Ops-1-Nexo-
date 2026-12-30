@@ -3,9 +3,59 @@
 #include <cstring>
 #include <cstdio>
 
+static void privateRoster(bool zm, bool link, bool anonymous) {
+    using namespace NexoLan;
+    const Endpoint peer{link ? 0xc0000201u : 0xc0a80110u, 3074};
+    const char *const preferred = GuestId::suggested("Local_4", link, anonymous);
+    assert(std::strcmp(preferred, anonymous ? "NEXO" : "Local_4") == 0);
+    auto request = roomRequest(peer, 18, zm);
+    // LAN discovery sends no name. The invitation query is private.
+    if (link) std::memcpy(request.data() + 24, preferred, std::strlen(preferred));
+    Endpoint dest{};
+    char incoming[maxName + 1]{};
+    assert(readRoomRequest(request.data(), request.size(), zm, dest, incoming));
+    assert(dest == peer && std::strcmp(incoming, link ? preferred : "") == 0);
+    RoomInfo view{};
+    view.server.address = dest;
+    view.server.players = 4;
+    view.session = 42;
+    std::strcpy(view.server.map, zm ? "zombie_theater" : "mp_nuked");
+    std::strcpy(view.server.mode, zm ? "zom" : "tdm");
+    const char *const expected[] = {"Host_1", "Local-2", "Player.3", anonymous ? "NEXO-04" : "Local_4"};
+    std::strcpy(view.server.name, GuestId::suggested(expected[0], link));
+    for (int i = 0; i < 4; ++i) {
+        char scratch[maxName + 1]{};
+        const char *name = i == 3 ? (link ? incoming : preferred) : GuestId::suggested(expected[i], link);
+        std::strcpy(view.players[i].name, GuestId::assigned(name, i, scratch));
+    }
+    for (int phase = 0; phase < 4; ++phase) {
+        view.inLobby = phase == 0 || phase == 3;
+        view.inProgress = phase == 2;
+        RoomPacket packet{};
+        assert(roomResponse(view, 18, zm, packet));
+        bool closed = true;
+        RoomInfo received{};
+        assert(readRoomResponse(packet.data(), packet.size(), zm, peer, 18, received, closed));
+        assert(!closed && received.inLobby == view.inLobby && received.inProgress == view.inProgress);
+        assert(received.server.players == 4 && std::strcmp(received.server.name, expected[0]) == 0);
+        for (int i = 0; i < 4; ++i) assert(std::strcmp(received.players[i].name, expected[i]) == 0);
+    }
+}
+
 int main() {
     using namespace NexoLan;
     static_assert(maxName == 20 && limit(false) == 18 && limit(true) == 4);
+    const char *invalid[] = {nullptr, "", "NEXO-01", "nExO-18", "  Gamer", "Player^1", "123456789012345678901"};
+    for (const char *alias : invalid) {
+        assert(!*GuestId::suggested(alias, false));
+        assert(std::strcmp(GuestId::suggested(alias, true), "NEXO") == 0);
+    }
+    for (bool zm : {false, true}) {
+        privateRoster(zm, false, false);
+        privateRoster(zm, true, false);
+        privateRoster(zm, true, true);
+    }
+    std::puts("PASS MP and ZM private rosters: LAN, link, anonymous, four seats, match and return");
     char profile[] = "NEXO";
     char seats[limit(false)][maxName + 1]{};
     for (int slot = limit(false) - 1; slot >= 0; --slot) {

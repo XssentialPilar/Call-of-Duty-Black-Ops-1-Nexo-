@@ -2,6 +2,9 @@
 #include <vector>
 #include <string>
 #include <cstdio>
+#ifdef BO1_LOCAL_MODULES
+extern void BO1_DisplayBootProgress();
+#endif
 namespace BO1Index {
 struct Entry {
     DWORD pos,crc,size;
@@ -77,6 +80,9 @@ static bool get(const char *path, unsigned char *file, unsigned n,
 static void report() {
     char msg[110];
     sprintf_s(msg,"IWD index hits=%u built=%u images=%u",hits,misses,images);
+#ifdef BO1_LOCAL_MODULES
+    BO1_DisplayBootProgress();
+#endif
     BO1_Trace(msg);
     hits=misses=images=0;
 }

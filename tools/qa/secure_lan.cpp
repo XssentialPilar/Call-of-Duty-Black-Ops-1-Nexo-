@@ -268,7 +268,7 @@ bool pairIce(bool hostRole,bool stun,bool deny){
                 return false;
             }
         }
-        require(!Ice::importCode(false,false,"nexo-bo1-1.4.0://mp/join/a nexo-bo1-1.4.0://mp/join/b") &&
+        require(!Ice::importCode(false,false,"nexo-bo1-1.4.1://mp/join/a nexo-bo1-1.4.1://mp/join/b") &&
                 Ice::phase()==Ice::Phase::Pass,"reject multiple codes without charging a retry");
         const std::string wrapped=" <"+std::string(in,80)+"\r\n"+std::string(in+80)+"> ";
         require(Ice::importCode(false,false,wrapped.c_str()),"decrypt wrapped host invitation");
@@ -353,7 +353,7 @@ void clipboardCases(const char *line,char (&out)[Ice::maxCode]){
         return Ice::testClipboard(text.c_str(),text.size()+1,out);
     };
     const auto suffix=link.substr(sizeof(NexoVersion::scheme)-1);
-    for(auto prefix:{L"nexo://",L"nexo-bo1-1.3.12://",L"nexo-bo1-1.4.1://"}){
+    for(auto prefix:{L"nexo://",L"nexo-bo1-1.3.12://",L"nexo-bo1-1.4.0://",L"nexo-bo1-1.4.2://"}){
         const auto foreign=prefix+suffix;
         require(!read(foreign) && Ice::linkIssue()==Ice::LinkIssue::Version,"different release in clipboard");
     }
@@ -385,9 +385,9 @@ DWORD shareRoom(bool hostRole,bool stun,unsigned waitMs,bool reverse,bool simult
             char clean[Ice::maxCode]{};
             clipboardCases(code,clean);
             require(!Ice::contactGuest(clean,0) && Ice::linkIssue()==Ice::LinkIssue::Capacity,"no capacity");
-            require(!Ice::contactGuest(zombies?"nexo-bo1-1.4.0://mp/guest/abc":"nexo-bo1-1.4.0://zm/guest/abc",1) &&
+            require(!Ice::contactGuest(zombies?"nexo-bo1-1.4.1://mp/guest/abc":"nexo-bo1-1.4.1://zm/guest/abc",1) &&
                     Ice::linkIssue()==Ice::LinkIssue::WrongMode,"wrong game mode");
-            require(!Ice::contactGuest(zombies?"nexo-bo1-1.4.0://zm/room/abc":"nexo-bo1-1.4.0://mp/room/abc",1) &&
+            require(!Ice::contactGuest(zombies?"nexo-bo1-1.4.1://zm/room/abc":"nexo-bo1-1.4.1://mp/room/abc",1) &&
                     Ice::linkIssue()==Ice::LinkIssue::NeedGuest,"wrong link direction");
             auto tail=std::strlen(clean)-7;
             const char saved=clean[tail];clean[tail]=saved=='a'?'b':'a';
@@ -443,7 +443,7 @@ DWORD shareRoom(bool hostRole,bool stun,unsigned waitMs,bool reverse,bool simult
         clock.start(pasted);
         char clean[Ice::maxCode]{};
         clipboardCases(code,clean);
-        require(!Ice::joinRoom(zombies?"nexo-bo1-1.4.0://zm/guest/abc":"nexo-bo1-1.4.0://mp/guest/abc",false) &&
+        require(!Ice::joinRoom(zombies?"nexo-bo1-1.4.1://zm/guest/abc":"nexo-bo1-1.4.1://mp/guest/abc",false) &&
                 Ice::linkIssue()==Ice::LinkIssue::NeedRoom,"need a room link");
 #ifdef NEXO_FILTER_TEST
         if(std::getenv("NEXO_TEST_OPTOUT"))stun=false;

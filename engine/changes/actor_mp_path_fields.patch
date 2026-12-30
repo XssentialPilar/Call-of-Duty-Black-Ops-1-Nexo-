@@ -1,0 +1,40 @@
+diff --git a/src/game_mp/actor_mp.cpp b/src/game_mp/actor_mp.cpp
+--- a/src/game_mp/actor_mp.cpp
++++ b/src/game_mp/actor_mp.cpp
+@@ -1837,13 +1837,25 @@
+     {
+         __debugbreak();
+     }
++    // Read the actual path points. Offsets relative to the physics array
++    // used the direction components as segment length and previous node ID.
++    // Validate indices before any dereference, including in diagnostics.
++    if ( self->Path.wPathLen < 0 ||
++         self->Path.wPathLen > int(sizeof(self->Path.pts) / sizeof(self->Path.pts[0])) ||
++         (self->Path.wPathLen && (self->Path.wNegotiationStartNode < 0 ||
++          self->Path.wNegotiationStartNode >= self->Path.wPathLen)) )
++    {
++        if ( !Assert_MyHandler(__FILE__, __LINE__, 0, "%s", "Actor path indices out of range") )
++            __debugbreak();
++        return eThinkResult;
++    }
+     if ( self->Path.wPathLen > 1
+-        && *((float *)&self->Physics.proximity_data.prims[195].tree + 7 * self->Path.wPathLen) < self->Path.fCurrLength )
++        && self->Path.pts[self->Path.wPathLen - 2].fOrigLength < self->Path.fCurrLength )
+     {
+         v1 = va(
+                      "self->Path.fCurrLength: %g, self->Path.pts[self->Path.wPathLen - 2].fOrigLength: %g",
+                      self->Path.fCurrLength,
+-                     *((float *)&self->Physics.proximity_data.prims[195].tree + 7 * self->Path.wPathLen));
++                     self->Path.pts[self->Path.wPathLen - 2].fOrigLength);
+         if ( !Assert_MyHandler(
+                         "C:\\projects_pc\\cod\\codsrc\\src\\game_mp\\actor_mp.cpp",
+                         1379,
+@@ -1855,7 +1867,7 @@
+     }
+     if ( Path_HasNegotiationNode(&self->Path)
+         && (self->Path.pts[self->Path.wNegotiationStartNode].iNodeNum < 0
+-         || *((int *)&self->Physics.proximity_data.prims[199].tree + 7 * self->Path.wNegotiationStartNode) < 0)
++         || self->Path.pts[self->Path.wNegotiationStartNode - 1].iNodeNum < 0)
+         && !Assert_MyHandler(
+                     "C:\\projects_pc\\cod\\codsrc\\src\\game_mp\\actor_mp.cpp",
+                     1380,

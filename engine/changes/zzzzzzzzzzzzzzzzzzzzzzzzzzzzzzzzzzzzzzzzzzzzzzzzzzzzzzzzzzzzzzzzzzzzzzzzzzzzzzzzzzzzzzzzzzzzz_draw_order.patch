@@ -1,0 +1,41 @@
+diff --git a/src/gfx_d3d/r_drawsurf.cpp b/src/gfx_d3d/r_drawsurf.cpp
+--- a/src/gfx_d3d/r_drawsurf.cpp
++++ b/src/gfx_d3d/r_drawsurf.cpp
+@@ -9,14 +9,20 @@
+ volatile int g_processCodeMesh;
+ volatile int g_processMarkMesh;
+ 
++// The packed draw surface is its entire sort key. Material runs may
++// already be ordered. Keep the original sorter for small or unsorted lists.
++static_assert(sizeof(GfxDrawSurf) == sizeof(unsigned long long));
+ void __cdecl R_SortDrawSurfs(GfxDrawSurf *drawSurfList, int surfCount)
+ {
+     if (surfCount < 2)
+         return;
+ 
+-    std::sort(drawSurfList, drawSurfList + surfCount, [](const GfxDrawSurf &a, const GfxDrawSurf &b) {
++    const auto less = [](const GfxDrawSurf &a, const GfxDrawSurf &b) {
+         return a.packed < b.packed;
+-    });
++    };
++    if (surfCount >= 48 && std::is_sorted(drawSurfList, drawSurfList + surfCount, less))
++        return;
++    std::sort(drawSurfList, drawSurfList + surfCount, less);
+ }
+ 
+ void __cdecl R_ReverseSortDrawSurfs(GfxDrawSurf *drawSurfList, int surfCount)
+@@ -25,9 +31,12 @@
+         return;
+ 
+     constexpr unsigned long long primaryMask = 0x3full << 58;
+-    std::sort(drawSurfList, drawSurfList + surfCount, [](const GfxDrawSurf &a, const GfxDrawSurf &b) {
++    const auto less = [](const GfxDrawSurf &a, const GfxDrawSurf &b) {
+         return (a.packed ^ primaryMask) < (b.packed ^ primaryMask);
+-    });
++    };
++    if (surfCount >= 48 && std::is_sorted(drawSurfList, drawSurfList + surfCount, less))
++        return;
++    std::sort(drawSurfList, drawSurfList + surfCount, less);
+ }
+ 
+ void __cdecl R_SortWorldSurfaces()

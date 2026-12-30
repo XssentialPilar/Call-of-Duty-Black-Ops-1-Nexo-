@@ -28,13 +28,16 @@ public:
     enum class LoadResult { Fresh, Loaded, Unreadable };
     using Validator=bool (*)(OfflineProfileSnapshot &);
 private:
-    enum class State {Missing, Valid, Damaged, Busy};
+    enum class State {Missing, Read, Valid, Damaged, Busy};
     using Snapshot=OfflineProfileSnapshot;
     static constexpr size_t Header=32, PlainBytes=Header+Snapshot::PayloadBytes+4;
     static constexpr size_t MaxBytes=PlainBytes+16384;
     using Bytes=std::vector<BYTE>;
     std::string old[2],paths[2],purpose;
     Bytes last;
+    // Exact protected bytes of the last fully validated MP generations.
+    // Never infer identity from a timestamp, file size or legacy checksum.
+    Bytes verified[2];
     Validator validate=nullptr;
     uint32_t version=0,bits=0;
     uint64_t generation=0;
@@ -77,7 +80,7 @@ private:
         for(unsigned i=0;i<10;++i)if(!std::memchr(s.Name(i),0,Snapshot::NameBytes))return false;
         return true;
     }
-    State read(const std::string &path,bool legacy,Snapshot &s,uint64_t &seq) const{
+    static State readRaw(const std::string &path,bool legacy,Bytes &raw){
         Handle file{CreateFileA(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
             nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
         if(file.f==INVALID_HANDLE_VALUE){
@@ -90,13 +93,26 @@ private:
         const DWORD length=info.nFileSizeLow;
         if(info.nFileSizeHigh || !length || length>MaxBytes || (legacy && length!=PlainBytes))
             return State::Damaged;
-        Bytes raw(length);
+        raw.resize(length);
         DWORD got=0;
         if(!ReadFile(file.f,raw.data(),length,&got,nullptr) || got!=length || !file.close())return State::Busy;
+        return State::Read;
+    }
+    bool sameProtectedPair() const{
+        if(copies!=2 || active<0 || verified[0].empty() || verified[1].empty())return false;
+        Bytes raw;
+        for(int i=0;i<2;++i)
+            if(readRaw(paths[i],false,raw)!=State::Read || raw!=verified[i])return false;
+        return true;
+    }
+    State read(const std::string &path,bool legacy,Snapshot &s,uint64_t &seq,Bytes *accepted=nullptr) const{
+        Bytes raw;
+        const State state=readRaw(path,legacy,raw);
+        if(state!=State::Read)return state;
         const BYTE *data=raw.data();
         Protected open;
         if(!legacy){
-            DATA_BLOB source{length,raw.data()},entropy=context();
+            DATA_BLOB source{DWORD(raw.size()),raw.data()},entropy=context();
             if(!CryptUnprotectData(&source,nullptr,&entropy,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&open.blob) ||
                open.blob.cbData!=PlainBytes || !open.blob.pbData)return State::Damaged;
             data=open.blob.pbData;
@@ -108,16 +124,19 @@ private:
         seq=get<uint64_t>(data+24);
         if(!seq)return State::Damaged;
         std::memcpy(s.bytes.data(),data+Header,Snapshot::PayloadBytes);
-        return namesValid(s) && (!validate || validate(s))?State::Valid:State::Damaged;
+        if(!namesValid(s) || (validate && !validate(s)))return State::Damaged;
+        if(accepted && validate && !legacy)*accepted=std::move(raw);
+        return State::Valid;
     }
     LoadResult latest(Snapshot &s){
         active=-1;generation=0;copies=0;
+        for(auto &bytes:verified)bytes.clear();
         for(bool legacy:{false,true}){
             bool present=false;
             for(int i=0;i<2;++i){
                 Snapshot candidate;
                 uint64_t seq=0;
-                State state=read(legacy?old[i]:paths[i],legacy,candidate,seq);
+                State state=read(legacy?old[i]:paths[i],legacy,candidate,seq,&verified[i]);
                 if(state==State::Busy)return LoadResult::Unreadable;
                 if(state!=State::Missing)present=true;
                 if(state!=State::Valid)continue;
@@ -132,7 +151,7 @@ private:
         }
         return LoadResult::Fresh;
     }
-    bool publish(int target,const Snapshot &s,uint64_t seq) const{
+    bool publish(int target,const Snapshot &s,uint64_t seq){
         Bytes raw(PlainBytes);
         auto *p=raw.data();
         std::memcpy(p,"NXMPPRF2",8);
@@ -157,10 +176,12 @@ private:
         ok=file.close() && ok;
         Snapshot check;
         uint64_t revision=0;
-        if(!ok || read(temp,false,check,revision)!=State::Valid || revision!=seq || check.bytes!=s.bytes ||
+        Bytes accepted;
+        if(!ok || read(temp,false,check,revision,&accepted)!=State::Valid || revision!=seq || check.bytes!=s.bytes ||
            !MoveFileExA(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
             DeleteFileA(temp.c_str());return false;
         }
+        verified[target]=std::move(accepted);
         return true;
     }
 public:
@@ -190,17 +211,24 @@ public:
         Handle guard{CreateFileA(lock.c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,
                                   FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
         if(guard.f==INVALID_HANDLE_VALUE)return false;
-        OfflineProfileStore current=*this;
-        Snapshot disk;
-        const auto status=current.latest(disk);
-        if(status==LoadResult::Unreadable || current.generation!=generation ||
-           (generation && last!=disk.bytes) || (copies && !current.copies))return false;
-        const int target=current.active==0?1:0;
+        // Keep both disk reads under the writer lock. Only elide redundant
+        // DPAPI and DDL checks for an exact match of both protected blobs.
+        // A change to either copy requires full recovery/conflict checks.
+        if(!sameProtectedPair()){
+            OfflineProfileStore current=*this;
+            Snapshot disk;
+            const auto status=current.latest(disk);
+            if(status==LoadResult::Unreadable || current.generation!=generation ||
+               (generation && last!=disk.bytes) || (copies && !current.copies))return false;
+            active=current.active;copies=current.copies;
+            for(int i=0;i<2;++i)verified[i]=std::move(current.verified[i]);
+        }
+        const int target=active==0?1:0;
         if(!publish(target,s,generation+1))return false;
         ++generation;active=target;last=s.bytes;
         // Fresh profile or read-only import. Seed a second protected copy
         // immediately. A failed mirror is retried on the next unchanged save.
-        copies=(current.copies || publish(1-target,s,generation))?2:1;
+        copies=(copies || publish(1-target,s,generation))?2:1;
         return true;
     }
 };

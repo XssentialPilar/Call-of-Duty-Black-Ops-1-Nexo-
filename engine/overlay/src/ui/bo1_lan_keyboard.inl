@@ -12,7 +12,7 @@ namespace Osk {
 enum class Layer { Letters, Symbols, Accents };
 enum class List { None, Options, Language };
 enum class Shift { Lower, Once, Locked };
-enum class Language { English, Spanish, French, German };
+#include "bo1_keyboard_layouts.inl"
 enum : int { ShiftKey=40, Symbols=41, Accents=42, Space=43, LanguageKey=47, Erase=48,
              EndKey=50, HomeKey=51, LeftKey=52, RightKey=53, Paste=54, Options=55,
              Control=56, Done=58, Reveal=60, Field=61, ListFirst=70 };
@@ -20,7 +20,8 @@ constexpr float leftKey=-165.f,pitch=33.f,keyY=4.f,step=24.f;
 struct Editor {
     size_t cursor=0,anchor=0;
     int cell=20,choice=0;
-    int column=0;
+    int column=0,bookPage=0;
+    wchar_t pending=0;
     Shift shift=Shift::Once;
     Layer layer=Layer::Letters;
     List list=List::None;
@@ -28,7 +29,9 @@ struct Editor {
 };
 static Editor edit;
 static Language language=Language::English;
-static bool configured=false;
+static int previousGame=-2;
+static constexpr float layoutPitch=20.5f;
+static constexpr int rowsPerColumn=(languageCount+1)/2;
 static const char *value(){return password()?typing.get():nameInput()?draft:manual;}
 static size_t length(){return password()?typing.used:std::strlen(value());}
 constexpr size_t profileLimit=16;
@@ -48,7 +51,11 @@ static const char *profileRule(){
 }
 static size_t limit(){return edit.localProfile?profileLimit:password()?LanSecret::capacity:nameInput()?NexoLan::maxName:21;}
 static void reset(){
-    if(!configured){language=spanish()?Language::Spanish:Language::English;configured=true;}
+    const int game=LocalLanguage::current(LocalLanguage::Game);
+    if(game!=previousGame){
+        language=defaultLayout(game);
+        previousGame=game;
+    }
     edit=Editor{};
     edit.anchor=edit.cursor=length();
     edit.cell=page==Page::Direct?0:password()?35:20;
@@ -169,6 +176,24 @@ static bool writeChar(wchar_t c){
     return accepted;
 }
 static void physical(int c){
+    // Wide characters from the game window are distinct from T5 legacy
+    // single-byte events. Only commit a complete UTF-16 scalar.
+    const wchar_t previousHigh=edit.pending;
+    edit.pending=0;
+    if((c&0xffff0000u)==0x200000u){
+        const wchar_t unit=wchar_t(c);
+        if(unit>=0xd800 && unit<=0xdbff){edit.pending=unit;return;}
+        if(unit>=0xdc00 && unit<=0xdfff){
+            if(previousHigh){
+                wchar_t pair[]={previousHigh,unit,0};
+                if(appendWide(pair,3))sound(Cue::Type);
+                SecureZeroMemory(pair,sizeof pair);
+            }
+            return;
+        }
+        if(unit>=128){writeChar(unit);return;}
+        c=int(unit);
+    }
     if(c==3){
         // Copy public text only. Even a temporarily revealed match password
         // must not be copied into the Windows clipboard history.
@@ -190,14 +215,9 @@ static void physical(int c){
     else error(LocalLanguage::caption("Invalid character.","Caracter no valido."));
 }
 static bool direct(){return page==Page::Direct;}
-static const char *languageName(){
-    switch(language){
-        case Language::English:return "EN";
-        case Language::Spanish:return "ES";
-        case Language::French:return "FR";
-        default:return "DE";
-    }
-}
+static const char *languageName(){return layouts[int(language)].code;}
+static bool bookOpen(){return password() && edit.layer==Layer::Accents && book(language);}
+static bool pageKey(int i){return (i==38 || i==39) && bookOpen();}
 static wchar_t character(int i){
     if(i<0 || i>=40)return 0;
     if(direct())return i<10?L"1234567890"[i]:i==10?L'.':i==15?L':':0;
@@ -212,6 +232,16 @@ static wchar_t character(int i){
         static_assert(sizeof(symbols)/sizeof(*symbols)==41);
         return symbols[i];
     }
+    if(password() && i>=10){
+        const int slot=i-10;
+        if(bookOpen()){
+            if(i>=38)return i==38?L'<':L'>';
+            const auto *chars=book(language)+edit.bookPage*28;
+            for(int j=0;j<slot;++j)if(!chars[j])return 0;
+            return chars[slot];
+        }
+        if(auto c=alternate(language,slot,upper,edit.layer==Layer::Accents))return c;
+    }
     if(edit.layer==Layer::Accents){
         constexpr wchar_t high[]=L"1234567890" L"\u00c1\u00c9\u00cd\u00d3\u00da\u00d1\u00dc\u00c7\u00bf\u00a1"
             L"\u00c0\u00c8\u00cc\u00d2\u00d9\u00c4\u00cb\u00cf\u00d6\u00df" L"\u00c2\u00ca\u00ce\u00d4\u00db\u00c3\u00d5\u00c6\u00d8\u00c5";
@@ -225,6 +255,7 @@ static wchar_t character(int i){
         language==Language::German?L"QWERTZUIOPASDFGHJKL YXCVBNM":L"QWERTYUIOPASDFGHJKL ZXCVBNM";
     if(i>=37)return i==37?L'-':i==38?L'_':password()?L'/':L'.';
     wchar_t c=layout[i-10];
+    if(i==29 && language!=Language::French && nameInput())return page==Page::InputName?L'-':L'.';
     if(i==29 && language!=Language::French)c=language==Language::Spanish?(upper?L'\u00d1':L'\u00f1'):L'"';
     if(!upper && c>=L'A' && c<=L'Z')c+=L'a'-L'A';
     return c;
@@ -250,11 +281,10 @@ static int at(int row,int col){
         if(available(i) && i%10<=col && i%10+span(i)>col)return i;
     return -1;
 }
-static int count(){return edit.list==List::Language?4:direct()?4:password()?5:6;}
+static int count(){return edit.list==List::Language?languageCount:direct()?4:password()?5:6;}
 static const char *option(int i){
     if(edit.list==List::Language){
-        static const char *const names[]={"English    /    QWERTY","Espa\xf1ol    /    QWERTY","Fran\xe7" "ais    /    AZERTY","Deutsch    /    QWERTZ"};
-        return names[i];
+        return LocalLanguage::label(layouts[i].locale);
     }
     if(!i)return LocalLanguage::caption("Select all","Seleccionar todo");
     if(i==1)return LocalLanguage::caption("Paste","Pegar");
@@ -275,6 +305,7 @@ static void setLayer(Layer layer){
     // Keep the text selection and case mode. A shortcut can change layers
     // while focus is on a key that doesn't exist on the new layout.
     edit.layer=layer;
+    edit.bookPage=0;
     if(!available(edit.cell)){
         const int sameColumn=at(edit.cell/10,edit.column);
         select(sameColumn>=0?sameColumn:layer==Layer::Symbols?Symbols:20);
@@ -283,7 +314,8 @@ static void setLayer(Layer layer){
 }
 static void moveKey(int dx,int dy){
     if(edit.list!=List::None){
-        navigate(edit.choice,(edit.choice+count()+dx+dy)%count());
+        const int advance=(edit.list==List::Language?dx*rowsPerColumn:dx)+dy;
+        navigate(edit.choice,(edit.choice+count()+advance)%count());
         return;
     }
     // The IPv4 layout only has Erase in this row. Allow the pad to leave it.
@@ -323,9 +355,15 @@ static void activate(int i){
     }
     if(i==Reveal && password()){edit.visible=!edit.visible;sound(Cue::Click);return;}
     if(!available(i))return;
+    if(pageKey(i)){
+        const int n=pageCount(language);
+        edit.bookPage=(edit.bookPage+(i==38?n-1:1))%n;
+        sound(Cue::Click);return;
+    }
     if(i<40){
         const wchar_t c=character(i);
-        if(writeChar(c) && edit.shift==Shift::Once && ((c>=L'A' && c<=L'Z') || (c>=192 && c!=0xdf)))
+        if(writeChar(c) && edit.shift==Shift::Once && !bookOpen() &&
+           ((c>=L'A' && c<=L'Z') || (c>=192 && c!=0xdf && c<0x3000)))
             edit.shift=Shift::Lower;
         return;
     }
@@ -353,6 +391,13 @@ static void activate(int i){
 static int fieldHit(float px);
 static int hit(float px,float py){
     if(edit.list!=List::None){
+        if(edit.list==List::Language){
+            if(px<leftKey || px>=-leftKey || py<keyY || py>=keyY+rowsPerColumn*layoutPitch)return -1;
+            const int row=int((py-keyY)/layoutPitch);
+            const int id=(px>=0?rowsPerColumn:0)+row;
+            if(id>=count() || py-keyY-row*layoutPitch>=layoutPitch-1.f || (px>=-2 && px<0))return -1;
+            return ListFirst+id;
+        }
         if(px>=leftKey && px<-leftKey && py>=keyY && py<keyY+count()*step)return ListFirst+int((py-keyY)/step);
         return -1;
     }
@@ -378,7 +423,7 @@ static void key(int k,int down,int hit,float px){
     if(edit.list!=List::None){
         if(k==K_BUTTON_START || k==K_TAB){menu(List::None);sound(Cue::Back);}
         else if(k==K_ENTER || k==K_KP_ENTER || k==K_BUTTON_A || hit>=ListFirst || hit==okBtn)activate(edit.cell);
-        else if(up || dn || left || right)moveKey(0,up || left?-1:1);
+        else if(up || dn || left || right)moveKey(left?-1:right?1:0,up?-1:dn?1:0);
         return;
     }
     if(hit==Field){place(size_t(fieldHit(px)),shift);return;}

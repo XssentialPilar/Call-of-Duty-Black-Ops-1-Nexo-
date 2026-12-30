@@ -16,6 +16,8 @@ void BO1_SaveExit();
 void BO1_ResetFrontend();
 void BO1_ResetPointer();
 void BO1_MenuNotice(bool privateParty);
+// Only constant diagnostic codes. Never pass a name, userinfo or packet.
+void BO1_Emergency(const char *code);
 bool BO1_Transition();
 void BO1_MenuVideo(bool fullscreen);
 #endif

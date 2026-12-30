@@ -8,9 +8,19 @@ namespace NexoImages {
 inline constexpr const wchar_t *names[]={
     L"BO1-Story.dll", L"BO1-Multiplayer.dll", L"steam_api.dll",
     L"msvcp140.dll", L"vcruntime140.dll", L"BO1-Pads\\SDL3.dll",
-    L"bo1_audio_hook_x86.dll", L"bo1_spatial_daemon_x64.exe", L"libmysofa.dll", L"BO1-Languages.dll"
+#ifndef NEXO_NATIVE_AUDIO_ONLY
+    L"bo1_audio_hook_x86.dll", L"bo1_spatial_daemon_x64.exe", L"libmysofa.dll",
+#endif
+    L"BO1-Languages.dll"
 };
+constexpr size_t providerIndex=sizeof(names)/sizeof(names[0])-1;
+#ifdef NEXO_NATIVE_AUDIO_ONLY
+constexpr size_t tagSize=sizeof("NEXO-LOCAL-NATIVE-01")-1;
+constexpr bool externalRenderer=false;
+#else
 constexpr size_t tagSize=sizeof("NEXO-LOCAL-IMAGES-02")-1;
+constexpr bool externalRenderer=true;
+#endif
 static_assert(sizeof imageTable==tagSize + (sizeof(names)/sizeof(names[0]))*32);
 
 inline bool harden() {
@@ -93,7 +103,7 @@ class VerifiedFiles {
         return ok;
     }
 public:
-    bool spatialOK=true, languagesOK=true;
+    bool spatialOK=externalRenderer, languagesOK=true;
     VerifiedFiles()=default;
     VerifiedFiles(const VerifiedFiles&)=delete;
     VerifiedFiles &operator=(const VerifiedFiles&)=delete;
@@ -126,7 +136,7 @@ public:
                 if(i<6)return false;
                 // A missing provider disables additional languages and
                 // add-ons. Never load or search for a replacement DLL.
-                if(i==9){languagesOK=false;continue;}
+                if(i==providerIndex){languagesOK=false;continue;}
                 // Only the optional x64 renderer depends on this group.
                 spatialOK=false;
             }

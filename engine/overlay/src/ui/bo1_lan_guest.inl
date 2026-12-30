@@ -90,7 +90,7 @@ static void guestLobby(const char *a,bool pad){
 #ifdef KISAK_SP
         char label[NexoLan::maxName+1]{};
         const bool returned=waiting && NexoLan::Lobby::guest() && NexoLan::Lobby::seat>=0;
-        const char *display=NexoLan::GuestId::assigned(draft,returned?NexoLan::Lobby::seat:-1,label);
+        const char *display=NexoLan::GuestId::assigned(NexoLan::Lobby::nick,returned?NexoLan::Lobby::seat:-1,label);
         int self=-1;
         if(returned && display && *display){
             for(int i=0;i<server.players && i<NexoLan::seats;++i){
@@ -128,10 +128,10 @@ static void guestLobby(const char *a,bool pad){
         // Before joining there is no server seat for this client. A local
         // loadout preview belongs in the left column, outside the roster.
 #ifndef KISAK_SP
-        if(self<0 && *draft){
+        if(self<0 && *NexoLan::Lobby::nick){
             const float x=left+4;
             Roster::Line line;
-            line.draw(x,-6,0,-1,draft,rankStyle);
+            line.draw(x,-6,0,-1,NexoLan::Lobby::nick,rankStyle);
             text(x+Roster::inset,7,line.label,seam-x-Roster::inset-7,.27f);
         }
 #endif

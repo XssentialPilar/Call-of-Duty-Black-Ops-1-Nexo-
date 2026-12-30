@@ -1,0 +1,52 @@
+diff --git a/src/gfx_d3d/rb_backend.cpp b/src/gfx_d3d/rb_backend.cpp
+--- a/src/gfx_d3d/rb_backend.cpp
++++ b/src/gfx_d3d/rb_backend.cpp
+@@ -3607,6 +3607,11 @@
+                                                 cosAngle,
+                                                 dropShadowColor.packed);
+                                         else
++#ifdef BO1_LOCAL_MODULES
++                                            if (sinAngle!=0.f || cosAngle!=1.f ||
++                                                !NexoType::separateAcute(font,glyph,letter,material,xRot,yRot,w,
++                                                                        xScale,yScale,dropShadowColor.packed,false))
++#endif
+                                             RB_DrawStretchPicRotate(
+ #ifdef BO1_LOCAL_MODULES
+                                             NexoType::sheet(font,letter,material),
+@@ -3651,6 +3656,11 @@
+                                             cosAngle,
+                                             finalColor.packed);
+                                     else
++#ifdef BO1_LOCAL_MODULES
++                                        if (sinAngle!=0.f || cosAngle!=1.f ||
++                                            !NexoType::separateAcute(font,glyph,letter,material,xRot,ya+yAdj,w,
++                                                                    xScale,yScale,finalColor.packed,true))
++#endif
+                                         RB_DrawStretchPicRotate(
+ #ifdef BO1_LOCAL_MODULES
+                                             NexoType::sheet(font,letter,material),
+diff --git a/src/client/cl_console.cpp b/src/client/cl_console.cpp
+--- a/src/client/cl_console.cpp
++++ b/src/client/cl_console.cpp
+@@ -1106,6 +1106,9 @@
+                 --callDepth;
+                 return;
+             }
++#ifdef BO1_LOCAL_MODULES
++            const char *letterStart=text;
++#endif
+             c = SEH_ReadCharFromString(&text, 0);
+             if (c == 10)
+             {
+@@ -1157,7 +1160,10 @@
+                         if (c != 32 || !atStartOfBrokenLine)
+                         {
+ #ifdef BO1_LOCAL_MODULES
+-                            if(c>=NexoUtf::mark){
++                            // A Latin-1 glyph can originate in UTF-8 as well.
++                            // Keep it encoded in the ring so a subsequent byte
++                            // cannot merge with it into a different character.
++                            if(c>=NexoUtf::mark || (c>=128 && c<=255 && text-letterStart>1)){
+                                 char bytes[3];const int n=NexoUtf::encode(c,bytes);
+                                 if(con.lineOffset+n<int(sizeof con.textTempLine)){
+                                     memcpy(con.textTempLine+con.lineOffset,bytes,n);

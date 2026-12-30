@@ -1,0 +1,23 @@
+diff --git a/src/game_mp/ui_gameinfo_mp.cpp b/src/game_mp/ui_gameinfo_mp.cpp
+--- a/src/game_mp/ui_gameinfo_mp.cpp
++++ b/src/game_mp/ui_gameinfo_mp.cpp
+@@ -536,10 +536,15 @@
+         else
+             sharedUiInfo.customMatchGameTypes[i].splitscreen = 1;
+         v4 = StringTable_Lookup(table, 4, index, 6);
+-        if ( I_strcmp(v4, "YES") )
+-            sharedUiInfo.customMatchGameTypes[i].basictraining = 0;
+-        else
+-            sharedUiInfo.customMatchGameTypes[i].basictraining = 1;
++        // The PC table stores the short localization key in column 6,
++        // while the alternate schema stores the Combat Training flag.
++        // Recognize only the two stock bot modes for the retail schema.
++        // Explicit NO, missing rows and other modes remain unavailable.
++        const bool retailTraining = v1 && v4 &&
++            ((!I_stricmp(v1, "tdm") && !I_stricmp(v4, "MPUI_TEAM_DEATHMATCH")) ||
++             (!I_stricmp(v1, "dm") && !I_stricmp(v4, "MPUI_DEATHMATCH")));
++        sharedUiInfo.customMatchGameTypes[i].basictraining =
++            (v4 && !I_stricmp(v4, "YES")) || retailTraining;
+     }
+ #ifdef KISAK_MP
+     // The retail custom-match table excludes wager modes, but Gun Game's

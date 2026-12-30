@@ -1,0 +1,45 @@
+diff --git a/src/client/splitscreen.cpp b/src/client/splitscreen.cpp
+--- a/src/client/splitscreen.cpp
++++ b/src/client/splitscreen.cpp
+@@ -5,6 +5,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <win32/native4_qa.h>
+ #include <ui/bo1_buttons.h>
++#include <ui/bo1_profile_name.h>
+ #endif
+ #include <universal/assertive.h>
+ #include <ui/ui_main.h>
+@@ -96,7 +97,10 @@
+ extern const dvar_t *name; // KISAKTODO: remove this extern hack after live/ folder done
+ const char *__cdecl CL_ControllerIndex_GetUsername()
+ {
+-    return name->current.string;
++#ifdef BO1_LOCAL_MODULES
++    if(const auto *alias=bo1pad::primaryAlias())return alias;
++#endif
++    return name ? name->current.string : "";
+ }
+ 
+ 
+diff --git a/src/live/live_steam.cpp b/src/live/live_steam.cpp
+--- a/src/live/live_steam.cpp
++++ b/src/live/live_steam.cpp
+@@ -1,5 +1,8 @@
+ #include <win32/native4_qa.h>
+ #include "live_steam.h"
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_profile_name.h>
++#endif
+ #include <win32/win_splash.h>
+ #include <qcommon/common.h>
+ #include <win32/win_localize.h>
+@@ -415,6 +418,9 @@
+ const char *__cdecl LiveSteam_GetClientPersonaName(bool shortName)
+ {
+ #ifdef OPENBLOPS_NO_STEAM_AUTH
++#ifdef BO1_LOCAL_MODULES
++    if(const auto *alias=bo1pad::primaryAlias())return alias;
++#endif
+     return Dvar_GetString("name");
+ #else
+ #ifdef KISAK_SP

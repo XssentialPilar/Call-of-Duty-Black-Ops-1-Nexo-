@@ -11,7 +11,7 @@ static bool saveName=true,hideAddress=false,language=false;
 static int rows();
 static bool locked(){
     return room.active || records::active || NexoLan::gameTransportOwned() ||
-        NexoLan::Ice::active() || (CL_GetLocalClientConnectionState(0)>=CA_CONNECTED &&
+        NexoLan::Ice::active() || (CL_GetLocalClientConnectionState(0)>=CA_CONNECTING &&
         !(Dvar_GetBool("sv_running") && Com_IsMenuLevel(nullptr)));
 }
 static profiles::Names list{};
@@ -80,7 +80,8 @@ static void open(menuDef_t *m,bool languages=false){
     saveName=profiles::savesNames();
     hideAddress=profiles::privateOnline();
     profiles::preferred=profiles::automatic();
-    id=profiles::preferred>0?profiles::preferred-1:0;
+    // The split host selector is independent from the primary PC account.
+    id=0;
     profiles::load(list);
     campaign=BO1_CampaignInfo();
 #ifdef KISAK_MP
@@ -120,7 +121,7 @@ static const char *hint(){
     switch(cursor){
     case 0:return tr("Browse local profiles and their records.","Consulta los perfiles locales y sus registros.");
     case 1:return saveName?tr("Rename this profile on this PC. Its records stay with it.","Cambia el nombre local sin perder los datos."):
-        tr("Use a temporary name until you leave this mode.","Usa otro nombre hasta salir de este modo.");
+        tr("Use a temporary name until you close the game.","Usa un nombre temporal hasta cerrar el juego.");
     case 2:return tr("Choose how long to keep the next name change.","Elige la duracion del siguiente cambio de nombre.");
     case 4:return hideAddress?
         tr("Hides IP from peers. Requires itty.ws, which sees your IP.","Oculta tu IP a jugadores. Requiere itty.ws, que ve tu IP."):
@@ -379,6 +380,41 @@ static void recordGrid(){
 }
 // Draw only on the isolated QA home. Exercise real T5 font metrics,
 // scale conversion and the unmodified material for every menu face.
+// Exercise both Latin-1 and UTF-8 in an isolated, read-only menu session.
+static void accentQA(){
+    static bool measured=false;
+    box(-300.f,-177.f,600.f,350.f,1.f,0.f);
+    for(int j=0;j<8;++j){
+        const int face=j<7?j:0;
+        const float scale=j==7?.275f:(j==6?.56f:.43f);
+        const float line=-139.f+j*42.f;
+        auto *font=UI_GetFontHandle(&scrPlaceFull,face,scale);
+        if(!font || !font->glyphs || font->glyphCount<96)continue;
+        if(!measured){
+            for(const unsigned ch:{65,67,69,72,73,78,79,85,97,101,105,110,111,117,
+                    193,201,205,209,211,214,218,220,225,233,237,241,243,246,250,252}){
+                const auto *g=R_GetCharacterGlyph(font,ch);
+                BO1_Trace(va("Accent %d %s px=%d cp=%u g=%u x=%d y=%d w=%u h=%u dx=%u uv=%.5f,%.5f,%.5f,%.5f",
+                    j,font->fontName,font->pixelHeight,ch,unsigned(g->letter),int(g->x0),int(g->y0),
+                    unsigned(g->pixelWidth),unsigned(g->pixelHeight),unsigned(g->dx),g->s0,g->t0,g->s1,g->t1));
+            }
+        }
+        if(std::getenv("NEXO_QA_CAPTIONS")){
+            const char *sample="Precisi\303\263n  Misi\303\263n  Acci\303\263n";
+            const char *phrase="Opci\303\263n  \303\232ltima  Espa\303\261ol";
+            const char *upper=UI_ToUpper(sample);
+            if(!measured)BO1_Trace(va("Caps compare %d %s %s",j,font->fontName,
+                !strcmp(upper,"PRECISI\303\223N  MISI\303\223N  ACCI\303\223N")?"PASS":"FAIL"));
+            text(-292.f,line,upper,282.f,scale,false,face);
+            text(0.f,line,UI_ToUpper(phrase),289.f,scale,false,face);
+        }else{
+            text(-292.f,line,"O\303\223O o\303\263o O\323O o\363o",184.f,scale,false,face);
+            text(-98.f,line,"A\301 E\311 I\315 O\323 U\332 N\321 U\334",186.f,scale,false,face);
+            text(96.f,line,"a\341 e\351 i\355 o\363 u\372 n\361 u\374",194.f,scale,false,face);
+        }
+    }
+    measured=true;
+}
 static void spacingQA(){
     static bool measured=false;
     box(x,y,right-x,290.f,1.f,0.f);
@@ -403,6 +439,23 @@ static void spacingQA(){
 }
 static void draw(){
     if(language){drawLanguages();return;}
+    if(N4_BackgroundTest() && std::getenv("NEXO_QA_REVIVE")){
+        static Material sample=[](){
+            auto *white=Material_RegisterHandle("white",7);
+            if(!white)N4_TestFailure("No white material");
+            Material m=*white;
+            m.info.name="waypoint_revive";
+            return m;
+        }();
+        static const float rgb[]={1.f,1.f,1.f,1.f};
+        float left=40.f;
+        for(int size:{24,32,48,64,128}){
+            R_AddCmdDrawStretchPic(left,40.f,float(size),float(size),0,0,1,1,rgb,&sample);
+            left+=size+12.f;
+        }
+        return;
+    }
+    if(N4_BackgroundTest() && std::getenv("NEXO_QA_ACCENTS")){accentQA();return;}
     if(N4_BackgroundTest() && std::getenv("NEXO_QA_TYPE")){spacingQA();return;}
     accountHeader();
     for(int i=0;i<rowCount;++i){
@@ -547,7 +600,7 @@ static bool key(int k,int down){
         const auto kind=tracks[cursor];
         const int next=nextLanguage(cursor,delta);
         if(next!=LocalLanguage::current(kind)){
-            notice=LocalLanguage::choose(kind,next)?Notice::Saved:Notice::Failed;
+            notice=BO1_ChooseMenuLanguage(kind,next)?Notice::Saved:Notice::Failed;
             sound(Cue::Click);
         }
         return true;

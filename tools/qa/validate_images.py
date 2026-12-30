@@ -27,16 +27,18 @@ def verify_recovery(host):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("payload", type=Path)
+    p.add_argument("--native-audio-only", action="store_true")
     a = p.parse_args()
+    audio = () if a.native_audio_only else private_images.SPATIAL
     host = a.payload / "BlackOps.exe"
     source = a.payload / "NexoBO1"
-    private_images.verify(host, source)
+    private_images.verify(host, source, native_audio_only=a.native_audio_only)
     verify_recovery(host)
     with pefile.PE(str(host), fast_load=True) as pe:
         flags = pe.OPTIONAL_HEADER.DllCharacteristics
         if flags & 0x4140 != 0x4140:
             raise SystemExit("Expected CFG, NX and dynamic base")
-    print("PASS launcher CFG, NX, ASLR and embedded ten-image binding")
+    print("PASS launcher CFG, NX, ASLR and embedded image binding")
     # A previous release accidentally mixed into a user's folder must stop
     # before loading the engine. Only disposable files are used here.
     with tempfile.TemporaryDirectory(prefix="nexo-image-check-") as td:
@@ -45,7 +47,7 @@ def main():
         shutil.copyfile(host, exe)
         paths = private_images.ENGINE + private_images.FILES
         module = folder / "NexoBO1"
-        for name in paths + private_images.SPATIAL + private_images.LOCALE:
+        for name in paths + audio + private_images.LOCALE:
             path = module / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, path)
@@ -67,15 +69,25 @@ def main():
                                 timeout=15, creationflags=subprocess.CREATE_NO_WINDOW).returncode
             if rc != expected:
                 raise SystemExit(f"Audio integrity state {rc}, expected {expected}")
-        for name in private_images.SPATIAL:
-            path = module / name
-            path.unlink()
+        if a.native_audio_only:
             check_audio(6)
-            path.write_bytes(b"incomplete")
+            # A stale installation must never re-enable the external renderer.
+            for name in private_images.SPATIAL:
+                (module / name).write_bytes(b"old installation")
             check_audio(6)
-            shutil.copyfile(source / name, path)
-        check_audio(0)
-        print("PASS 6 isolated audio fallback checks and verified audio recovery")
+            for name in private_images.SPATIAL:
+                (module / name).unlink()
+            print("PASS external audio disabled on clean and upgraded installations")
+        else:
+            for name in private_images.SPATIAL:
+                path = module / name
+                path.unlink()
+                check_audio(6)
+                path.write_bytes(b"incomplete")
+                check_audio(6)
+                shutil.copyfile(source / name, path)
+            check_audio(0)
+            print("PASS 6 isolated audio fallback checks and verified audio recovery")
         # The target bytes are genuine. A junction to either private folder
         # must still fail before loading code. Everything stays under td.
         import _winapi
@@ -90,7 +102,7 @@ def main():
                     original.rmdir()  # Only the empty junction, never the target
             finally:
                 target.rename(original)
-            check_audio(0)
+            check_audio(6 if a.native_audio_only else 0)
         print("PASS both private directory junctions rejected and ordinary folders restored")
         def language_status(expected):
             result = subprocess.run([exe, "--verify-languages"], cwd=folder,
@@ -115,7 +127,7 @@ def main():
         sample.write_bytes(reference)
         language_status(0)
         print("PASS optional provider identity and pack integrity")
-        private_images.verify(exe, module)
+        private_images.verify(exe, module, native_audio_only=a.native_audio_only)
         print("PASS 24 isolated incomplete-installation checks and restored binding")
 
 

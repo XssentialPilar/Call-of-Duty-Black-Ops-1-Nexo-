@@ -10,8 +10,8 @@ using System.Linq;
 [assembly:AssemblyTitle("Nexo BO1")]
 [assembly:AssemblyDescription("NEXO BO1 Setup")]
 [assembly:AssemblyProduct("Nexo BO1")]
-[assembly:AssemblyVersion("1.4.0.0")]
-[assembly:AssemblyFileVersion("1.4.0.0")]
+[assembly:AssemblyVersion("1.4.1.0")]
+[assembly:AssemblyFileVersion("1.4.1.0")]
 namespace Nexo {
 internal sealed partial class Ventana : PanelForm {
     readonly Picker choice=new Picker(true), language=new Picker(false);
@@ -369,7 +369,7 @@ internal sealed partial class Ventana : PanelForm {
         dx=false;available=false;target=null;
         current=new Msg("CheckingFiles");
         headline=new Msg("Checking",Path.GetFileName(path));notes=null;action="Install";
-        var preferred=Languages.WindowsLanguage();
+        var preferred=Languages.WindowsPack();
         Work(()=>{
             bool restore=false,needsDx;
             try{

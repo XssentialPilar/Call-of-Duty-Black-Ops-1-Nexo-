@@ -2,7 +2,7 @@
 
 ## Uso
 
-Con el archivo `NexoBO1/config/bo1_spatial_master.ini` de fábrica, conserva `mode=embedded_x86`, `backend=XAudio2_Native` y `layout=auto`. Elige tus audífonos, televisor o altavoces como salida predeterminada de Windows. Puedes cambiarla con el juego abierto. Las asignaciones individuales de pantalla dividida se administran por separado.
+El [instalador de NEXO BO1 1.4.1](guia-1.4.1.md#instalar-o-actualizar) usa exclusivamente el audio nativo de XAudio2. El lanzador ignora los componentes de audio externos que puedan quedar de una versión anterior. Elige tus audífonos, televisor o altavoces como salida predeterminada de Windows. Puedes cambiarla con el juego abierto. En pantalla dividida puedes [asignar una salida a cada jugador](play.md#player-display-and-audio).
 
 NEXO lee el volumen y el silencio del dispositivo. La mezcla conserva los controles de volumen del juego. El proceso no escribe el volumen, el silencio ni la configuración de altavoces de Windows. En la configuración automática, si Windows presenta dos canales, el juego conserva la mezcla estéreo. Configura el dispositivo en Windows si físicamente admite más canales. La cantidad de conectores por sí sola no determina la distribución recibida por el motor.
 
