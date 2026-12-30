@@ -10,8 +10,8 @@ using System.Linq;
 [assembly:AssemblyTitle("Nexo BO1")]
 [assembly:AssemblyDescription("NEXO BO1 Setup")]
 [assembly:AssemblyProduct("Nexo BO1")]
-[assembly:AssemblyVersion("1.4.1.0")]
-[assembly:AssemblyFileVersion("1.4.1.0")]
+[assembly:AssemblyVersion("1.4.2.0")]
+[assembly:AssemblyFileVersion("1.4.2.0")]
 namespace Nexo {
 internal sealed partial class Ventana : PanelForm {
     readonly Picker choice=new Picker(true), language=new Picker(false);

@@ -10,7 +10,7 @@
 2. Check the optional languages you want. Each choice covers translated menus and subtitles. NEXO includes its English base. Your installed game supplies the original English text and voice recordings where available.
 3. Select **Apply selection** and complete [installation](install.md#choose-game-language-packs). To add a language later, repeat these steps. Unchecking a pack leaves its existing files in place.
 
-[![The Game languages panel in the Windows installer](media/v141/en-packs.png)](media/v141/en-packs.png)
+[![The Game languages panel in the Windows installer](media/v142/en-packs.png)](media/v142/en-packs.png)
 
 The 13 optional translations are **Latin American Spanish, French, German, Italian, Brazilian Portuguese, Dutch, Turkish, Polish, Russian, Ukrainian, Korean, Japanese and Simplified Chinese**. Translation quality varies, particularly in dialogue. Review is ongoing.
 
@@ -25,6 +25,12 @@ On a fresh installation, NEXO matches your Windows language preferences against 
 The installer checks original interface and subtitle tracks separately. An original French menu can coexist with NEXO French subtitles if the original dialogue text is missing. NEXO adds text for its own controls when an original interface is present.
 
 The original PC languages recognized here are English, Spanish from Spain, French, Italian, German, Russian, Polish and Japanese. Spanish from Spain requires the original files. Latin American Spanish is a separate option, identified by `es-419` in the package and `spanish-419` in the game settings. You can keep both.
+
+### Downloaded voice tracks
+
+NEXO checks localized voice archives in `main`, `main_shared` and their language folders. Give the menu time to verify new files. A few dialogue updates from a DLC cannot supply an entire language. When a map lacks a complete additional voice cast, the game can use its mounted audio for those lines.
+
+If your preferred voices are temporarily unavailable, changing game text or subtitles preserves that preference. You can review the [file checks](validacion-dlc-zombis.md#doblajes-y-contenido-descargado) or [test results](validacion-1.4.2.md).
 
 ### Switch languages while playing
 

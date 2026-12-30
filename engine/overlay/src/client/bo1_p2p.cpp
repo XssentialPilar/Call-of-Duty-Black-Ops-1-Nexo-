@@ -588,8 +588,8 @@ static bool reject(LinkIssue reason){lastIssue=reason;return false;}
 const char *linkMessage(bool es){
     switch(lastIssue){
     case LinkIssue::Clipboard:return es?"Portapapeles ocupado o vacio. Copia el enlace otra vez.":"Clipboard busy or empty. Copy the link again.";
-    case LinkIssue::Version:return es?"Version incompatible. Usen NEXO 1.4.1 y generen otro enlace.":
-        "Version mismatch. Use NEXO 1.4.1 on both PCs and create a new link.";
+    case LinkIssue::Version:return es?"Version incompatible. Usen NEXO 1.4.2 y generen otro enlace.":
+        "Version mismatch. Use NEXO 1.4.2 on both PCs and create a new link.";
     case LinkIssue::Multiple:return es?"Copia un solo enlace de NEXO.":"Copy one NEXO link at a time.";
     case LinkIssue::WrongMode:return zombies?
         (es?"Enlace de Multijugador. Ambos deben estar en el mismo modo.":"Multiplayer link. Both players must use the same mode."):

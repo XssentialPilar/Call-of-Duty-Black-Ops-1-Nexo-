@@ -24,16 +24,26 @@ int wmain(int argc, wchar_t **argv) {
         }
         else if(cmd=="preferred")std::cout<<service->preferred(mask);
         else if(cmd=="extensions"){service->refresh(refresh);std::cout<<service->extensions();}
-        else if(cmd=="maps")std::cout<<service->maps(mask,refresh);
+        else if(cmd=="maps")std::cout<<service->maps(mask,refresh,0);
+        else if(cmd=="mounted"){
+            int slot;
+            if(!(std::cin>>slot))return 6;
+            std::cout<<service->maps(mask,refresh,slot);
+        }
         else if(cmd=="languages")std::cout<<service->refresh(refresh);
         else if(cmd=="speech")std::cout<<service->voiceMask(refresh);
+        else if(cmd=="revision") {
+            std::string path;
+            std::cin >> path;
+            std::cout<<service->hasVoice(mask,path.c_str());
+        }
         else if(cmd=="clip") {
             std::string path;
             std::cin >> path;
             unsigned char bytes[32]{};
             auto n=service->streamVoice(mask,path.c_str(),unsigned(refresh),bytes,sizeof bytes);
             const unsigned used= n>unsigned(refresh)?(n-unsigned(refresh)<32?n-unsigned(refresh):32):0;
-            std::cout<<service->hasVoice(mask,path.c_str())<<' '<<n;
+            std::cout<<(service->hasVoice(mask,path.c_str())!=0)<<' '<<n;
             for(unsigned j=0;j<used;++j)std::cout<<' '<<unsigned(bytes[j]);
         }
         else if(cmd=="subtitles") {service->refresh(refresh);std::cout<<service->subtitleMask();}

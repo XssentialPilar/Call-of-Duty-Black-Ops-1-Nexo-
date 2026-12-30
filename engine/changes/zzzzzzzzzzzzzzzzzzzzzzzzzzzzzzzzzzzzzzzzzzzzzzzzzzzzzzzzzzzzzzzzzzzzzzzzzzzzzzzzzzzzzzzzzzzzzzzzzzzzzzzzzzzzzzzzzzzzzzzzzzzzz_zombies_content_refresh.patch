@@ -1,0 +1,88 @@
+diff --git a/src/ui/ui_main.cpp b/src/ui/ui_main.cpp
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -813,20 +813,31 @@
+     int savedregs; // [esp+4Ch] [ebp+0h] BYREF
+ 
+ #ifdef BO1_LOCAL_MODULES
+-    if(!localClientNum && CL_GetLocalClientConnectionState(0)==CA_DISCONNECTED){
+-        static DWORD nextLanguagePoll=0;
+-        const DWORD now=GetTickCount();
+-        if(!nextLanguagePoll || int(now-nextLanguagePoll)>=0){
+-            nextLanguagePoll=now+500;
+-            LocalLanguage::refresh();
+-        }
+-    }
+-    if(!localClientNum && CL_GetLocalClientConnectionState(0)==CA_DISCONNECTED && Content_RefreshMaps()){
++    // SP's TV is a running local map. Content_Init only queues the hashes:
++    // the result can arrive after the client leaves CA_DISCONNECTED.
++    if(!localClientNum && Sys_IsMainThread()){
++        const auto state=CL_GetLocalClientConnectionState(0);
++        bool frontend=state==CA_DISCONNECTED;
++#ifdef KISAK_SP
++        if(state==CA_ACTIVE && com_sv_running && com_sv_running->current.enabled &&
++           sv_mapname && sv_mapname->current.string)
++            frontend=Com_IsMenuLevel(sv_mapname->current.string);
++#endif
++        if(frontend){
++            static DWORD nextLanguagePoll=0;
++            const DWORD now=GetTickCount();
++            if(!nextLanguagePoll || int(now-nextLanguagePoll)>=0){
++                nextLanguagePoll=now+500;
++                LocalLanguage::refresh();
++            }
++            if(Content_RefreshMaps()){
+ #ifndef KISAK_SP
+-        extern void UI_RefreshAddons();
+-        UI_RefreshAddons();
+-        if(sharedUiInfo.mapCount>0 && ui_netGameType)UI_MapCountByGameType();
+-#endif
++                extern void UI_RefreshAddons();
++                UI_RefreshAddons();
++                if(sharedUiInfo.mapCount>0 && ui_netGameType)UI_MapCountByGameType();
++#endif
++            }
++        }
+     }
+ #endif
+     UI_Project_Refresh(localClientNum);
+diff --git a/src/win32/win_content.cpp b/src/win32/win_content.cpp
+--- a/src/win32/win_content.cpp
++++ b/src/win32/win_content.cpp
+@@ -36,14 +36,32 @@
+     // The engine also needs the localized zone for the *mounted* language.
+     static unsigned localized=0;
+     static DWORD lastProbe=0;
++    static int lastFolder=-1;
++    const int folder=LocalLanguage::mapFolder();
++    if(lastFolder!=folder){
++        lastFolder=folder;
++        force=true;
++    }
+     const auto *service=NexoLocale::service;
+     if(service && (force || now-lastProbe>5000)){
+         lastProbe=now;
++        // Only request the active module's dependencies. Revalidate on
++        // zone changes, and poll failed probes even without notifications.
++        static LocalLanguage::ZoneStamp zones[sizeof NexoContent::maps/sizeof *NexoContent::maps]{};
+         localized=0;
+-        for(unsigned i=0;i<sizeof NexoContent::maps/sizeof *NexoContent::maps;++i)
+-            if(LocalLanguage::mapLanguage(NexoContent::maps[i].name))localized|=1u<<i;
+-    }
+-    auto next=service?service->maps(localized,force):0u;
++        for(unsigned i=0;i<sizeof NexoContent::maps/sizeof *NexoContent::maps;++i){
++            const char *name=NexoContent::maps[i].name;
++#ifdef KISAK_SP
++            if(name[0]=='m')continue;
++#else
++            if(name[0]!='m')continue;
++#endif
++            const unsigned bit=1u<<i;
++            if(force || watch[0]==INVALID_HANDLE_VALUE)zones[i]={};
++            if(LocalLanguage::mapLanguage(name,&zones[i]))localized|=bit;
++        }
++    }
++    auto next=service?service->maps(localized,force,folder):0u;
+     bool changed=!inventoryReady || inventory.present!=next;
+     inventory.present=next;inventoryReady=true;
+     return changed;

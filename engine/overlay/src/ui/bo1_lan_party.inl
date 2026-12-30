@@ -181,6 +181,8 @@ static void connectGuest(){
     const auto *live=currentRoom();
     if(!canEnter(live))return;
     const char *map=live->server.map;
+    // Recheck the selected map before closing the room. The displayed inventory may be stale.
+    if(!Content_CanStartMap(map))return;
     if(!NexoLan::nearby(selected.ip)){error(LocalLanguage::menu("Host is no longer on this network."));return;}
     auto peer=selected;
     char alias[sizeof draft],level[32]{};

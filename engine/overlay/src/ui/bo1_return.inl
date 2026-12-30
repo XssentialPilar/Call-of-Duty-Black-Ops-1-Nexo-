@@ -49,7 +49,9 @@ static void returnToLobby(){
     room=returnRoom;room.focus=0;room.picker=false;
     for(auto &held:room.last)held=7;
 #ifndef KISAK_SP
-    Dvar_SetStringByName("ui_mapname",L::last.server.map);
+    // OpenSplitLobby chose a valid fallback if the saved DLC was removed.
+    if(CL_SplitScreenCanStartMap(L::last.server.map))
+        Dvar_SetStringByName("ui_mapname",L::last.server.map);
     Dvar_SetStringByName("ui_gametype",L::last.server.mode);
 #endif
     if(N4_BackgroundTest())BO1_Trace("LAN host returned");

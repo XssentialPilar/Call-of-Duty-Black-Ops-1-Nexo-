@@ -5,6 +5,7 @@ import unittest
 
 from compare_split_frames import compare
 from validate_zone_run import review
+from validate_zombies_picker import catalog, selection, verify
 
 
 class TestZoneChecks(unittest.TestCase):
@@ -58,6 +59,46 @@ class TestZoneChecks(unittest.TestCase):
         self.assertEqual(review(self.root, 20, "mp", ["mp_test"], "en")[0]["texture_metrics"]["readyHints"], 12)
         with self.assertRaises(ValueError):
             review(self.root, 20, "mp", ["mp_test"], "en", require_resident=True)
+
+    def test_zombies_picker(self):
+        packs = catalog()
+        for name, mask in packs.items():
+            with self.subTest(name=name):
+                rows = [
+                    "levels_zombie", f"DLC picker {name} packs={mask | 2}",
+                    "SDL assigned host confirms with A", f"playing {name} state=0 subject=0",
+                    *(f"binding OK player={i} model=pad" for i in range(1, 5))
+                ]
+                self.assertEqual(selection(rows, packs), name)
+                for bad in (rows[1:], rows[:-1], rows + ["FAIL change map"],
+                            rows[:1] + [f"DLC picker {name} packs=2"] + rows[2:],
+                            rows[:2] + rows[3:], rows[:3] + ["playing zombie_theater state=0 "] + rows[4:]):
+                    with self.assertRaises(ValueError):
+                        selection(bad, packs)
+
+    def test_partial_classics(self):
+        packs = catalog()
+        with self.assertRaisesRegex(ValueError, "full DLC catalog"):
+            verify(self.root, [10], "en", all_dlc=True, partial_classics=True)
+        for name in [*packs, "zombie_cod5_unknown"]:
+            with self.subTest(name=name):
+                rows = [
+                    "levels_zombie", f"DLC picker {name} packs=122",
+                    "SDL assigned host confirms with A", f"playing {name} state=0 subject=0",
+                    *(f"binding OK player={i} model=pad" for i in range(1, 5))
+                ]
+                if packs.get(name) != 4:
+                    with self.assertRaises(ValueError):
+                        selection(rows, packs, partial_classics=True)
+                    continue
+                with self.assertRaises(ValueError):
+                    selection(rows, packs)
+                self.assertEqual(selection(rows, packs, partial_classics=True), name)
+                for bad in (rows[:1] + [f"DLC picker {name} packs=126"] + rows[2:],
+                            rows[1:], rows[:2] + rows[3:], rows[:-1], rows + ["FAIL change map"],
+                            rows[:3] + ["playing zombie_moon state=0 "] + rows[4:]):
+                    with self.assertRaises(ValueError):
+                        selection(bad, packs, partial_classics=True)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,20 @@
+diff --git a/src/win32/win_main.cpp b/src/win32/win_main.cpp
+--- a/src/win32/win_main.cpp
++++ b/src/win32/win_main.cpp
+@@ -1070,13 +1070,14 @@
+ char g_open_automate_benchmark[260];
+ #ifdef BO1_LOCAL_MODULES
+ #include "bo1_locale_api.h"
++#include "../client/bo1_network_version.h"
+ // The host rejects mixed modules before entering either engine.
+ extern "C" __declspec(dllexport) unsigned __cdecl BO1_RuntimeVersion()
+ {
+ #ifdef KISAK_MP
+-    return 0x01040102u;
++    return NexoVersion::release | 2u;
+ #else
+-    return 0x01040101u;
++    return NexoVersion::release | 1u;
+ #endif
+ }
+ extern "C" __declspec(dllexport) int __cdecl BO1_RunLocal(HINSTANCE instance, char *command, int show,

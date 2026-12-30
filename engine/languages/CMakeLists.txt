@@ -7,7 +7,8 @@ if(NOT EXISTS "${T5_SOURCE}/win32/bo1_locale_api.h" OR NOT EXISTS "${CMAKE_BINAR
     message(FATAL_ERROR "Prepare the NEXO source and compile_text.py first")
 endif()
 set(ZLIB "${T5_SOURCE}/zlib")
-add_library(NexoLanguages SHARED provider.cpp content_digests.h voice_bank.inl localized_zone.inl retail.inl
+add_library(NexoLanguages SHARED provider.cpp content_digests.h content_ff.inl content_ff_digests.h
+    content_iwd.inl iwd_catalog.h voice_bank.inl localized_zone.inl retail.inl
     "${ZLIB}/adler32.c" "${ZLIB}/crc32.c" "${ZLIB}/inflate.c" "${ZLIB}/inftrees.c"
     "${ZLIB}/inffast.c" "${ZLIB}/zutil.c" "${ZLIB}/uncompr.c")
 target_include_directories(NexoLanguages PRIVATE "${T5_SOURCE}" "${CMAKE_BINARY_DIR}")

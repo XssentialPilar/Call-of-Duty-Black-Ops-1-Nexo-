@@ -1,0 +1,72 @@
+diff --git a/src/sound/snd_stream.cpp b/src/sound/snd_stream.cpp
+--- a/src/sound/snd_stream.cpp
++++ b/src/sound/snd_stream.cpp
+@@ -15,6 +15,12 @@
+ char *g_snd_stream_buffer;
+ snd_stream *g_snd_streams;
+ snd_buffer *g_snd_buffers;
++#ifdef BO1_LOCAL_MODULES
++// Only the streaming worker accesses these sidecars. Never change the
++// native buffer layout or reclaim a buffer while a decoder owns it.
++static int voiceBufferBank[20]{};
++static int voiceStreamBank[10]{};
++#endif
+ volatile unsigned int g_snd_stream_time;
+ snd_stream_file g_snd_stream_files[10];
+ snd_pack_file g_snd_pack_files[8];
+@@ -1381,6 +1387,18 @@
+     same_offset = r->start_of_read == read;
+     if ( same_file && same_offset )
+     {
++#ifdef BO1_LOCAL_MODULES
++        const int bank = voiceBufferBank[r->buffer - g_snd_buffers];
++        auto &line = voiceStreamBank[s - g_snd_streams];
++        if (!s->have_header) line = bank;
++        // Do not feed blocks from an updated archive into the decoder
++        // of a line already in progress. Later aliases use the new bank.
++        if (bank && line != bank) {
++            s->error = 1;
++            s->mutex.Unlock();
++            return false;
++        }
++#endif
+         used_buffer = 1;
+         v6.threshold = 0.0003f;
+         v6.what = "Snd_StreamSetRequest_if1";
+@@ -1431,7 +1449,16 @@
+         }
+         buffer = &g_snd_buffers[i];
+         if ( !_stricmp(filename, buffer->filename) && buffer->offset_in_file == offset )
++        {
++#ifdef BO1_LOCAL_MODULES
++            if (voiceBufferBank[i]) {
++                const int loc = LocalLanguage::speechStream(filename);
++                if (loc < 0 || NexoLocale::service->hasVoice(unsigned(loc),filename) != voiceBufferBank[i])
++                    continue;
++            }
++#endif
+             break;
++        }
+     }
+ 
+     iassert(buffer->file_size > 0);
+@@ -1473,11 +1500,18 @@
+     // A newly discovered archive is not part of fs_searchpaths. Read exactly
+     // the verified stream range instead of restarting the virtual filesystem.
+     // Retain native buffer caching and the requested dub for this whole line.
++    auto &cachedBank=voiceBufferBank[buffer-g_snd_buffers];
++    cachedBank=0;
++    buffer->filename[0]=0; // a failed partial read invalidates the previous cache key
+     if(int language=LocalLanguage::speechStream(filename);language>=0){
++        const int bank=NexoLocale::service->hasVoice(unsigned(language),filename);
++        if(!bank)return 0;
+         const unsigned capacity=size<536576u?size:536576u;
+         const unsigned length=NexoLocale::service->streamVoice(unsigned(language),filename,start_offset,
+             reinterpret_cast<unsigned char*>(buffer->data),capacity);
+-        if(length<=start_offset || !capacity)return 0;
++        if(length<=start_offset || !capacity ||
++           bank!=NexoLocale::service->hasVoice(unsigned(language),filename))return 0;
++        cachedBank=bank;
+         _InterlockedExchangeAdd(&g_snd_stream_time,1u);
+         I_strncpyz(buffer->filename,filename,sizeof buffer->filename);
+         buffer->offset_in_file=start_offset;

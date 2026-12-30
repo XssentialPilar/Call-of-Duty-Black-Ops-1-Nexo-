@@ -737,7 +737,8 @@ static void updateSharedRoster(){
     s.address=NexoLan::Ice::host;
     s.players=room.count;
     I_strncpyz(s.name,room.display(0),sizeof s.name);
-    I_strncpyz(s.map,NexoLan::zombies?room.map:Dvar_GetString("ui_mapname"),sizeof s.map);
+    const char *selected=NexoLan::zombies?room.map:Dvar_GetString("ui_mapname");
+    if(Content_MapPresent(selected))I_strncpyz(s.map,selected,sizeof s.map);
     I_strncpyz(s.mode,NexoLan::zombies?"zom":Dvar_GetString("ui_gametype"),sizeof s.mode);
     for(int i=0;i<s.players;i++){
         auto &entry=view.players[i];
@@ -1214,6 +1215,7 @@ bool key(int k,int down) {
             room.picker=true;
             for(auto &last:room.last) last=7;
         }
+        else if(!Content_CanStartMap(room.map))return true;
         else if(solo && CL_SplitScreenCanStartMap(room.map)){
             auto &dc=UI_GetInfo(0)->uiDC;
             auto *picker=Menu_GetFocused(&dc);
@@ -1259,6 +1261,16 @@ bool key(int k,int down) {
 }
 bool paint() {
     if(!visible() || room.picker) return false;
+#ifdef KISAK_SP
+    // A selected DLC can be removed while the host is still in the lobby.
+    // Drop its preview and stop advertising it. Require a fresh selection.
+    if(*room.map && !Content_MapPresent(room.map)){
+        room.map[0]=0;
+        room.previewImage=nullptr;
+        room.checked=true;
+        room.focus=1;
+    }
+#endif
     updateSharedRoster();
     if(Party::initialLink && NexoLan::Ice::sharedHost() && Party::page==Party::Page::Closed)Party::links();
     if(Party::showing() || PlayerPage::asking())return true;

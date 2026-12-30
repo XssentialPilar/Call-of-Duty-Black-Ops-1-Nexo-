@@ -4,6 +4,7 @@
 #include <cstring>
 #include "bo1_images.h"
 #include "bo1_locale_api.h"
+#include "../client/bo1_network_version.h"
 #include "bo1_startup.h"
 
 // One PC entry point. Each process owns just one engine and its C runtime.
@@ -52,7 +53,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
         return valid?0:8;
     }
     if(languages){
-        languages->maps(0,1);
+        languages->maps(0,1,0);
         languages->voiceMask(1);
         languages->refresh(1);
     }
@@ -70,7 +71,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
     auto run=image ? reinterpret_cast<Entry>(GetProcAddress(image,"BO1_RunLocal")) : nullptr;
     using Version=unsigned (__cdecl *)();
     auto version=image ? reinterpret_cast<Version>(GetProcAddress(image,"BO1_RuntimeVersion")) : nullptr;
-    if (!run || !version || version()!=(mp?0x01040102u:0x01040101u)) {
+    if (!run || !version || version()!=(NexoVersion::release | (mp?2u:1u))) {
         if (!mp && !GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0))
             MessageBoxW(nullptr,NexoStartup::recovery().startup,L"NEXO BO1",MB_OK|MB_ICONERROR);
         return 3;

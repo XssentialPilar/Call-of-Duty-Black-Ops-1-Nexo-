@@ -1,0 +1,289 @@
+diff --git a/src/game_mp/ui_gameinfo_mp.cpp b/src/game_mp/ui_gameinfo_mp.cpp
+--- a/src/game_mp/ui_gameinfo_mp.cpp
++++ b/src/game_mp/ui_gameinfo_mp.cpp
+@@ -1,5 +1,9 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <win32/win_content.h>
++#ifndef KISAK_SP
++#include <ui/ui_main.h>
++#include <ui/ui_main_pc.h>
++#endif
+ #endif
+ #include "ui_gameinfo_mp.h"
+ #include <universal/q_parse.h>
+@@ -13,6 +17,35 @@
+ const char *ui_browserMapNameTable[130];
+ 
+ const dvar_t *ui_browserMap;
++
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++static int UI_FindArenaByName(const char *name, int count)
++{
++    if (name && *name)
++        for (int i = 0; i < count; ++i)
++            if (!I_stricmp(sharedUiInfo.mapList[i].mapLoadName, name)) return i;
++    return -1;
++}
++
++// The browser enum is one-based. Its zero entry is always "all maps".
++// Registering the same dvar again does not resize its domain.
++static void UI_UpdateMapBrowser()
++{
++    if (!ui_browserMap) return;
++    for (int i = 0; i < sharedUiInfo.mapCount; ++i)
++        ui_browserMapNameTable[i + 1] = UI_SafeTranslateString(sharedUiInfo.mapList[i].mapName);
++    ui_browserMapNameTable[sharedUiInfo.mapCount + 1] = nullptr;
++    Dvar_UpdateEnumDomain(const_cast<dvar_s *>(ui_browserMap), ui_browserMapNameTable);
++}
++
++static int pendingMapCursor = -1;
++int UI_TakeMapCursorAfterRefresh()
++{
++    const int result = pendingMapCursor;
++    pendingMapCursor = -1;
++    return result;
++}
++#endif
+ 
+ int __cdecl UI_ParseInfos(const char *buf, int max, char **infos)
+ {
+@@ -113,6 +146,9 @@
+         v1 = Info_ValueForKey(ui_arenaInfos[i], "map");
+ #ifdef BO1_LOCAL_MODULES
+         if(!v6 && !Content_MapPresent(v1))continue;
++#ifndef KISAK_SP
++        if (!v6) sharedUiInfo.mapList[sharedUiInfo.mapCount] = {};
++#endif
+ #endif
+         I_strncpyz(sharedUiInfo.mapList[sharedUiInfo.mapCount].mapLoadName, v1, 24);
+         v2 = Info_ValueForKey(ui_arenaInfos[i], "longname");
+@@ -160,13 +196,60 @@
+         0,
+         1u,
+         "Map preferred in the server browser filter.");
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if (!cached) {
++        pendingMapCursor = -1;
++        Dvar_UpdateEnumDomain(const_cast<dvar_s *>(ui_browserMap), ui_browserMapNameTable);
++    }
++#endif
+ }
+ 
+ void __cdecl UI_LoadArenas(){UI_RebuildArenaList(false);}
+-#ifdef BO1_LOCAL_MODULES
+-void UI_RefreshAddons(){
+-    if(ui_numArenas<=0 || (fs_gameDirVar && *fs_gameDirVar->current.string))return;
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++void UI_RefreshAddons()
++{
++    if (!ui_browserMap || (fs_gameDirVar && *fs_gameDirVar->current.string)) return;
++    // Never keep pointers into mapList across a rebuild. It is compacted in place.
++    char current[24]{}, net[24]{}, browser[24]{};
++    auto save = [](const dvar_t *dvar, char (&name)[24], int base = 0) {
++        if (!dvar || dvar->current.integer < base) return;
++        const int i = dvar->current.integer - base;
++        if (i < sharedUiInfo.mapCount)
++            I_strncpyz(name, sharedUiInfo.mapList[i].mapLoadName, sizeof name);
++    };
++    save(ui_currentMap, current);
++    save(ui_currentNetMap, net);
++    save(ui_browserMap, browser, 1);
++
+     UI_RebuildArenaList(true);
++    UI_LoadMaps();
++    const int count = sharedUiInfo.mapCount;
++    const bool active = count && ui_netGameType && (unsigned)ui_netGameType->current.integer < 32u
++                        && UI_MapCountByGameType() > 0;
++    int fallback = UI_FindArenaByName("mp_mountain", count);
++    if (fallback < 0 || (active && !sharedUiInfo.mapList[fallback].active)) {
++        fallback = 0;
++        while (active && fallback < count && !sharedUiInfo.mapList[fallback].active) ++fallback;
++    }
++    auto restore = [=](const dvar_t *dvar, const char *name) {
++        if (!dvar) return;
++        const int i = UI_FindArenaByName(name, count);
++        const int next = i < 0 ? fallback : i;
++        if (dvar->current.integer != next) Dvar_SetInt(const_cast<dvar_s *>(dvar), next);
++    };
++    restore(ui_currentMap, current);
++    restore(ui_currentNetMap, net);
++    const int filter = UI_FindArenaByName(browser, count) + 1;
++    if (ui_browserMap->current.integer != filter) Dvar_SetInt(const_cast<dvar_s *>(ui_browserMap), filter);
++
++    char empty[] = "";
++    char *replacement = count ? sharedUiInfo.mapList[fallback].mapLoadName : empty;
++    const char *selected = Dvar_GetString("ui_mapname");
++    if (*selected && !Content_MapPresent(selected)) Dvar_SetStringByName("ui_mapname", replacement);
++    // ui_preview is shared with the game-type selector. Only touch map previews.
++    const char *preview = Dvar_GetString("ui_preview");
++    if (*preview && !Content_MapPresent(preview)) Dvar_SetStringByName("ui_preview", replacement);
++    pendingMapCursor = UI_FindArenaByName(Dvar_GetString("ui_preview"), count);
+ }
+ #endif
+ 
+@@ -460,39 +543,63 @@
+     {
+         __debugbreak();
+     }
+-    memset(sharedUiInfo.mapList, 0, sizeof(sharedUiInfo.mapList));
++    // MP's CSV is loaded *after* the arena list. Merge its split-screen and
++    // pack metadata by map ID without undoing the inventory filter, game
++    // type bits or level shots. Some installations have CSV-only maps.
++    int arenaCount = 0;
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    const bool stock = !fs_gameDirVar || !*fs_gameDirVar->current.string;
++    if (stock && ui_numArenas > 0) arenaCount = sharedUiInfo.mapCount;
++#endif
++    if (!arenaCount) memset(sharedUiInfo.mapList, 0, sizeof(sharedUiInfo.mapList));
+     v0 = StringTable_Lookup(table.stringTable, 0, "maxnum_map", 1);
+-    sharedUiInfo.mapCount = atoi(v0);
++    const int tableCount = atoi(v0);
+     v1 = StringTable_Lookup(table.stringTable, 0, "mappack_count", 1);
+     mapPackCount = atoi(v1);
+-    for (i = 0; i < mapPackCount; ++i)
++    for (i = 0; i < mapPackCount && i < (int)ARRAY_COUNT(sharedUiInfo.contentPackList); ++i)
+     {
+         Com_sprintf(packIndex, 4u, "%i", i);
+         v2 = StringTable_Lookup(table.stringTable, 1, packIndex, 0);
+         I_strncpyz(sharedUiInfo.contentPackList[i].mapPackName, v2, 16);
+     }
+-    count = 0;
+-    for (j = 0; j < sharedUiInfo.mapCount; ++j)
++    count = arenaCount;
++    for (j = 0; j < tableCount && j < (int)ARRAY_COUNT(sharedUiInfo.mapList); ++j)
+     {
+         Com_sprintf(index, 4u, "%i", j);
+         dlcMapPackIndex = StringTable_Lookup(table.stringTable, 5, index, 11);
+         mapPackIndex = atoi(dlcMapPackIndex);
+         v3 = StringTable_Lookup(table.stringTable, 5, index, 0);
+-        I_strncpyz(sharedUiInfo.mapList[count].mapLoadName, v3, 24);
++        int row = count;
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++        if (stock) {
++            if (!Content_MapPresent(v3)) continue;
++            row = UI_FindArenaByName(v3, count);
++            if (row < 0) {
++                if (count >= (int)ARRAY_COUNT(sharedUiInfo.mapList)) continue;
++                row = count;
++                sharedUiInfo.mapList[row] = {};
++                sharedUiInfo.mapList[row].typeBits = -1;
++            }
++        }
++#endif
++        I_strncpyz(sharedUiInfo.mapList[row].mapLoadName, v3, 24);
+         v4 = StringTable_Lookup(table.stringTable, 5, index, 3);
+-        I_strncpyz(sharedUiInfo.mapList[count].mapName, v4, 32);
++        I_strncpyz(sharedUiInfo.mapList[row].mapName, v4, 32);
+         v5 = StringTable_Lookup(table.stringTable, 1, dlcMapPackIndex, 0);
+-        I_strncpyz(sharedUiInfo.mapList[count].mapPackType, v5, 16);
+-        sharedUiInfo.mapList[count].mapPackTypeIndex = mapPackIndex;
+-        Com_sprintf(sharedUiInfo.mapList[count].mapNameCaps, 0x20u, "%s%s", sharedUiInfo.mapList[count].mapName, "_CAPS");
++        I_strncpyz(sharedUiInfo.mapList[row].mapPackType, v5, 16);
++        sharedUiInfo.mapList[row].mapPackTypeIndex = mapPackIndex;
++        Com_sprintf(sharedUiInfo.mapList[row].mapNameCaps, 0x20u, "%s%s", sharedUiInfo.mapList[row].mapName, "_CAPS");
+         v6 = StringTable_Lookup(table.stringTable, 5, index, 10);
+         if (I_strcmp(v6, "YES"))
+-            sharedUiInfo.mapList[count].splitscreen = 0;
++            sharedUiInfo.mapList[row].splitscreen = 0;
+         else
+-            sharedUiInfo.mapList[count].splitscreen = 1;
+-        ++count;
++            sharedUiInfo.mapList[row].splitscreen = 1;
++        if (row == count) ++count;
+     }
+     sharedUiInfo.mapCount = count;
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if (stock) UI_UpdateMapBrowser();
++#endif
+     Dvar_SetIntByName("ui_mapCount", count);
+ }
+ 
+diff --git a/src/ui_mp/ui_feeders_mp.cpp b/src/ui_mp/ui_feeders_mp.cpp
+--- a/src/ui_mp/ui_feeders_mp.cpp
++++ b/src/ui_mp/ui_feeders_mp.cpp
+@@ -3360,7 +3360,15 @@
+     int mapCount; // [esp+0h] [ebp-4h]
+ 
+     mapCount = sharedUiInfo.mapCount;
+-    if ( listPtr->cursorPos[contextIndex] >= sharedUiInfo.mapCount )
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    // Consume only once. A real input or a switch to another preview wins.
++    extern int UI_TakeMapCursorAfterRefresh();
++    const int restored = UI_TakeMapCursorAfterRefresh();
++    if (restored >= 0 && restored < mapCount &&
++        !I_stricmp(Dvar_GetString("ui_preview"), sharedUiInfo.mapList[restored].mapLoadName))
++        listPtr->cursorPos[contextIndex] = restored;
++#endif
++    if ( listPtr->cursorPos[contextIndex] < 0 || listPtr->cursorPos[contextIndex] >= sharedUiInfo.mapCount )
+         listPtr->cursorPos[contextIndex] = 0;
+     if ( mapCount )
+     {
+diff --git a/src/ui/ui_main_pc.cpp b/src/ui/ui_main_pc.cpp
+--- a/src/ui/ui_main_pc.cpp
++++ b/src/ui/ui_main_pc.cpp
+@@ -199,6 +199,9 @@
+ 
+ int __cdecl UI_GetListIndexFromMapIndex(int testMapIndex)
+ {
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if (testMapIndex < 0 || testMapIndex >= sharedUiInfo.mapCount) return 0;
++#endif
+     int listIndex; // [esp+0h] [ebp-8h]
+     int mapIndex; // [esp+4h] [ebp-4h]
+ 
+@@ -911,6 +914,9 @@
+ 
+ bool __cdecl UI_IsMapActive(int mapIndex)
+ {
++#if defined(BO1_LOCAL_MODULES) && !defined(KISAK_SP)
++    if (mapIndex < 0 || mapIndex >= sharedUiInfo.mapCount) return false;
++#endif
+     if ((mapIndex < 0 || mapIndex >= sharedUiInfo.mapCount)
+         && !Assert_MyHandler(
+             "C:\\projects_pc\\cod\\codsrc\\src\\ui\\ui_main_pc.cpp",
+diff --git a/src/ui_mp/ui_main_mp.cpp b/src/ui_mp/ui_main_mp.cpp
+--- a/src/ui_mp/ui_main_mp.cpp
++++ b/src/ui_mp/ui_main_mp.cpp
+@@ -1,5 +1,6 @@
+ #include <openblops_directory/directory_engine.h>
+ #ifdef BO1_LOCAL_MODULES
++#include <win32/win_content.h>
+ #include <gfx_d3d/r_cinematic.h>
+ #include <bgame/bg_misc.h>
+ #include <ui/keycodes.h>
+@@ -2790,6 +2791,10 @@
+ 
+ void __cdecl UI_RunMenuScript_StartListenServer()
+ {
++#ifdef BO1_LOCAL_MODULES
++    // Check before committing local seats, closing the picker or advertising a host.
++    if (!Content_CanStartMap(Dvar_GetString("ui_mapname"))) return;
++#endif
+     if (Directory_StartHostMatch()) return;
+ #ifdef KISAK_EXPERIMENTAL_SPLITSCREEN
+     if (UI_SplitScreenStartMpMatch()) return;
+@@ -2817,6 +2822,11 @@
+ 
+ void __cdecl UI_RunMenuScript_StartServer(int localClientNum)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (!ui_currentNetMap || ui_currentNetMap->current.integer < 0 ||
++        ui_currentNetMap->current.integer >= sharedUiInfo.mapCount ||
++        !Content_CanStartMap(sharedUiInfo.mapList[ui_currentNetMap->current.integer].mapLoadName)) return;
++#endif
+     char *v2; // eax
+     char *v3; // eax
+     char *map; // [esp+0h] [ebp-8h]
+diff --git a/src/client/splitscreen_session.cpp b/src/client/splitscreen_session.cpp
+--- a/src/client/splitscreen_session.cpp
++++ b/src/client/splitscreen_session.cpp
+@@ -205,6 +205,9 @@
+ bool CL_SplitScreenStartMap(const char *map)
+ {
+     if (!CL_SplitScreenCanStartMap(map)) return false;
++#ifdef BO1_LOCAL_MODULES
++    if (!Content_CanStartMap(map)) return false;
++#endif
+     std::strcpy(s_splitScreenMap, map);
+     s_splitScreenRequested = true;
+     s_splitScreenPhase = SplitScreenPhase::Queued;

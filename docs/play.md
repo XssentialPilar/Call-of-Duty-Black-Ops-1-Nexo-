@@ -2,11 +2,11 @@
 
 # Play with NEXO Online P2P, LAN Party or split-screen
 
-[NEXO Online P2P](#nexo-online-p2p) · [Set up LAN Party](lan-party.md) · [Choose languages](#language) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.4.1.md)
+[NEXO Online P2P](#nexo-online-p2p) · [Set up LAN Party](lan-party.md) · [DLC maps](#dlc-maps) · [Choose languages](#language) · [Saved statistics](#saved-statistics) · [Controller guide](#controllers) · [Guía en español](guia-1.4.2.md)
 
 Start `NexoBO1.exe` in a Steam library or use your normal shortcut outside Steam. [Installation and upgrades](install.md).
 
-**Use NEXO 1.4.1 on every PC.** LAN discovery filters out other releases, and joining by IP still checks the version. Online links from different releases are incompatible. After updating, create a new lobby and send a fresh link. [LAN security and version checks](lan-party.md)
+**Use NEXO 1.4.2 on every PC.** LAN discovery filters out other releases, and joining by IP still checks the version. Online links from different releases are incompatible. After updating, create a new lobby and send a fresh link. [LAN security and version checks](lan-party.md)
 
 | Mode | Local players | Where to start |
 | --- | --- | --- |
@@ -23,6 +23,14 @@ Open [AI Survivors](solo-survivors.md) under **Zombies → Solo**. You can turn 
 Use any key on the keyboard, **A** on Xbox, or **Cross** on PlayStation. The title follows the active input. Select **Solo**, **Split Screen** or **LAN Party** on the Zombies television for local play. Removing the custom map entry leaves map files on disk.
 
 Local split-screen scoreboards omit ping and the server footer. Zombies still shows points, kills, downs, revives and headshots. Network games keep their ping display.
+
+## DLC maps
+
+Every PC needs the selected map. NEXO checks the map files, any required patch, shared assets and the localized files for the language the engine loaded at startup. A translated interface can use maps from the original game language.
+
+Leave the menu open while a download finishes. When verification succeeds, the map appears in the selector. If a Multiplayer map disappears while selected, check the new selection before starting. The browser filter returns to **All** when its map is removed.
+
+If a map stays hidden, check the [installation path](install.md#select-the-game) and verify the files through your game platform. [Troubleshooting in Spanish](validacion-dlc-zombis.md).
 
 ## NEXO Online P2P
 
@@ -74,7 +82,7 @@ Press **F1** in the host lobby. If you request a copy while the address is still
 2. Save the settings and create a new room in **Automatic**. The invitation works the same way. A saved credential does not prove the relay is reachable. Check **F1** after a guest joins.
 3. To clear the saved access for this Windows user, open **TURN… → Remove access** and reopen the room. Do this separately if you restore the game.
 
-[![Optional TURN settings in the Windows installer](media/v141/en-turn.png)](media/v141/en-turn.png)
+[![Optional TURN settings in the Windows installer](media/v142/en-turn.png)](media/v142/en-turn.png)
 
 The installer stores the credential in Windows Credential Manager on this PC. NEXO never embeds it in a room link. The installer includes no provider account or subscription. Credentials can expire and providers can limit traffic. A host with a private Turnix Free project can also use the [optional provisioning tool](turn.md).
 
@@ -110,7 +118,7 @@ The first attempt lasts up to **30 seconds**. If the host does not answer, one a
 | :---: | :---: |
 | [![Options for creating a private room](media/v141/online-create.png)](media/v141/online-create.png) | [![Player name and connection options before joining](media/v141/online-options.png)](media/v141/online-options.png) |
 
-If the host closed the room, ask for a new invitation. If you see no response, check that everyone has the same game mode and NEXO release, ask the host to confirm the link is still valid and try **Paste Link Again**. Network restrictions can prevent a direct connection even with a valid link. [Screenshots](gallery.md) · [What was tested](validacion-1.4.1.md)
+If the host closed the room, ask for a new invitation. If you see no response, check that everyone has the same game mode and NEXO release, ask the host to confirm the link is still valid and try **Paste Link Again**. Network restrictions can prevent a direct connection even with a valid link. [Screenshots](gallery.md) · [What was tested](validacion-1.4.2.md)
 
 ## Join and choose profiles
 
@@ -161,6 +169,8 @@ On [first launch](languages.md#first-launch), Windows language preferences help 
 | Game Text | Menus, settings and supported in-game text. Changes appear as the interface refreshes. |
 | Subtitles | Dialogue text, including supported cinematics. Turn on **Settings → Game → Subtitles** to display it. |
 
+NEXO checks newly installed voices in the background while you are in the menus. Changing subtitles during that check preserves your saved voice choice. If a DLC scenario lacks the selected voice set, it keeps the audio the game loaded at startup.
+
 For example, keep English voices, choose Latin American Spanish for Game Text and French for Subtitles. Install the two [optional packs](languages.md#game-language-packs) first. Some audio or text already on screen may finish in the previous language. If the selected language is missing, check the [language guide](languages.md#troubleshooting).
 
 The game writes the three choices together in `localization.txt` and keeps the first original as `localization.txt.nexo-original`. Keep both in your game folder. If saving fails, check that the file and folder are writable and close any editor holding the file open.
@@ -171,7 +181,7 @@ Let the game finish saving at a checkpoint. On your next launch, choose **Campai
 
 Windows Data Protection (DPAPI) protects both copies. [Back up the whole folder](install.md#updating-from-an-earlier-release) before starting a new campaign. Selecting a different NEXO player slot keeps the same campaign.
 
-Version 1.4.1 restores the mission and difficulty using your current profile name and active session. If a checkpoint left you on a black screen in an earlier release, back up both copies, update and try **Resume Game** again. If the problem persists, keep the backups and check the [diagnostic log](install.md#troubleshooting). [Vorkuta tests](validacion-1.4.1-perfil.md).
+NEXO restores the mission and difficulty using your current profile name and active session. If a checkpoint left you on a black screen in an earlier release, back up both copies, update and try **Resume Game** again. If the problem persists, keep the backups and check the [diagnostic log](install.md#troubleshooting). [Vorkuta tests](validacion-1.4.1-perfil.md).
 
 ### Local Multiplayer replays
 

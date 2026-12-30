@@ -1,0 +1,42 @@
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -3684,7 +3684,37 @@
+                     Dvar_SetFromStringByName("scr_tdm_scorelimit","300");
+                 }
+             }
+-            if(!botCase) Dvar_SetStringByName("ui_mapname",const_cast<char *>("mp_array"));
++            if(!botCase && virt && std::getenv("NEXO_QA_MP_DLC")){
++                // Isolated menu QA. Wait for the actual inventory, including
++                // withdrawal and restoration while the host is in the lobby.
++                static int phase=0;
++                static DWORD began=GetTickCount();
++                if(GetTickCount()-began>90000u)N4_TestFailure("MP map inventory timeout");
++                const char *test="mp_stadium";
++                int row=-1;
++                for(int i=0;i<sharedUiInfo.mapCount;++i)
++                    if(Named(sharedUiInfo.mapList[i].mapLoadName,test))row=i;
++                if(phase==1){
++                    if(Content_MapPresent(test))return;
++                    if(row!=-1 || Dvar_GetInt("ui_browserMap") ||
++                       Named(Dvar_GetString("ui_mapname"),test) ||
++                       !Content_MapPresent(Dvar_GetString("ui_mapname")))
++                        N4_TestFailure("MP stale DLC selection");
++                    BO1_Trace("MP DLC withdrawn");
++                    phase=2;
++                    return;
++                }
++                if(row<0 || !Content_MapPresent(test))return;
++                Dvar_SetStringByName("ui_mapname",const_cast<char *>(test));
++                if(!phase){
++                    Dvar_SetIntByName("ui_browserMap",row+1);
++                    if(Dvar_GetInt("ui_browserMap")!=row+1)N4_TestFailure("MP DLC browser domain");
++                    BO1_Trace("MP DLC selected");
++                    phase=1;
++                    return;
++                }
++                BO1_Trace("MP DLC restored");
++            }else if(!botCase) Dvar_SetStringByName("ui_mapname",const_cast<char *>("mp_array"));
+             if (!action(nullptr,"StartListenServer")) return;
+             if (CL_SplitScreenSessionRequested()) {step=100;return;}
+             BO1_Trace("QA launch mp failed");

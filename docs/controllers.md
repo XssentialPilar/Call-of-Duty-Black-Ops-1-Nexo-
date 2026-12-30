@@ -2,7 +2,7 @@
 
 # Set up your controllers
 
-[Guía en español](guia-1.4.1.md#elegir-mando-y-teclado) · [Layout screenshots](gallery.md#controllers) · [Earlier controller tests](validation-1.3.0.md#controllers)
+[Guía en español](guia-1.4.2.md#elegir-mando-y-teclado) · [Layout screenshots](gallery.md#controllers) · [Earlier controller tests](validation-1.3.0.md#controllers)
 
 ## First connection
 

@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <zlib/zlib.h>
 #include <string>
+#include <string_view>
 #include <cstring>
 // Retail PC data only. Identify a matching build cheaply without hashing
 // gigabytes on the UI thread. This is a presence check, not repair or DRM.
@@ -92,17 +93,29 @@ inline bool matches(const std::string &base,const File &f){
     CloseHandle(h);
     return ok && crc==f.signature;
 }
+// The IWDs for each pack supply textures to both modes (including the
+// Zombies skybox). Only fastfiles are private to a particular map.
+inline constexpr unsigned consumers(const File &file){
+    unsigned mask=0;
+    for(unsigned i=0;i<sizeof maps/sizeof *maps;++i){
+        const Map &map=maps[i];
+        if(file.pack!=map.pack)continue;
+        if(file.map){
+            if(std::string_view(file.map)!=map.name)continue;
+        }
+        mask|=1u<<i;
+    }
+    return mask;
+}
 struct Inventory {
     unsigned present=0;
     template<typename Verify,typename Localized> unsigned detect(Verify verify,Localized localized) const{
-        unsigned packages=124u, result=0;
-        for(const auto &f:files)if(!f.map && !verify(f))packages&=~f.pack;
-        for(unsigned i=0;i<sizeof maps/sizeof *maps;i++){
-            const auto &m=maps[i];
-            if(!(packages&m.pack))continue;
-            bool ok=true;
-            for(const auto &f:files)if(f.map && !strcmp(m.name,f.map) && !verify(f)){ok=false;break;}
-            if(ok && localized(m.name))result|=1u<<i;
+        unsigned result=0;
+        for(unsigned i=0;i<sizeof maps/sizeof *maps;i++)
+            if(localized(maps[i].name))result|=1u<<i;
+        for(const auto &f:files){
+            const auto mask=consumers(f);
+            if((result&mask) && !verify(f))result&=~mask;
         }
         return result;
     }

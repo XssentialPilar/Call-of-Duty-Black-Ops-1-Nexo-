@@ -67,17 +67,26 @@ static bool load(const std::string &file,Tracks &tracks,Known known){
     std::vector<unsigned char> bytes;
     return read(file,bytes,maxText) && parse(std::string(bytes.begin(),bytes.end()),tracks,known);
 }
+enum class WriteTrack { All, Game, Voice, Subtitle };
 template<class Known>
 static bool update(const std::string &file,const char *language,Known known,
-                   const char *voice=nullptr,const char *subtitle=nullptr){
-    if(!language || !known(language) || (voice==nullptr)!=(subtitle==nullptr))return false;
-    auto valid=[&](const char *v){return !strcmp(v,"auto") || known(v);};
-    if(voice && (!valid(voice) || !valid(subtitle)))return false;
+                   const char *voice=nullptr,const char *subtitle=nullptr,
+                   WriteTrack edit=WriteTrack::All){
+    if((voice==nullptr)!=(subtitle==nullptr) || (!voice && edit!=WriteTrack::All))return false;
     std::vector<unsigned char> raw;
     if(!read(file,raw,maxText))return false;
     const std::string old(raw.begin(),raw.end());
     Tracks t;
     if(!parse(old,t,known))return false;
+    // Merge only the user's edit into the same snapshot checked at commit.
+    // Runtime fallback values can be temporary while a download is verified.
+    if(t.marked && edit!=WriteTrack::All){
+        if(edit!=WriteTrack::Game)language=t.game.c_str();
+        if(edit!=WriteTrack::Voice)voice=t.voice.c_str();
+        if(edit!=WriteTrack::Subtitle)subtitle=t.subtitle.c_str();
+    }
+    auto valid=[&](const char *v){return !strcmp(v,"auto") || known(v);};
+    if(!language || !known(language) || (voice && (!valid(voice) || !valid(subtitle))))return false;
     const std::string nl=t.newline.empty() && voice?"\r\n":t.newline;
     std::string next=old.substr(0,t.first)+language+nl;
     if(voice || t.marked){

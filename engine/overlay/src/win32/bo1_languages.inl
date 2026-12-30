@@ -141,26 +141,52 @@ bool installed(Kind kind,int i){return unsigned(i)<count && found[kind][i];}
 using LanguageFile::read;
 static bool known(const char *s){return number(s)>=0;}
 static std::string trackFile(){return base+"\\localization.txt";}
-static bool storeTracks(Kind kind,int choice){
+static bool storeTracks(Kind kind,int choice,bool initial=false){
     auto code=[&](Kind k){
+        if(initial && k==Voice)return "auto";
         const int id=k==kind?choice:current(k);
         return selectable(k,id)?identifier(id):"auto";
     };
-    return LanguageFile::update(trackFile(),code(Game),known,code(Voice),code(Subtitle));
+    using Edit=LanguageFile::WriteTrack;
+    const auto edit=kind==Game?Edit::Game:kind==Voice?Edit::Voice:Edit::Subtitle;
+    return LanguageFile::update(trackFile(),code(Game),known,code(Voice),code(Subtitle),edit);
 }
-// Native mount checks use the same verified FF reader as the text importer.
-bool mapLanguage(const char *name){
+// DB_BuildOSPath uses the mounted dvar for the folder. The companion
+// prefix comes from the boot language, independently of menu translations.
+int mapFolder(){
+    const int slot=loc_language?SEH_GetCurrentLanguage():number(Win_GetLanguage());
+    return unsigned(slot)<nativeCount ? (slot==4?3:slot) : -1;
+}
+bool mapLanguage(const char *name,ZoneStamp *cache){
+    const ZoneStamp prior=cache?*cache:ZoneStamp{};
+    if(cache)*cache={};
     const int i=number(Win_GetLanguage());
-    if(unsigned(i)>=nativeCount || !name || !*name)return false;
-    const auto &l=locales[i];
+    const int folder=mapFolder();
+    if(unsigned(i)>=nativeCount || folder<0 || !name || !*name)return false;
     if(!enabled())return false;
-    const std::string path=std::string(Sys_DefaultInstallPath())+"/zone/"+l.folder+"/"+l.prefix+name+".ff";
-    const auto attrs=GetFileAttributesA(path.c_str());
-    if(attrs==INVALID_FILE_ATTRIBUTES || (attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return false;
+    const std::string path=std::string(Sys_DefaultInstallPath())+"/zone/"+locales[folder].folder+"/"+locales[i].prefix+name+".ff";
+    // A live change-notification handle cannot prove the last reader still
+    // has access. Reopen even on quiet polls and pin the file through readZone.
+    HANDLE h=CreateFileA(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(h==INVALID_HANDLE_VALUE)return false;
+    struct Pin { HANDLE file; ~Pin(){CloseHandle(file);} } pin{h};
+    BY_HANDLE_FILE_INFORMATION data{};
+    if(!GetFileInformationByHandle(h,&data) || data.nFileSizeHigh || !data.nFileSizeLow ||
+       (data.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return false;
+    FILE_BASIC_INFO times{};
+    const bool reusable=cache && GetFileInformationByHandleEx(h,FileBasicInfo,&times,sizeof times)
+        && times.ChangeTime.QuadPart && (data.nFileIndexHigh || data.nFileIndexLow);
+    const ZoneStamp stamp{data.dwVolumeSerialNumber,data.nFileIndexHigh,data.nFileIndexLow,
+        data.nFileSizeLow,data.ftLastWriteTime.dwHighDateTime,data.ftLastWriteTime.dwLowDateTime,
+        times.ChangeTime.QuadPart,folder,i};
+    if(reusable && prior==stamp){*cache=stamp;return true;}
     // No eager zero fill of 8 MiB for each of the twenty optional maps.
     constexpr unsigned size=8*1024*1024;
     std::unique_ptr<unsigned char[]> bytes(new(std::nothrow) unsigned char[size]);
-    return bytes && NexoLocale::service->readZone(path.c_str(),name,bytes.get(),size)>0;
+    if(!bytes || !NexoLocale::service->readZone(path.c_str(),name,bytes.get(),size))return false;
+    if(reusable)*cache=stamp;
+    return true;
 }
 static bool canMount(int i,const std::string &root){
     if(unsigned(i)>=nativeCount)return false;
@@ -265,7 +291,7 @@ static bool ini(char *dest){
     return n>0 && n<MAX_PATH;
 }
 static const char *pref(Kind k){return k==Game?"InterfaceLanguage":k==Voice?"VoiceLanguage":"SubtitleLanguage";}
-static void arm();
+static unsigned arm();
 static unsigned observedVoices=0;
 static void scanTracks(bool reload){
     if(!BO1_Local() || !loc_language)return;
@@ -343,7 +369,7 @@ static void scanTracks(bool reload){
     // install is read-only, retain these choices in memory. Keep "auto" for
     // voice banks which may still be undergoing background validation.
     if(initialize && selectable(Game,current(Game))){
-        const bool stored=storeTracks(Game,current(Game));
+        const bool stored=storeTracks(Game,current(Game),true);
         if(N4_BackgroundTest())BO1_Trace(stored?"Initial language saved":"Initial language in memory");
     }
     if(N4_BackgroundTest())BO1_Trace(va("Tracks game=%i voice=%i subtitles=%i initial=%i",
@@ -353,35 +379,47 @@ static void scanTracks(bool reload){
 void scan(){scanTracks(false);}
 // Re-enumerate only after the installation changes, outside gameplay.
 // Keep published dictionaries alive for native UI pointers retained by T5.
-static HANDLE watch[2]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
-static void arm(){
-    for(int i=0;i<2;++i)if(watch[i]==INVALID_HANDLE_VALUE)
-        watch[i]=FindFirstChangeNotificationA((base+(i?"\\main":"\\zone")).c_str(),TRUE,
+static HANDLE watch[]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
+static unsigned arm(){
+    static constexpr const char *folders[]={"\\zone","\\main","\\main_shared"};
+    static_assert(std::size(folders)==std::size(watch));
+    // main_shared is optional. Do not reopen a missing directory every
+    // rendered frame while the language menu is visible.
+    static DWORD lastAttempt=GetTickCount()-500u;
+    const DWORD now=GetTickCount();
+    if(now-lastAttempt<500u)return 0;
+    lastAttempt=now;
+    unsigned added=0;
+    for(unsigned i=0;i<std::size(watch);++i)if(watch[i]==INVALID_HANDLE_VALUE){
+        watch[i]=FindFirstChangeNotificationA((base+folders[i]).c_str(),TRUE,
             FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_SIZE|FILE_NOTIFY_CHANGE_LAST_WRITE);
+        if(watch[i]!=INVALID_HANDLE_VALUE)added|=1u<<i;
+    }
+    return added;
 }
 void refresh(){
     if(boot<0 || !enabled())return;
-    arm();
+    unsigned changed=arm();
     const unsigned before=NexoLocale::service->available();
     const unsigned cues=NexoLocale::service->subtitleMask();
     const unsigned extras=NexoLocale::service->extensions();
     const bool packsChanged=NexoLocale::service->refresh(0)!=before ||
                             NexoLocale::service->subtitleMask()!=cues ||
                             NexoLocale::service->extensions()!=extras;
-    bool changed=false;
-    for(auto &h:watch)if(h!=INVALID_HANDLE_VALUE && WaitForSingleObject(h,0)==WAIT_OBJECT_0){
-        changed=true;
+    for(unsigned i=0;i<std::size(watch);++i){
+        auto &h=watch[i];
+        if(h==INVALID_HANDLE_VALUE || WaitForSingleObject(h,0)!=WAIT_OBJECT_0)continue;
+        changed|=1u<<i;
         if(!FindNextChangeNotification(h)){FindCloseChangeNotification(h);h=INVALID_HANDLE_VALUE;}
     }
-    if(!changed){
-        // The worker may finish long after the directory notification.
-        // Publish completion and revocation without rebuilding all fastfiles.
-        if(packsChanged || NexoLocale::service->voiceMask(0)!=observedVoices)scanTracks(false);
+    if(changed&1u){
+        scanTracks(true);
         return;
     }
-    // Publish complete replacements without invalidating a reader. Identical
-    // catalogs are retained, including when only an IWD changed.
-    scanTracks(true);
+    // Archive changes require a voice inventory probe, not a full zone scan.
+    // Continue polling after notification to publish background completion.
+    const unsigned voices=NexoLocale::service->voiceMask(changed?1:0);
+    if(packsChanged || voices!=observedVoices)scanTracks(false);
 }
 bool choose(Kind kind,int i){
     refresh();

@@ -146,6 +146,20 @@ int main(){
     readyCount=0;outstanding=4096;clockMs=0;
     tick=[](){if(!(clockMs%100)){++readyCount;--outstanding;}};
     BO1_AwaitZoneImages();assert(clockMs==12000 && outstanding>0);
+    // 530-image classic map with a steady 50 commits/sec. The original
+    // 6500 ms deadline cut this off with 205 images still pending.
+    readyCount=0;outstanding=530;clockMs=0;
+    tick=[](){if(!(clockMs%20)){++readyCount;--outstanding;}};
+    BO1_AwaitZoneImages();assert(clockMs==10600 && readyCount==530 && !outstanding);
+    readyCount=0;outstanding=530;clockMs=0;
+    tick=[](){if(clockMs<=7000 && !(clockMs%20)){++readyCount;--outstanding;}};
+    BO1_AwaitZoneImages();assert(clockMs==7650 && outstanding==180);
+    readyCount=0;outstanding=530;clockMs=0;
+    tick=[](){if(!(clockMs%100)){++readyCount;--outstanding;}};
+    BO1_AwaitZoneImages();assert(clockMs==6500 && outstanding==465);
+    readyCount=0;outstanding=530;clockMs=0;
+    tick=[](){if(!(clockMs%40)){++readyCount;--outstanding;}};
+    BO1_AwaitZoneImages();assert(clockMs==12000 && outstanding==230);
     tick=nullptr;clockMs=0;
     fixture(32768);
     Material *skin=&material[127];

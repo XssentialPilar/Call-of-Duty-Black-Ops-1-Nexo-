@@ -361,20 +361,31 @@ static_assert(std::size(digests)==std::size(NexoContent::files));
 struct Stamp {
     DWORD volume=0,indexHi=0,indexLo=0;
     LONGLONG changed=0,written=0;
+    unsigned length=0;
+    int folder=-1;
     bool operator==(const Stamp &) const=default;
 };
 static bool identify(HANDLE file,unsigned length,Stamp &id){
     BY_HANDLE_FILE_INFORMATION stat{};
     FILE_BASIC_INFO times{};
-    if(!regular(file,length) || !GetFileInformationByHandle(file,&stat) ||
-       !GetFileInformationByHandleEx(file,FileBasicInfo,&times,sizeof times))return false;
+    if(!regular(file,length) || !GetFileInformationByHandle(file,&stat))return false;
+    if(!GetFileInformationByHandleEx(file,FileBasicInfo,&times,sizeof times)){
+        // Some volumes only supply the basic Win32 timestamps. This is
+        // metadata for cache invalidation, never the payload verification.
+        const DWORD error=GetLastError();
+        if(error!=ERROR_INVALID_FUNCTION && error!=ERROR_NOT_SUPPORTED &&
+           error!=ERROR_INVALID_PARAMETER && error!=ERROR_CALL_NOT_IMPLEMENTED)return false;
+        times.ChangeTime.QuadPart=0;
+        times.LastWriteTime.LowPart=stat.ftLastWriteTime.dwLowDateTime;
+        times.LastWriteTime.HighPart=stat.ftLastWriteTime.dwHighDateTime;
+    }
     id={stat.dwVolumeSerialNumber,stat.nFileIndexHigh,stat.nFileIndexLow,
-        times.ChangeTime.QuadPart,times.LastWriteTime.QuadPart};
+        times.ChangeTime.QuadPart,times.LastWriteTime.QuadPart,length};
     return true;
 }
 struct Task {
     Stamp stamp{};
-    enum class State {absent,queued,running,valid,invalid};
+    enum class State {absent,queued,running,valid,invalid,retry};
     State state=State::absent;
 };
 using State=Task::State;
@@ -383,25 +394,71 @@ static std::atomic<bool> quit{false};
 static std::mutex jobs;
 static HANDLE wake=nullptr,worker=nullptr;
 static DWORD checkedAt=0;
-static std::wstring filePath(const std::wstring &root,size_t i){
+#include "content_ff.inl"
+#include "content_iwd.inl"
+
+// A stamp records the actual search location, not just the file's identity.
+// Nonnegative slots always refer to a mounted fastfile language.
+static constexpr int primaryFolder=-1,sharedIwdFolder=-2;
+static std::wstring filePath(const std::wstring &root,size_t i,int folder){
     const auto *name=NexoContent::files[i].path;
-    return root+L"\\"+std::wstring(name,name+strlen(name));
+    if(folder==primaryFolder)return root+L"\\"+std::wstring(name,name+strlen(name));
+    const char *leaf=strrchr(name,'/')+1;
+    if(folder==sharedIwdFolder)return root+L"\\main_shared\\"+std::wstring(leaf,leaf+strlen(leaf));
+    const char *lang=Retail::folders[folder];
+    return root+L"\\zone\\"+std::wstring(lang,lang+strlen(lang))+L"\\"+std::wstring(leaf,leaf+strlen(leaf));
 }
-static bool scanFile(const std::wstring &root,size_t i,const Stamp &stamp,Byte *block){
-    Handle h(openRead(filePath(root,i)));
-    Stamp before,after;
-    const auto length=NexoContent::files[i].bytes;
-    Hash hash;
-    if(!identify(h,length,before) || before!=stamp || !hash.start())return false;
-    DWORD total=0;
-    while(total<length){
-        DWORD n=0;
-        if(quit.load() || !ReadFile(h,block,(std::min)(DWORD(256*1024),length-total),&n,nullptr) ||
-           !n || !hash.consume(block,n))return false;
-        total+=n;
+static bool primaryMissing(const std::wstring &root,size_t i){
+    const auto path=filePath(root,i,primaryFolder);
+    if(GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES)return false;
+    const auto err=GetLastError();
+    return err==ERROR_FILE_NOT_FOUND || err==ERROR_PATH_NOT_FOUND;
+}
+static bool probe(const std::wstring &root,size_t i,int mounted,Stamp &id){
+    const auto &f=NexoContent::files[i];
+    // DB_BuildOSPath_Unlocalized prefers common over the mounted language.
+    // FS_AddSearchPath prefers main over main_shared. Never skip an unreadable
+    // or damaged file at the first location to approve a different copy.
+    const int folder=primaryMissing(root,i)?(f.map?mounted:sharedIwdFolder):primaryFolder;
+    Handle h(openRead(filePath(root,i,folder)));
+    LARGE_INTEGER size{};
+    const unsigned limit=f.map?ContentFF::maxBytes(i):ContentIwd::maxBytes(i);
+    if(!GetFileSizeEx(h,&size) || size.QuadPart<20 || size.QuadPart>limit ||
+       !identify(h,unsigned(size.QuadPart),id))return false;
+    id.folder=folder;
+    return true;
+}
+static State verifyPayload(HANDLE h,size_t i,unsigned length,Byte *block){
+    const auto &f=NexoContent::files[i];
+    // Exact retail builds keep the sequential, compressed-file fast path.
+    if(length==f.bytes){
+        Hash hash;
+        if(!hash.start())return State::retry;
+        DWORD total=0;
+        while(total<length){
+            DWORD n=0;
+            if(quit.load() || !ReadFile(h,block,(std::min)(DWORD(256*1024),length-total),&n,nullptr) ||
+               !n || !hash.consume(block,n))return State::retry;
+            total+=n;
+        }
+        if(hash.matches(digests[i]))return State::valid;
+        if(!SetFilePointerEx(h,LARGE_INTEGER{},nullptr,FILE_BEGIN))return State::retry;
     }
-    return total==length && hash.matches(digests[i]) && identify(h,length,after) && before==after;
+    return f.map ? ContentFF::verify(h,i,length,block) : ContentIwd::verify(h,i,length,block);
 }
+static State scanFile(const std::wstring &root,size_t i,const Stamp &stamp,Byte *block)try{
+    Handle h(openRead(filePath(root,i,stamp.folder)));
+    auto stable=[&]{
+        Stamp current;
+        if(!identify(h,stamp.length,current))return false;
+        current.folder=stamp.folder;
+        return current==stamp && (stamp.folder==primaryFolder || primaryMissing(root,i));
+    };
+    if(!stable())return State::retry;
+    State result=verifyPayload(h,i,stamp.length,block);
+    // A transient read lock can disappear without a timestamp change.
+    return stable()?result:State::retry;
+}catch(...){return State::retry;}
 static unsigned __stdcall verifyContent(void *)try{
     SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
     const std::wstring root=gameDir();
@@ -415,18 +472,18 @@ static unsigned __stdcall verifyContent(void *)try{
                 stamp=work[i].stamp;
                 work[i].state=State::running;
             }
-            bool ok=scanFile(root,i,stamp,data.get());
+            const State result=scanFile(root,i,stamp,data.get());
             {
                 std::lock_guard lock(jobs);
                 if(work[i].state==State::running && work[i].stamp==stamp)
-                    work[i].state=ok?State::valid:State::invalid;
+                    work[i].state=result;
             }
         }
     }
     return 0;
 }catch(...){return 1;}
 
-static unsigned __cdecl maps(unsigned localized,int recheck)try{
+static unsigned __cdecl maps(unsigned localized,int recheck,int mounted)try{
     // Single caller (T5 main thread). No game callbacks from verifyContent.
     if(quit.load())return 0;
     const auto root=gameDir();
@@ -440,17 +497,32 @@ static unsigned __cdecl maps(unsigned localized,int recheck)try{
     }
     if(WaitForSingleObject(worker,0)!=WAIT_TIMEOUT)return 0;
     const DWORD now=GetTickCount();
-    if(recheck || now-checkedAt>2500){
+    static unsigned requested=0;
+    static int lastMounted=-1;
+    if(unsigned(mounted)>=std::size(Retail::folders))return 0;
+    if(mounted==4)mounted=3;
+    if(recheck || requested!=localized || lastMounted!=mounted || now-checkedAt>2500){
+        lastMounted=mounted;
+        requested=localized;
         checkedAt=now;
         bool pending=false;
         for(size_t i=0;i<std::size(work);++i){
-            Handle h(openRead(filePath(root,i)));
+            // Skip fastfiles that only belong to the other game mode.
+            // Cancel any obsolete work before it can publish a stale result.
+            if(!(NexoContent::consumers(NexoContent::files[i])&localized)){
+                std::lock_guard lock(jobs);
+                work[i]={};
+                continue;
+            }
             Stamp current;
-            const bool ok=identify(h,NexoContent::files[i].bytes,current);
+            const bool ok=probe(root,i,mounted,current);
             std::lock_guard lock(jobs);
             auto &item=work[i];
             if(!ok)item={};
-            else if(item.state==State::absent || item.stamp!=current){
+            else if(item.state==State::absent || item.state==State::retry || item.stamp!=current ||
+                    // A launch probe (2) compares identities without restarting a hash
+                    // on basic-timestamp volumes. A change notification (1) invalidates it.
+                    (recheck==1 && !current.changed && (item.state==State::valid || item.state==State::invalid))){
                 item={current,State::queued};pending=true;
             }
         }

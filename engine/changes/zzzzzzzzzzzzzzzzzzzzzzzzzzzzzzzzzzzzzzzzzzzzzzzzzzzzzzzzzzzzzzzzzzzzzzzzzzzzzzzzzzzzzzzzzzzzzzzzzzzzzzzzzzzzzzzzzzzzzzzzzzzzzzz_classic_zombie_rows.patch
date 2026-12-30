@@ -1,0 +1,98 @@
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -161,6 +161,56 @@
+                     if (script->action && std::strstr(script->action, token)) return true;
+         return false;
+     }
++
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++    bool HiddenClassicRow(const itemDef_s *item)
++    {
++        const auto *menu = item ? item->parent : nullptr;
++        if (!menu || !Named(menu->window.name, "levels_zombie") || Content_IsPackAvailable(4))
++            return false;
++
++        // As in the Play row, a backing, focus box, button and focused
++        // label form one unit. Several mutually exclusive rows share a Y
++        // position. Resolve each layer via its own button, never Y alone.
++        const auto *button = item;
++        if (item->type != 3)
++        {
++            const int offset = item->type == 2 ? 2 : item->type == 0 ? 1 : item->type == 1 ? -1 : 0;
++            if (!offset || !menu->items) return false;
++            int i = 0;
++            while (i < menu->itemCount && menu->items[i] != item) ++i;
++            if (i == menu->itemCount || i + offset < 0 || i + offset >= menu->itemCount) return false;
++            button = menu->items[i + offset];
++            if (!button || button->type != 3) return false;
++            const auto &r = item->window.rectClient;
++            const auto &b = button->window.rectClient;
++            if (r.x != b.x || r.y != b.y || r.h != b.h || r.w < b.w - 1 || r.w > b.w + 1) return false;
++        }
++
++        // Read the active inventory on each query, including after a hot
++        // removal while a keyboard/controller still has the button focused.
++        constexpr char key[] = "ui_load_level";
++        constexpr char prefix[] = "zombie_cod5_";
++        for (const auto *event = button->onEvent; event; event = event->next)
++        {
++            if (!Named(event->name, "action")) continue;
++            for (const auto *script = event->eventScript; script; script = script->next)
++            {
++                const char *p = script->action ? std::strstr(script->action, key) : nullptr;
++                if (!p) continue;
++                p += sizeof(key) - 1;
++                p += std::strspn(p, " \t\"");
++                if (_strnicmp(p, prefix, sizeof(prefix) - 1)) continue;
++                const auto n = std::strcspn(p, "\"; \t\r\n");
++                char name[64]{};
++                if (n >= sizeof(name)) continue;
++                std::memcpy(name, p, n);
++                return !Content_MapPresent(name);
++            }
++        }
++        return false;
++    }
++#endif
+ 
+     void CopyItem(ItemCopy &copy, const itemDef_s *source, menuDef_t *parent, float dy)
+     {
+@@ -841,6 +891,7 @@
+     }
+ #endif
+ #if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++    if (HiddenClassicRow(item)) return true;
+     if (bo1pad::choose(item)) return true;
+ #endif
+     if (BO1_Local() && item->parent && Named(item->parent->window.name,"main_text")) {
+@@ -936,6 +987,9 @@
+ // replace only the copied row's online availability/highlight expressions.
+ bool UI_SplitScreenIsHiddenLayer(int contextIndex, const itemDef_s *item)
+ {
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++    if (HiddenClassicRow(item)) return true;
++#endif
+     if (item && item->parent && Named(item->parent->window.name, "main_text"))
+     {
+         if (Named(item->window.name, "kisak_split_screen_dimmed"))
+diff --git a/src/win32/win_content.cpp b/src/win32/win_content.cpp
+--- a/src/win32/win_content.cpp
++++ b/src/win32/win_content.cpp
+@@ -189,7 +189,15 @@
+ #ifdef BO1_LOCAL_MODULES
+     const bool present=Content_IsPackInstalled(mask);
+     const auto *flag=Content_RegisterPackDvar(mask);
+-    if(flag && flag->current.enabled!=present)Dvar_SetBoolByName(flag->name,present);
++    bool visible=present;
++#ifdef KISAK_SP
++    // dlc1 gates the entire classic section in levels_zombie. Expose the
++    // section for a verified individual map, but only advertise a full pack.
++    if(mask==4 && !present)
++        for(const auto &map:NexoContent::maps)
++            if(map.pack==4 && inventory.available(map.name)){visible=true;break;}
++#endif
++    if(flag && flag->current.enabled!=visible)Dvar_SetBoolByName(flag->name,visible);
+     if(!present)return;
+ #else
+     if ( !Content_IsPackInstalled(mask) )

@@ -5,7 +5,7 @@ import sys
 import shutil
 import subprocess
 import tempfile
-from retail_fixtures import identifiers, synthesize, LANGUAGES
+from retail_fixtures import identifiers, synthesize, zone_file, LANGUAGES
 
 parser = argparse.ArgumentParser(description="Test the T5 language selector with isolated synthetic packages.")
 parser.add_argument("src", type=Path, help="Expanded engine/src with the NEXO overlay")
@@ -36,6 +36,8 @@ with tempfile.TemporaryDirectory() as tmp:
     grouped = identifiers(compile_text, args.english_root)
     for lang in ("english", "spanish", "german", "french"):
         synthesize(root, grouped, lang, partial=lang=="french", wrong_id=lang=="german", truncated=lang=="german")
+    (root / "zone/german/ge_zombie_moon.ff").write_bytes(
+        zone_file("zombie_moon", {"MENU_MOON": "Mond"}, "cp1252"))
     # Verify the eight PC languages and their original code pages in an
     # independent installation. Do not let it influence the mixed tests.
     all_pc = root / "retail"
@@ -60,11 +62,14 @@ std::string home=fs::current_path().string();
 bool BO1_Local(){return true;}
 const char *BO1_Home(){return home.c_str();}
 const char *Sys_DefaultInstallPath(){return home.c_str();}
-const char *Win_GetLanguage(){return "english";}
-int SEH_GetCurrentLanguage(){return 0;}
+const char *mountedLocale="english";
+const char *Win_GetLanguage(){return mountedLocale;}
+int mountedSlot=0;
+int SEH_GetCurrentLanguage(){return mountedSlot;}
 struct Flag{struct {bool enabled;} current;} flags{}, *loc_language=&flags,*loc_forceEnglish=&flags;
+unsigned voiceBits=(1u<<0)|(1u<<6),forcedProbes=0;
 bool LocalLanguage::hasVoice(int i,const char *path){
-    return (i==0 || i==6) && (!path || !strcmp(path,"spanish/sound/vox/line.wav"));
+    return unsigned(i)<14 && (voiceBits&(1u<<i)) && (!path || !strcmp(path,"spanish/sound/vox/line.wav"));
 }
 const char *va(const char *s,...){return s;}
 void BO1_Trace(const char *s){fprintf(stderr,"%s\n",s);}
@@ -87,7 +92,13 @@ int main(int argc,char **argv){
     assert(!NexoLanguages_v1(NexoLocale::version-1));
     const auto *api=NexoLanguages_v1(NexoLocale::version);
     assert(NexoLocale::accept(api));
-    NexoLocale::service=api;
+    // Model a Windows installation with no matching language preference.
+    // This fixture expects the mounted English fallback regardless of the
+    // test machine's display language. windows_preference.cpp covers matching.
+    auto fixture=*api;
+    fixture.preferred=[](unsigned){return -1;};
+    fixture.voiceMask=[](int force){if(force)++forcedProbes;return voiceBits;};
+    NexoLocale::service=&fixture;
     if(argc==1){
         // A reader can temporarily hold an otherwise complete pack without
         // changing its name, size or mtime. Closing it emits no write event.
@@ -315,10 +326,21 @@ int main(int argc,char **argv){
         assert(BO1_LocaleWide(api->text(lang,"WIN_LOW_MEMORY_BODY"),buffer,4096) && buffer[0]);
     assert(!strcmp(assetLanguage("german"),"english"));
     assert(!strcmp(assetLanguage("spanish"),"spanish"));
+    fs::create_directory("main");
     scan();
     assert(display()==0 && !installed(Game,3) && selectable(Game,3));
     assert(!installed(Game,1) && installed(Subtitle,1) && !installed(Voice,1));
     assert(!choose(Voice,1) && choose(Subtitle,1));
+    LanguageFile::Tracks initial;
+    assert(LanguageFile::load(file,initial,known) && initial.marked && initial.voice=="auto");
+    for(const auto *folder:{"main","main_shared"}){
+        const auto revision=textRevision(), probes=forcedProbes;
+        fs::create_directory(folder); // main_shared may appear after startup.
+        std::ofstream(fs::path(folder)/"download.iwd.part")<<"pending";
+        for(int j=0;j<160 && forcedProbes==probes;++j){refresh();Sleep(10);}
+        assert(forcedProbes>probes && revision==textRevision());
+    }
+    printf("PASS voice archive events probe both roots without reloading text\n");
     assert(!strcmp(lookup("CUBA_VOX_1",true),"french"));
     // Both tracks coexist until a selective installer update. Prefer retail
     // on this PC only. Caption choice must not change menu or voice tracks.
@@ -352,9 +374,31 @@ int main(int argc,char **argv){
     assert(!strcmp(lookup("SCRIPT_COLLECTIBLE_FOUND",false),"spanish %1 / %2"));
     for(auto id:{"MP_EMPTY","MP_PLUS_AMOUNT","MP_PERCENT","MENU_BOGUS"})assert(!lookup(id,false));
     printf("PASS retail percent labels, typed arguments and rejected invalid formats\n");
-    assert(mapLanguage("mp_stadium") && mapLanguage("mp_kowloon"));
+    assert(!mapLanguage("zombie_moon"));
+    mountedLocale="austrian";
+    assert(!mapLanguage("zombie_moon"));
+    mountedSlot=4;
+    ZoneStamp cached{};
+    assert(mapLanguage("zombie_moon",&cached));
+    assert(mapLanguage("zombie_moon",&cached));
+    // An exclusive reader need not trigger a directory notification.
+    const char *moon="zone/german/ge_zombie_moon.ff";
+    HANDLE busy=CreateFileA(moon,GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    assert(busy!=INVALID_HANDLE_VALUE);
+    assert(!mapLanguage("zombie_moon",&cached) && !cached.length);
+    CloseHandle(busy);
+    assert(mapLanguage("zombie_moon",&cached));
+    fs::rename(moon,"spare.ff");
+    assert(!mapLanguage("zombie_moon",&cached) && !cached.length);
+    fs::rename("spare.ff",moon);
+    assert(mapLanguage("zombie_moon",&cached));
+    fs::copy_file("zone/german/ge_zombie_moon.ff","zone/german/ge_zombie_coast.ff");
+    assert(!mapLanguage("zombie_coast"));
+    mountedLocale="english";
+    mountedSlot=0;
+    assert(mapLanguage("mp_stadium",&cached) && mapLanguage("mp_kowloon"));
     fs::copy_file("zone/english/en_mp_kowloon.ff","zone/english/en_mp_stadium.ff",fs::copy_options::overwrite_existing);
-    assert(!mapLanguage("mp_stadium"));
+    assert(!mapLanguage("mp_stadium",&cached) && !cached.length);
     std::ofstream("zone/english/en_mp_kowloon.ff",std::ios::app|std::ios::binary)<<"trailing data";
     assert(!mapLanguage("mp_kowloon"));
     const auto *retained=lookup("TEST_FRONTEND_ONLY",false);
@@ -374,7 +418,9 @@ int main(int argc,char **argv){
         const char *other="zone/spanish/sp_frontend.ff";
         fs::copy_file(src,other,fs::copy_options::overwrite_existing);
         scanTracks(true);
-        assert(installed(Game,6)==bool(i%2) && current(Game)==(i%2?6:latinAmerica));
+        // An explicit Spanish (Spain) selection falls back to the mounted
+        // language while its files are absent, then resumes on restoration.
+        assert(installed(Game,6)==bool(i%2) && current(Game)==(i%2?6:0));
         assert(!strcmp(retained,"spanish"));
         assert(stringBytes<=initialBytes+1024);
     }
@@ -406,6 +452,21 @@ int main(int argc,char **argv){
     };
     assert(readFile(file)==expected("spanish"));
     assert(readFile("localization.txt.nexo-original")=="english\r\nkeep\r\n");
+    // Removing a bank revokes playback immediately. Saving another setting
+    // must not overwrite the missing track with the temporary fallback.
+    voiceBits=1;
+    refresh();
+    assert(!selectable(Voice,6) && current(Voice)==0 && !dub("english/sound/vox/line.wav",path,100));
+    assert(choose(Subtitle,0) && readFile(file)==expected("spanish","spanish","english"));
+    voiceBits=0;
+    refresh();
+    assert(current(Voice)==-1 && choose(Game,0));
+    assert(readFile(file)==expected("english","spanish","english"));
+    voiceBits=65;
+    refresh();
+    assert(current(Voice)==6 && dub("english/sound/vox/line.wav",path,100));
+    assert(choose(Game,6) && choose(Subtitle,1) && readFile(file)==expected("spanish"));
+    printf("PASS voice preferences survive revocation, validation, unrelated edits and recovery\n");
     HANDLE lock=CreateFileA(file,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
     assert(lock!=INVALID_HANDLE_VALUE && !choose(Game,0));
     assert(display()==6 && readFile(file)==expected("spanish"));
@@ -414,9 +475,11 @@ int main(int argc,char **argv){
     assert(choose(Game,6) && installed(Game,6) && !bundled(6));
     assert(fs::remove("zone/spanish/sp_ui_mp.ff"));
     refresh();
-    assert(!installed(Game,6) && !choose(Game,6) && display()==latinAmerica);
+    assert(!installed(Game,6) && !choose(Game,6) && display()==0);
     assert(!bundled(6) && !selectable(Game,6) && selectable(Game,latinAmerica));
-    assert(lookup("MENU_SETTINGS",false) && !strcmp(lookup("MENU_SETTINGS",false),api->text(1,"MENU_SETTINGS")));
+    assert(!lookup("MENU_SETTINGS",false));
+    assert(choose(Voice,0) && readFile(file)==expected("spanish","english"));
+    assert(choose(Voice,6));
     assert(readFile(file)==expected("spanish"));
     assert(!strcmp(assetLanguage("spanish"),"english"));
     int seen=0;

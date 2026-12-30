@@ -1,0 +1,96 @@
+diff --git a/src/win32/win_content.cpp b/src/win32/win_content.cpp
+--- a/src/win32/win_content.cpp
++++ b/src/win32/win_content.cpp
+@@ -12,31 +12,45 @@
+ #include "win_common.h"
+ static NexoContent::Inventory inventory;
+ static bool inventoryReady=false;
++static unsigned localized=0;
++static int lastFolder=-1;
+ static bool Content_ScanMaps(bool force){
+-    static HANDLE watch[2]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
++    static HANDLE watch[]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
++    static const char *const paths[]={"\\zone","\\main","\\main_shared"};
+     static DWORD checked;
+     DWORD now=GetTickCount();
+     if(!force && now-checked<500u)return false;
+     checked=now;
+-    if(!NexoLocale::service){inventoryReady=true;inventory.present=0;return false;}
++    if(!NexoLocale::service){
++        const bool changed=inventory.present!=0;
++        inventoryReady=true;inventory.present=0;localized=0;
++        return changed;
++    }
++    bool archivesChanged=false;
+     const std::string root=Sys_DefaultInstallPath();
+-    for(int i=0;i<2;i++){
++    for(int i=0;i<3;i++){
+         auto &h=watch[i];
++        bool changed=false;
+         if(h==INVALID_HANDLE_VALUE){
+-            h=FindFirstChangeNotificationA((root+(i?"\\main":"\\zone")).c_str(),TRUE,
++            h=FindFirstChangeNotificationA((root+paths[i]).c_str(),TRUE,
+                 FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_SIZE|FILE_NOTIFY_CHANGE_LAST_WRITE);
+-            if(h!=INVALID_HANDLE_VALUE)force=true;
++            changed=h!=INVALID_HANDLE_VALUE;
++        }else{
++            const DWORD status=WaitForSingleObject(h,0);
++            if(status!=WAIT_TIMEOUT){
++                changed=true;
++                if(status!=WAIT_OBJECT_0 || !FindNextChangeNotification(h)){
++                    FindCloseChangeNotification(h);
++                    h=INVALID_HANDLE_VALUE;
++                }
++            }
+         }
+-        if(h!=INVALID_HANDLE_VALUE && WaitForSingleObject(h,0)==WAIT_OBJECT_0){
+-            force=true;
+-            if(!FindNextChangeNotification(h)){FindCloseChangeNotification(h);h=INVALID_HANDLE_VALUE;}
+-        }
++        if(!i)force|=changed;
++        else archivesChanged|=changed;
+     }
+     // The provider publishes only fully verified map + archive sets.
+     // The engine also needs the localized zone for the *mounted* language.
+-    static unsigned localized=0;
+     static DWORD lastProbe=0;
+-    static int lastFolder=-1;
+     const int folder=LocalLanguage::mapFolder();
+     if(lastFolder!=folder){
+         lastFolder=folder;
+@@ -61,10 +75,23 @@
+             if(LocalLanguage::mapLanguage(name,&zones[i]))localized|=bit;
+         }
+     }
+-    auto next=service?service->maps(localized,force,folder):0u;
++    auto next=service?service->maps(localized,force || archivesChanged,folder):0u;
+     bool changed=!inventoryReady || inventory.present!=next;
+     inventory.present=next;inventoryReady=true;
+     return changed;
++}
++// Validate at the actual launch boundary, without consuming the menu's
++// change notification or rebuilding a list while dispatching its click.
++bool Content_CanStartMap(const char *map){
++    if(!map || !*map)return false;
++    for(const auto &extra:NexoContent::maps)if(!_stricmp(map,extra.name)){
++        if(!Content_MapPresent(map) || !NexoLocale::service ||
++           lastFolder!=LocalLanguage::mapFolder() ||
++           !LocalLanguage::mapLanguage(extra.name,nullptr))return false;
++        const unsigned bits=NexoLocale::service->maps(localized,2,lastFolder);
++        return NexoContent::Inventory{bits}.available(extra.name);
++    }
++    return true;
+ }
+ bool Content_MapPresent(const char *map){
+     if(!inventoryReady)Content_ScanMaps(true);
+diff --git a/src/win32/win_content.h b/src/win32/win_content.h
+--- a/src/win32/win_content.h
++++ b/src/win32/win_content.h
+@@ -4,6 +4,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ bool Content_MapPresent(const char *map);
+ bool Content_RefreshMaps();
++bool Content_CanStartMap(const char *map);
+ #endif
+ int __cdecl Content_GetAvailableContentPacks();
+ bool __cdecl Content_IsPackAvailable(int mask);

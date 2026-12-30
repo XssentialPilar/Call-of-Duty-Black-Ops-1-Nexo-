@@ -2,9 +2,15 @@
 
 ## Uso
 
-El [instalador de NEXO BO1 1.4.1](guia-1.4.1.md#instalar-o-actualizar) usa exclusivamente el audio nativo de XAudio2. El lanzador ignora los componentes de audio externos que puedan quedar de una versión anterior. Elige tus audífonos, televisor o altavoces como salida predeterminada de Windows. Puedes cambiarla con el juego abierto. En pantalla dividida puedes [asignar una salida a cada jugador](play.md#player-display-and-audio).
+[NEXO BO1 1.4.2](guia-1.4.2.md#instalar-o-actualizar) reproduce el sonido mediante XAudio2. El lanzador ignora los componentes de audio externos que puedan quedar de una versión anterior. Elige tus audífonos, televisor o altavoces como salida predeterminada de Windows. Puedes cambiarla con el juego abierto. En pantalla dividida puedes [asignar una salida a cada jugador](play.md#player-display-and-audio).
 
 NEXO lee el volumen y el silencio del dispositivo. La mezcla conserva los controles de volumen del juego. El proceso no escribe el volumen, el silencio ni la configuración de altavoces de Windows. En la configuración automática, si Windows presenta dos canales, el juego conserva la mezcla estéreo. Configura el dispositivo en Windows si físicamente admite más canales. La cantidad de conectores por sí sola no determina la distribución recibida por el motor.
+
+## Doblajes
+
+Sal de la partida y de la sala. Abre **Ajustes → Idioma → Voces** para elegir entre los doblajes de tu copia del juego. Los paquetes de traducción de NEXO incluyen textos y subtítulos. Para agregar voces, instala el doblaje original en la misma copia del juego.
+
+NEXO revisa los archivos de voces en segundo plano mientras estás en los menús. Si tu doblaje preferido está en proceso de descarga, puedes cambiar los subtítulos sin perder la selección de voces. Si faltan voces de un escenario adicional, el juego conserva para ese escenario el audio que cargó al iniciar. [Detalles de la detección](validacion-dlc-zombis.md#doblajes-y-contenido-descargado).
 
 ## Perfiles, disparos y pantalla dividida
 

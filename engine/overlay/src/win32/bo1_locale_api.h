@@ -5,7 +5,7 @@
 // the exact private provider it built against. No over-the-wire types, calls
 // into game code on worker threads, or STL object ownership across CRTs.
 namespace NexoLocale {
-constexpr std::uint32_t version=0x01400007u;
+constexpr std::uint32_t version=0x01400008u;
 using Sink=int (__cdecl *)(void *,const char *key,const char *value);
 struct Provider {
     std::uint32_t abi,bytes;
@@ -21,8 +21,9 @@ struct Provider {
     unsigned (__cdecl *visit)(const char *path,const char *id,unsigned language,
                               unsigned budget,Sink emit,void *context);
     unsigned (__cdecl *inspect)(const char *root,unsigned language,int multiplayer,Sink emit,void *context);
-    unsigned (__cdecl *maps)(unsigned languageMask,int recheck);
+    unsigned (__cdecl *maps)(unsigned localizedMaps,int recheck,int mountedFolder);
     unsigned (__cdecl *voiceMask)(int force);
+    // Null path probes the language. A clip returns its positive bank revision or zero.
     int (__cdecl *hasVoice)(unsigned language,const char *path);
     unsigned (__cdecl *streamVoice)(unsigned language,const char *path,unsigned offset,
                                     unsigned char *data,unsigned capacity);

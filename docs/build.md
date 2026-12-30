@@ -1,8 +1,8 @@
 [Nexo BO1](../README.md) / Developer guide
 
-# Build NEXO BO1 1.4.1
+# Build NEXO BO1 1.4.2
 
-To play without compiling, use the [Windows installer](install.md). Build from the 1.4.1 source tree to match the protocol on other PCs. Keep local test packages, symbols and user data separate from release assets.
+To play without compiling, use the [Windows installer](install.md). Build from the 1.4.2 source tree to match the protocol on other PCs. Keep local test packages, symbols and user data separate from release assets.
 
 The release uses a **pinned upstream tree plus Nexo's changes**. The preparation step retrieves [OpenBLOPS-NX at f4231e4](https://github.com/HDErick/OpenBLOPS-NX/tree/f4231e41fcef1cb565462d90a49d83ef75195a62), applies the subsystem patches in filename order and copies the added source files. This keeps both the precise base and the local changes identifiable.
 
@@ -21,7 +21,7 @@ The release was built on Windows with Visual Studio 2026, MSVC 19.51, Windows SD
 
 ## Compile the modules
 
-From the root of the 1.4.1 source tree, run these commands in PowerShell.
+From the root of the 1.4.2 source tree, run these commands in PowerShell.
 
 ```powershell
 $Out = 'C:\NexoBuild'
@@ -33,7 +33,7 @@ Use an empty destination. The initial Git fetch requires Internet access. For a 
 
 The Windows build prepares Mbed TLS 4.1.2 LTS with TF-PSA-Crypto 1.1.2 in the sibling directory `$Out\dtls\install` before compilation. See [the SDK preparation script](../tools/prepare_dtls.py) for the release archive digest and Win32 build options. Keep the SDK together with the binaries when packaging so that the build can include verified license notices. [LAN protocol and test procedure, in Spanish](seguridad-lan.md).
 
-The [network release header](../engine/overlay/src/client/bo1_network_version.h) sets `0x01040100` and `nexo-bo1-1.4.1://`. Both modes require an exact release match for LAN discovery, joining by IP and game access. Create new Online invitations after updating. The per-peer transport negotiates DTLS 1.2 with `TLS_PSK_WITH_AES_256_GCM_SHA384`. Version matching separates incompatible protocols. It cannot attest to the remote binary or identify a player.
+The [network release header](../engine/overlay/src/client/bo1_network_version.h) sets `0x01040200` and `nexo-bo1-1.4.2://`. Both modes require an exact release match for LAN discovery, joining by IP and game access. Create new Online invitations after updating. The per-peer transport negotiates DTLS 1.2 with `TLS_PSK_WITH_AES_256_GCM_SHA384`. Version matching separates incompatible protocols. It cannot attest to the remote binary or identify a player.
 
 The build also runs [prepare_ice.py](../tools/prepare_ice.py) for the pinned Win32 [libjuice 1.7.6](https://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e) dependency. The installer includes the [MPL 2.0 license](libjuice-MPL-2.0.txt) in its notices. Keep the SDK folders together when running the transport fixture.
 
@@ -82,7 +82,7 @@ The suite runs in Multiplayer and Story (Zombies). A local UDP server issues rea
 
 Use `--reuse --case full --repeat 32` with the same work folder to stress simultaneous disconnects. Every participant must finish the authenticated exchange and exit successfully. On Windows, dedicated UDP sockets use the libjuice THREAD reader. It interrupts the wait and joins the reader before closing its socket. The host retains the shared MUX listener. The standalone fixture drains its background cleanup jobs before shutting down Winsock.
 
-The two stream tests generate 540 independent 1,264-byte payloads at 30, 60 and 120 updates per second. They interrupt one direction twice for 700 ms. The sender never retries application frames. The test rejects duplicates and measures arrival gaps separately from its final 48 request/reply checks. The refresh test lasts about eleven minutes per mode. It leaves the guest idle for 125 seconds and requires the original association to remain usable past the invitation and first TURN allocation lifetimes. These are loopback checks. See [the two-PC test guide](guia-1.4.1.md#online-p2p-de-nexo) for separate networks.
+The two stream tests generate 540 independent 1,264-byte payloads at 30, 60 and 120 updates per second. They interrupt one direction twice for 700 ms. The sender never retries application frames. The test rejects duplicates and measures arrival gaps separately from its final 48 request/reply checks. The refresh test lasts about eleven minutes per mode. It leaves the guest idle for 125 seconds and requires the original association to remain usable past the invitation and first TURN allocation lifetimes. These are loopback checks. See [the two-PC test guide](guia-1.4.2.md#online-p2p-de-nexo) for separate networks.
 
 Use `--case restart` to discard the host's allocations, restart the local relay on the same endpoint and verify a return from the backup on the original session. Run `python -I -B tools/qa/validate_turnix_free.py` to exercise the optional host credential issuer with synthetic API replies and a simulated Windows vault. It requires no external connection or account.
 
@@ -143,7 +143,7 @@ python .\tools\qa\validate_images.py "$Out\package\Payload" --native-audio-only
 Get-ChildItem -LiteralPath "$Out\package\Entrega"
 ```
 
-The [installer builder](../installer/Compilar.py) requires 45 core files plus the generated StringEd catalogs for the native audio release. It counts DirectX and UCRT dependencies separately. Packaging checks dependency hashes, controller image headers and PE imports, then builds the installer and test harness. It writes `Nexo-BO1-1.4.1-AudioNativo.exe` and `SHA256SUMS.txt` to the delivery directory. Package into a clean output tree. Build timestamps, compiler versions and paths can change the resulting digest. Compare the published checksum only with the published file.
+The [installer builder](../installer/Compilar.py) requires 45 core files plus the generated StringEd catalogs for the native audio release. It counts DirectX and UCRT dependencies separately. Packaging checks dependency hashes, controller image headers and PE imports, then builds the installer and test harness. It writes `Nexo-BO1-1.4.2.exe` and `SHA256SUMS.txt` to the delivery directory. Package into a clean output tree. Build timestamps, compiler versions and paths can change the resulting digest. Compare the published checksum only with the published file.
 
 ## Language provider and catalogs
 
@@ -153,7 +153,7 @@ Run [the text compiler checks](../tools/qa/validate_text_guard.py) and the [prov
 
 ## Audio and compatibility
 
-The 1.4.1 release uses [native Windows audio](windows-audio.md). The build skips the external renderer and its dependencies. The native launcher ignores any external renderer files left by a previous installation. Packaging and [image validation](../tools/qa/validate_images.py) check that the payload matches the native launcher.
+The 1.4.2 release uses [native Windows audio](windows-audio.md). The build skips the external renderer and its dependencies. The native launcher ignores any external renderer files left by a previous installation. Packaging and [image validation](../tools/qa/validate_images.py) check that the payload matches the native launcher.
 
 The installer targets .NET Framework 4 Client Profile on x86. Microsoft lists [XP SP3 and Vista SP1 for .NET 4](https://www.microsoft.com/en-us/download/details.aspx?id=24872). On these legacy systems the installer offers selection and diagnosis. The engine requires Windows 7 SP1 or later and [updated DLL loader functions](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-adddlldirectory). The test harness simulates platform checks and missing functions, with live tests on Windows 11. Validate each additional target in a separate environment before claiming support.
 
@@ -173,7 +173,7 @@ The installer uses a separate `NexoBO1.exe` for Steam libraries and preserves th
 
 ## Installer localization
 
-Update the installer, launcher and both engine modules together. The launcher checks BO1_RuntimeVersion before handing off to either engine. The module ABI identifiers are independent of the package revision. The native launcher embeds [SHA-256 digests for six core files and the language provider](../tools/private_images.py). Link it last. The packager derives the installer filename from the manifest and the audio build flag. It checks the file and product versions of the launcher, installer and test harness. See [earlier LAN validation](validation-1.3.1.md) and [earlier local checks](validation-1.1.0.md).
+Update the installer, launcher and both engine modules together. The launcher checks BO1_RuntimeVersion before handing off to either engine. The module ABI identifiers are independent of the package revision. The native launcher embeds [SHA-256 digests for six core files and the language provider](../tools/private_images.py). Link it last. The packager derives the installer filename from the manifest. It checks the file and product versions of the launcher, installer and test harness. See [earlier LAN validation](validation-1.3.1.md) and [earlier local checks](validation-1.1.0.md).
 
 - [Languages and messages](../installer/Localization.cs) map the current Windows user's UI language to a bundled catalog. The language selector keeps the override in memory. Workers report message keys and arguments so changing language can redraw the active status without running the operation again.
 - [Main window](../installer/Ventana.cs) and [dialogs](../installer/Dialogs.cs) share the same language. The title and executable filter in the native file picker follow the installer language. Windows supplies the navigation and buttons. Click the executable selection button or press Ctrl+O. The shell selects the modern dialog or its classic counterpart. Full disk discovery runs only when requested.

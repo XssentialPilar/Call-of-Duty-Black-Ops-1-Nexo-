@@ -119,7 +119,7 @@ def direct(binary, env, kind, count=1, *, gateway=None):
         threading.Thread(target=lambda: lines.put(sender.stdout.readline()), daemon=True).start()
         code = lines.get(timeout=35)
         action = "room" if shared else "guest" if "reverse" in kind else "(?:pass|join|retry|accept)"
-        if not re.fullmatch(r"nexo-bo1-1\.4\.1://(?:zm|mp)/" + action + r"/[A-Za-z0-9_-]{30,930}#[A-Za-z0-9_-]{43}\n", code):
+        if not re.fullmatch(r"nexo-bo1-1\.4\.2://(?:zm|mp)/" + action + r"/[A-Za-z0-9_-]{30,930}#[A-Za-z0-9_-]{43}\n", code):
             raise RuntimeError("Failed to exchange ICE descriptions")
         return code
 

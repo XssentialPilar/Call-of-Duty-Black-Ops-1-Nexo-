@@ -312,13 +312,22 @@ void BO1_AwaitZoneImages(){
     // relaxing the stalled-reader timeout, cancellation or memory checks.
     const unsigned initial=(std::min)(preloadCount,best+left);
     const bool full=com_waitForStreamer->current.integer>1;
-    const unsigned maxWait=full ? (std::clamp)(initial*8u,10000u,16000u)
-                                : (std::clamp)(initial*6u,6500u,12000u);
+    const unsigned hardLimit=full?16000u:12000u;
+    unsigned deadline=full ? (std::clamp)(initial*8u,10000u,hardLimit)
+                           : (std::clamp)(initial*6u,6500u,hardLimit);
+    const unsigned readyAtStart=best, pendingAtStart=left;
     while(left && R_IsRemoteScreenUpdateActive() && R_StreamIsEnabled() && !BO1_LowTextureRoom()){
         const unsigned now=unsigned(Sys_Milliseconds());
         const auto done=readyCount.load(std::memory_order_acquire);
         if(done>best){changed=now;best=done;}
-        if(now-start>=maxWait || now-changed>=650u)break;
+        if(now-changed>=650u || now-start>=hardLimit)break;
+        if(now-start>=deadline){
+            // Counts alone underestimate small maps on slower storage.
+            // Permit one extension within the existing cap only if a
+            // quarter of the original pending work has actually committed.
+            if(done<=readyAtStart || done-readyAtStart<(pendingAtStart+3u)/4u)break;
+            deadline=hardLimit;
+        }
         NET_Sleep(2u);
         left=outstanding.load(std::memory_order_acquire);
     }

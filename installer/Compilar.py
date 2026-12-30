@@ -106,8 +106,7 @@ if not (ref/'mscorlib.dll').is_file():
     raise SystemExit('Install .NET Framework 4.0 targeting pack (Client Profile).')
 refs=['/noconfig','/nostdlib+']+['/reference:'+str(ref/(lib+'.dll')) for lib in
     ('mscorlib','System','System.Core','System.Windows.Forms','System.Drawing')]
-edition = "-AudioNativo" if native_audio_only else ""
-for name,entry,flags in [(f'Nexo-BO1-{release}{edition}.exe' ,'Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
+for name,entry,flags in [(f'Nexo-BO1-{release}.exe','Ventana',['/target:winexe','/win32manifest:'+str(base/'Nexo.manifest')]),('Ensayar.exe','Ensayar',['/target:exe','/define:TEST_NEXO'])]:
     if test_only and entry!='Ensayar':continue
     file=(root/'Entrega' if entry=='Ventana' else out)/name
     inputs=[base/(n+'.cs') for n in ['Motor','Disco',entry,'Localization','Dialogs','TurnSettings','Packs']]+[out/'Contenido.cs']

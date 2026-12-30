@@ -9,7 +9,7 @@ body:
     id: version
     attributes:
       label: Nexo version and Windows version
-      placeholder: NEXO 1.4.1, Windows 11
+      placeholder: NEXO 1.4.2, Windows 11
     validations:
       required: true
   - type: dropdown
@@ -24,6 +24,7 @@ body:
         - Campaign
         - Multiplayer
         - Zombies
+        - Installed maps or voice packs
         - NEXO Online P2P
         - LAN Party
         - Playercard, rank or scoreboard
@@ -40,7 +41,7 @@ body:
     id: setup
     attributes:
       label: Setup
-      description: Include the map, number of players, controller models, connection type and display settings where relevant. For NEXO Online P2P or LAN Party, include the host and guest versions, join method and whether the match had already started. For Online, include the F1 route counts if available. For installation issues, include the Windows display language and the language you selected in Nexo.
+      description: Include the map, number of players, controller models, connection type and display settings where relevant. For NEXO Online P2P or LAN Party, include the host and guest versions, join method and whether the match had already started. For Online, include the F1 route counts if available. For installation issues, include the Windows display language and the language you selected in Nexo. For missing maps or voices, include the affected map or language and whether it appeared after waiting in the menu.
   - type: textarea
     id: steps
     attributes:

@@ -25,7 +25,15 @@ const char *menu(const char *en);
 const char *caption(const char *en,const char *es);
 unsigned textRevision();
 void refresh();
-bool mapLanguage(const char *name);
+int mapFolder();
+// One cache slot per map, owned by the menu thread. Zero means unverified.
+struct ZoneStamp {
+    unsigned volume,high,low,length,writeHigh,writeLow;
+    long long changed;
+    int folder,prefix;
+    bool operator==(const ZoneStamp &) const=default;
+};
+bool mapLanguage(const char *name,ZoneStamp *cache=nullptr);
 void scan();
 int display();
 int current(Kind kind);

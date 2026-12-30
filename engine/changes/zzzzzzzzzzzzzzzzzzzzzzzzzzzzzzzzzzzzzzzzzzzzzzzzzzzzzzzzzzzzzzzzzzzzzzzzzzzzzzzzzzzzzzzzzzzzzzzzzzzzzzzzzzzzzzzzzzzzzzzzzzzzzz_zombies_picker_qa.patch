@@ -1,0 +1,63 @@
+diff --git a/src/ui/ui_splitscreen.cpp b/src/ui/ui_splitscreen.cpp
+--- a/src/ui/ui_splitscreen.cpp
++++ b/src/ui/ui_splitscreen.cpp
+@@ -2040,7 +2040,7 @@
+                     UI_KeyEvent(0,K_BUTTON_A,0);
+                 }
+             }
+-            if (level && (Named(level,"zombie_theater") || Named(level,"zombie_pentagon") || !std::strncmp(level,"mp_",3))) {
++            if (level && (!std::strncmp(level,"zombie_",7) || !std::strncmp(level,"mp_",3))) {
+                 const auto &snapshot=clients[0].snap;
+                 char note[160];
+                 std::snprintf(note,sizeof(note),"playing %s state=%d subject=%d time=%d",level,
+@@ -2477,7 +2477,10 @@
+             if ((id && Named(it->window.name,id)) || (script && HasAction(it,script))) {
+ #ifdef BO1_LOCAL_MODULES
+                 if(bo1pad::preview() && bo1pad::room.active && bo1pad::host()>=0 && it->type==3 && std::getenv("BO1_QA_VIRTUAL")) {
+-                    if(!Item_SetFocus(0,dc,it,dc->cursor.x,dc->cursor.y) && !Window_HasFocus(0,&it->window)) return false;
++                    if(!Item_SetFocus(0,dc,it,dc->cursor.x,dc->cursor.y) && !Window_HasFocus(0,&it->window)){
++                        if(Named(name,"levels_zombie") && script)continue; // skip hidden alternatives
++                        return false;
++                    }
+                     BO1_Trace("SDL assigned host confirms with A");
+                     bo1pad::testDevices(bo1pad::host(),true);
+                     UI_KeyEvent(0,K_BUTTON_A,1);
+@@ -3465,9 +3468,36 @@
+             if(bo1pad::room.picker || !bo1pad::visible()) BO1_Trace("FAIL back to room");
+             UI_KeyEvent(0,pad?K_BUTTON_A:K_ENTER,1);
+         }
++        const char *qaMap=Named(match,"mp") || std::getenv("NEXO_QA_FIVE") ? "zombie_pentagon" : "zombie_theater";
++        if(const char *test=std::getenv("NEXO_QA_ZM_MAP")){
++            if(std::strncmp(test,"zombie_",7) || std::strlen(test)>=sizeof bo1pad::room.map)
++                N4_TestFailure("invalid Zombies test map");
++            qaMap=test;
++            if(step==4){
++                // Wait for native DLC verification while the level picker stays open.
++                // Never force content dvars or start a map outside the menu.
++                static unsigned opened=GetTickCount();
++                if(!CL_SplitScreenCanStartMap(qaMap)){
++                    if(GetTickCount()-opened>60000u)N4_TestFailure("Zombies DLC never became available");
++                    return;
++                }
++                BO1_Trace(va("DLC picker %s packs=%d",qaMap,Content_GetAvailableContentPacks()));
++            }
++        }
+         if (step==4) BO1_CaptureMenu("picker");
+-        const char *qaMap=Named(match,"mp") || std::getenv("NEXO_QA_FIVE") ? "zombie_pentagon" : "zombie_theater";
+-        if (step==5 && !action(nullptr,qaMap)) return;
++        if (step==5 && !action(nullptr,qaMap)){
++            if(std::getenv("NEXO_QA_ZM_MAP")){
++                for(int i=0;i<menu->itemCount;++i){
++                    auto *it=menu->items[i];
++                    if(!it || !HasAction(it,"ui_load_level"))continue;
++                    for(auto *ev=it->onEvent;ev;ev=ev->next)if(Named(ev->name,"action"))
++                        for(auto *sc=ev->eventScript;sc;sc=sc->next)if(sc->action && strstr(sc->action,"ui_load_level"))
++                            BO1_Trace(va("map row %d visible=%d %.100s",i,int(Window_IsVisible(0,&it->window)),sc->action));
++                }
++                N4_TestFailure("Zombies selector could not focus the requested map");
++            }
++            return;
++        }
+         if (step==6 && (!bo1pad::visible() || bo1pad::room.picker ||
+             !Named(bo1pad::room.map,qaMap))) BO1_Trace("FAIL change map");
+         if (step==6) BO1_CaptureMenu("roomzm");

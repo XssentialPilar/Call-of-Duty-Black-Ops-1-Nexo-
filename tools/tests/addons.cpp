@@ -9,7 +9,20 @@ int main(int argc,char **argv){
     auto present=[](const File &){return true;};
     db.present=db.detect(present,localized);
     assert(db.pack(4,false) && db.pack(8,true) && db.pack(64,false) && !db.pack(64,true));
+    // MP arenas and Zombies levels share IWDs, not their map fastfiles.
+    db.present=db.detect([](const File &f){return !f.map || f.map[0]!='m';},localized);
+    for(unsigned pack:{8u,16u,32u})assert(db.pack(pack,false) && !db.pack(pack,true));
+    assert(db.pack(4,false) && db.pack(64,false));
+    db.present=db.detect([](const File &f){return f.map!=nullptr;},localized);
+    assert(!db.present);
+    int probes=0;
+    db.present=db.detect([&](const File &f){
+        ++probes;
+        return f.pack==8 && (!f.map || !strcmp(f.map,"zombie_cosmodrome"));
+    },[](const char *name){return !strcmp(name,"zombie_cosmodrome");});
+    assert(probes==5 && db.available("zombie_cosmodrome") && !db.available("mp_stadium"));
     for(auto &missing:files){
+        assert(consumers(missing)!=0);
         db.present=db.detect([&](const File &f){return &f!=&missing;},localized);
         for(auto &m:maps){
             const bool excluded=missing.map?!strcmp(missing.map,m.name):missing.pack==m.pack;

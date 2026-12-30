@@ -98,6 +98,11 @@ static void roster() {
 }
 
 static void zmCard() {
+    if(!*room.map){
+        box(zmCardLeft(),zmCardY+85,zmCardW,50,.69f);
+        zmText(zmCardLeft()+9,zmCardY+110,LocalLanguage::menu("Map unavailable."),.34f,zmCardW-18);
+        return;
+    }
     const float white[]={1,1,1,1};
     if(room.previewImage)
         UI_DrawHandlePic(&scrPlaceFull,zmCardLeft(),zmCardY,zmCardW,zmCardH,2,2,white,room.previewImage);

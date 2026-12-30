@@ -9,13 +9,13 @@
 - Windows 10 or 11 is recommended. The game requires Windows 7 SP1 or later with the updated DLL loader. On earlier systems with .NET 4, the installer can help locate a game and diagnose missing requirements. This does not establish game compatibility.
 - The installer uses the .NET Framework 4 runtime. The game uses 32-bit Direct3D 9, DXGI and XInput. A 64-bit edition of Windows can run the 32-bit game.
 - Use a local, writable folder with a short path. Avoid network shares, redirected folders and junctions. The installer checks both the game drive and the backup drive for available space.
-- Keep the original `main` and `zone` folders, `localization.txt` and the matching `binkw32.dll`. DLC requires its own installed files. A custom executable name alone is insufficient to establish compatibility.
+- Keep the original `main` and `zone` folders, `main_shared` if present, `localization.txt` and the matching `binkw32.dll`. DLC requires its own installed files. A custom executable name alone is insufficient to establish compatibility.
 
 ## Updating from an earlier release
 
-Use **1.4.1 on every PC**. The installer checks the launcher, game modules, dependencies and selected language files. Mixing releases can prevent startup. If this happens after an installer update, close the game and run **Repair** with the same installer. Create a new lobby and send a fresh invitation. Older Online links and LAN rooms are incompatible, including when joining by IP.
+Use **1.4.2 on every PC**. The installer checks the launcher, game modules, dependencies and selected language files. Mixing releases can prevent startup. If this happens after an installer update, close the game and run **Repair** with the same installer. Create a new lobby and send a fresh invitation. Older Online links and LAN rooms are incompatible, including when joining by IP.
 
-**AudioNativo** is the full 1.4.1 installer for both new installations and upgrades. It uses the game's native XAudio2 output. This build ignores external audio components left by an earlier version. You can still [choose a different Windows playback device for each local player](play.md#player-display-and-audio).
+Use `Nexo-BO1-1.4.2.exe` for both new installations and upgrades. The game uses XAudio2 and ignores external audio components left by earlier releases. You can still [choose a different Windows playback device for each local player](play.md#player-display-and-audio).
 
 Before updating or restoring, close both modes and back up your Windows profile and the entire `%LOCALAPPDATA%\BO1 Local` folder.
 
@@ -29,19 +29,19 @@ Windows protects the new campaign checkpoints and local statistics under the cur
 
 ## Verify the download
 
-Download the [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.1/Nexo-BO1-1.4.1-AudioNativo.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.1/SHA256SUMS.txt) from the same release. Open PowerShell in your download folder and run the following command.
+Download the [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.2/Nexo-BO1-1.4.2.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.2/SHA256SUMS.txt) from the same release. Open PowerShell in your download folder and run the following command.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.4.1-AudioNativo.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\Nexo-BO1-1.4.2.exe'
 ```
 
-Compare the **Hash** value with the SHA-256 for `Nexo-BO1-1.4.1-AudioNativo.exe` in `SHA256SUMS.txt`, ignoring letter case. If it differs, stop and download the installer again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
+Compare the **Hash** value with the SHA-256 for `Nexo-BO1-1.4.2.exe` in `SHA256SUMS.txt`, ignoring letter case. If it differs, stop and download the installer again. The checksum detects changes to the file. It does not authenticate the publisher. The installer has no Authenticode signature. Keep Windows security checks enabled.
 
 ## Choose a language
 
 Open the installer from outside the game directory. It reads your Windows display language on each launch. Change **Installer language** in the main window. Your game path and the current operation stay in place. The instructions below use the English button names.
 
-[![NEXO BO1 installer with game selection and language options](media/v141/en.png)](media/v141/en.png)
+[![NEXO BO1 installer with game selection and language options](media/v142/en.png)](media/v142/en.png)
 
 [See all 14 languages and localized button names](languages.md). This setting only affects the installer. You can skip **TURN…** for split-screen, LAN and normal Online play. [Optional TURN setup and credential removal](play.md#optional-turn).
 
@@ -68,7 +68,7 @@ Select the original `BlackOps.exe` in the game's `steamapps\common` directory. S
 
 Choose the game directory first. Open **Game languages** and check the languages you want for menus and subtitles. Use **Clear selection** for just the base installation or **Select all** for all available translations. Select **Apply selection**, then check the destination and the number of optional packs before confirming the installation.
 
-[![Select individual interface and subtitle packs](media/v141/en-packs.png)](media/v141/en-packs.png)
+[![Select individual interface and subtitle packs](media/v142/en-packs.png)](media/v142/en-packs.png)
 
 You can add or update packs later by reopening the installer and choosing the same game. Clearing a check mark leaves any files already installed in place. The installer gives original game text and subtitles priority separately. The number of files it needs varies with the selected packs and installed content.
 
@@ -100,11 +100,12 @@ If restoration reports a changed file, preserve it separately before proceeding.
 | Symptom | Check |
 | --- | --- |
 | The installer opens in English | Change **Installer language**. English is the fallback for unsupported display languages. |
-| A language is missing in the game | Check which track is missing. [Inspect original content and optional packs](languages.md#troubleshooting). |
+| A language is missing in the game | Check which track is missing. [Optional packs](languages.md#troubleshooting) provide text and subtitles. For voices, install the original dubbing in the same copy of Black Ops and let NEXO verify the files in the menu. |
+| An add-on map is missing | Wait for the download to finish. Check that the map is installed in this copy of the game, then reopen the [map selector](play.md#dlc-maps). NEXO does not include DLC. |
 | The game is missing from the list | Browse directly to the main executable. Make sure the content folders are local and complete. |
 | An incompatible video library is reported | Repair the original PC game so its own 32-bit Bink library and videos match. Avoid third-party DLL download sites. |
 | Access denied or file in use | Exit both game modes. Check folder permissions and whether another installation is running. |
 | No second player appears | Connect a controller, open Split Screen and use the guest device to join. See [controller checks](play.md#controllers). |
 | A profile or Campaign checkpoint fails to load | Record the mode, map, exact steps and version. Look in `%LOCALAPPDATA%\BO1 Local\Registros` for `emergencia-sp.log` (Campaign and Zombies) or `emergencia-mp.log` (Multiplayer). Remove personal paths, account names and IDs before sharing an excerpt. |
 
-[Back to the project](../README.md) · [Report a bug](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/issues/new/choose)
+[Release notes](release-1.4.2.md) · [Back to the project](../README.md) · [Report a bug](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/issues/new/choose)
