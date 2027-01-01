@@ -29,6 +29,8 @@ Windows protects the new campaign checkpoints and local statistics under the cur
 
 ## Verify the download
 
+The two 1.4.2 builds share a filename. Check the [pinned SHA-256 and optional offline verifier](verify-1.4.2.md#english) to identify the 1.4.2-s2 installer or check an installation. Get the reference from the project directly, independently of the file being checked.
+
 Download the [Windows installer](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.2/Nexo-BO1-1.4.2.exe) and [SHA256SUMS.txt](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.2/SHA256SUMS.txt) from the same release. Open PowerShell in your download folder and run the following command.
 
 ```powershell

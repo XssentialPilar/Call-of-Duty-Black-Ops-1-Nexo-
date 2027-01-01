@@ -1,6 +1,6 @@
 # NEXO BO1 · Split-screen, LAN Party & Online P2P
 
-**[Download 1.4.2 for Windows](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.2/Nexo-BO1-1.4.2.exe)** · [Install & restore](docs/install.md) · [What’s new](docs/release-1.4.2.md) · [Gallery](docs/gallery.md) · [Guía en español](docs/guia-1.4.2.md)
+**[Download 1.4.2 for Windows](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.2/Nexo-BO1-1.4.2.exe)** · [Verify files](docs/verify-1.4.2.md#english) · [Install & restore](docs/install.md) · [What’s new](docs/release-1.4.2.md) · [Gallery](docs/gallery.md) · [Guía en español](docs/guia-1.4.2.md)
 
 [![NEXO BO1 1.4.2 · Split-screen, LAN Party and Online P2P on Windows](docs/media/v142/nexo-1.4.2.svg)](docs/media/v142/nexo-1.4.2.svg)
 

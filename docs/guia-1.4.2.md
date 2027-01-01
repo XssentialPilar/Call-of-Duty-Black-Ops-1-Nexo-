@@ -6,6 +6,8 @@ Juega **Call of Duty: Black Ops (2010)** en pantalla dividida, por LAN o en una 
 
 **[Descargar instalador](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.2/Nexo-BO1-1.4.2.exe)** · [SHA-256 del instalador](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/download/v1.4.2/SHA256SUMS.txt)
 
+**Antes de abrir el instalador**, [comprueba su huella y los archivos instalados](verify-1.4.2.md#español). Las dos ediciones de 1.4.2 comparten nombre. Solo la actualización usa `1.4.2-s2`.
+
 ## Novedades de la versión 1.4.2
 
 - **Red y Campaña.** LAN y Online usan DTLS 1.3. El anfitrión puede bloquear la sala desde **F1** y el juego comprueba los comandos entrantes. En Campaña ya puedes abrir los documentos de **INTEL** que has recogido.
@@ -20,7 +22,7 @@ Juega **Call of Duty: Black Ops (2010)** en pantalla dividida, por LAN o en una 
 Usa el mismo instalador para instalar NEXO por primera vez o actualizar una versión anterior.
 
 1. Cierra el juego. Respalda la carpeta completa `%LOCALAPPDATA%\BO1 Local` y conserva el perfil de Windows. La protección de partidas y estadísticas puede requerir la misma cuenta y el mismo equipo.
-2. Descarga `Nexo-BO1-1.4.2.exe` y `SHA256SUMS.txt`. Abre PowerShell en la carpeta de descargas y ejecuta `Get-FileHash -Algorithm SHA256 -LiteralPath .\Nexo-BO1-1.4.2.exe`. Compara el valor de `Hash` con el de `SHA256SUMS.txt`. Si difieren, detente y vuelve a descargar el instalador.
+2. Descarga `Nexo-BO1-1.4.2.exe` y `SHA256SUMS.txt`. Abre PowerShell en la carpeta de descargas y ejecuta `Get-FileHash -Algorithm SHA256 -LiteralPath .\Nexo-BO1-1.4.2.exe`. Compara el valor de `Hash` con la [huella de la actualización](verify-1.4.2.md#sha-256) y la de `SHA256SUMS.txt`. Si difieren, detente y vuelve a descargar el instalador.
 3. Abre el instalador, elige **Español Latino** y pulsa **Seleccionar ejecutable…**. Busca el `BlackOps.exe` original en el selector de Windows.
 4. Abre **Idiomas del juego**, marca los paquetes que quieres y pulsa **Aplicar selección**. Verifica la ruta y la cantidad de paquetes antes de confirmar la instalación.
 5. En una biblioteca de Steam, inicia `NexoBO1.exe` desde la carpeta del juego. En las demás instalaciones compatibles, usa tu acceso directo habitual.
