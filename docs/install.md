@@ -13,7 +13,7 @@
 
 ## Updating from an earlier release
 
-Use **1.4.2 on every PC**. The installer checks the launcher, game modules, dependencies and selected language files. Mixing releases can prevent startup. If this happens after an installer update, close the game and run **Repair** with the same installer. Create a new lobby and send a fresh invitation. Older Online links and LAN rooms are incompatible, including when joining by IP.
+Download the current **1.4.2** installer on each PC, even if the installed copy also says 1.4.2. Choose **Repair** if the installer detects an existing installation. The updated Online links start with `nexo-bo1-1.4.2-s2://`. The installer checks the launcher, game modules, dependencies and selected language files. Mixing releases can prevent startup. If this happens after an installer update, close the game and run **Repair** with the same installer. Create a new lobby and send a fresh invitation. Older Online links and LAN rooms are incompatible, including when joining by IP.
 
 Use `Nexo-BO1-1.4.2.exe` for both new installations and upgrades. The game uses XAudio2 and ignores external audio components left by earlier releases. You can still [choose a different Windows playback device for each local player](play.md#player-display-and-audio).
 

@@ -29,9 +29,7 @@ char wanted[64]{};
 int original=0, oldParty=0, oldLocal=0;
 Timing::SeatWait formation;
 Timing::RosterClock rosterClock;
-#ifndef KISAK_SP
 int localReservations=1;
-#endif
 unsigned queued=0;
 void reportTransport(const char *event){
     if(std::getenv("BO1_N4_QA") && std::getenv("NEXO_QA_LAN"))
@@ -165,6 +163,8 @@ void finish(){
 }
 void start(const char *map,int localSeats){
     if(!CL_SplitScreenCanStartMap(map))return;
+    // Enforce the admission deadline here as well as in the F1 menu.
+    if(Ice::sharedHost() && !Ice::roomLocked())Ice::lockRoom();
     Ice::clearParty();
     if(Ice::sharedHost() && Lobby::host()){
         for(const auto &v:Lobby::visitors)if(v.present && secureReady(v.endpoint))Ice::includePlayer(v.endpoint);
@@ -177,10 +177,9 @@ void start(const char *map,int localSeats){
     oldParty=Dvar_GetInt("party_maxplayers");
     oldLocal=Dvar_GetInt("party_maxlocalplayers");
     queued=GetTickCount();
-    formation.start(localSeats>=1 && localSeats<=4?localSeats:1);
-#ifndef KISAK_SP
     localReservations=localSeats>=1 && localSeats<=4?localSeats:1;
-#endif
+    formation.start(localReservations);
+    secureLimit(unsigned(seats-localReservations));
     rosterClock={};
     activate();
     wasLive=false;
@@ -291,16 +290,17 @@ static void retireGuest(){
     reportTransport("guest released");
 }
 void frame(){
-    if(Ice::sharedHost()){
+    if(Ice::sharedHost() || hosting() || Lobby::host()){
         const auto locals=(std::max)(1,Lobby::last.server.players);
-        int capacity=seats-locals;
+        // Keep local split-screen seats reserved until the first roster.
+        const bool playing=gameOwner.load()==GameOwner::Host;
+        int capacity=seats-(playing?(std::max)(locals,localReservations):locals);
 #ifndef KISAK_SP
-        // The first local roster can arrive after guests are already
-        // connecting. Preserve the frozen seat count during that interval.
-        if(gameOwner.load()==GameOwner::Host)
-            capacity=seats-(std::max)(locals,localReservations)-SplitBots::match().count();
+        if(playing)capacity-=SplitBots::match().count();
 #endif
-        Ice::service(accepting() && capacity>0?capacity:0);
+        if(!accepting() || capacity<0)capacity=0;
+        secureLimit(unsigned(capacity));
+        if(Ice::sharedHost())Ice::service(capacity);
     }
     secureTick();
     if(Lobby::guest()){

@@ -205,8 +205,8 @@
 +                press(K_DOWNARROW);press(K_ENTER);
 +                if(!ice::unlimited() || !strcmp(first,ice::roomCode()))N4_TestFailure("new link");
 +                SecureZeroMemory(first,sizeof first);
-+                press(K_F2);
-+                if(!Party::hiddenLink)N4_TestFailure("hide room link");
++                if(!Party::hiddenLink)N4_TestFailure("new link must be hidden");
++                press(K_F2);if(Party::hiddenLink)N4_TestFailure("show room link");press(K_F2);
 +                step=81;return;
 +            }
 +            step=82;return;

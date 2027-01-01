@@ -6,9 +6,9 @@ import shutil
 import subprocess
 import sys
 if __package__:
-    from . import prepare_dtls, private_images, compile_text
+    from . import prepare_dtls, private_images, compile_text, verify_pe
 else:
-    import prepare_dtls, private_images, compile_text
+    import prepare_dtls, private_images, compile_text, verify_pe
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -18,9 +18,12 @@ def copy(src, dest):
 
 def license_text(sdk):
     if not prepare_dtls.sdk_ready(sdk):
-        sys.exit(f"Missing or incomplete Mbed TLS {prepare_dtls.VERSION} SDK and notices at {sdk}")
+        sys.exit(f"Missing or incomplete wolfSSL and Mbed TLS {prepare_dtls.VERSION} SDK and notices at {sdk}")
     sections = [
         (PROJECT / "LICENSE").read_bytes(),
+        f"wolfSSL {prepare_dtls.prepare_wolfssl.VERSION} (GPLv3)\n"
+        f"Copyright wolfSSL Inc.\n{prepare_dtls.prepare_wolfssl.URL}".encode("utf-8"),
+        (sdk / "wolfSSL.COPYING").read_bytes(),
         f"Mbed TLS {prepare_dtls.VERSION}\nCopyright The Mbed TLS Contributors\n"
         f"{prepare_dtls.URL}{prepare_dtls.ARCHIVE}\n"
         "Nexo uses Mbed TLS and its bundled third-party code under Apache-2.0.\n"
@@ -90,6 +93,7 @@ def build(out, deps, *, native_audio_only=False):
         copy(file, module / "Languages" / file.relative_to(language_files))
     compile_text.verify(module / "Languages", module / private_images.LOCALE[0])
     private_images.verify(payload / "BlackOps.exe", module, native_audio_only=native_audio_only)
+    verify_pe.verify(payload / "BlackOps.exe", module, native_audio_only=native_audio_only)
     notices += b"\n\n" + (PROJECT / "docs/controller-notices.txt").read_bytes()
     notices += b"\n\nlibjuice v1.7.6 (MPL 2.0), unmodified source available at\nhttps://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e\n"
     notices += (PROJECT / "docs/libjuice-MPL-2.0.txt").read_bytes()

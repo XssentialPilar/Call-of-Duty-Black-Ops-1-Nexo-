@@ -151,7 +151,7 @@ static const char *value(int row){
     switch(row){
     case 0:return slot(id);
     case 1:return locked()?tr("LOCKED","BLOQUEADO"):list[id];
-    case 4:return hideAddress?tr("BRIDGE ONLY","SOLO PUENTE"):tr("AUTOMATIC","AUTOM\301TICA");
+    case 4:return hideAddress?tr("PRIVATE ROUTE ONLY","SOLO RUTA PRIVADA"):tr("AUTOMATIC","AUTOM\301TICA");
 #ifdef KISAK_MP
     case 6:return BG_UnlockablesHasFullAccess()?tr("ON","S\315"):tr("OFF","NO");
     case 5:{

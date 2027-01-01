@@ -43,6 +43,7 @@
 #include "bo1_lan.h"
 #include "bo1_dtls.h"
 #include "bo1_path_policy.h"
+#include "bo1_host_pacing.h"
 #include "bo1_p2p.h"
 #if defined(BO1_LOCAL_MODULES) && !defined(NEXO_TEST_KEY)
 #include <win32/bo1_local.h>
@@ -53,7 +54,11 @@ namespace RoomPort {bool internetAddress(uint32_t ip);}
 namespace {
 using Byte=unsigned char;
 using Secret=std::array<Byte,32>;
-constexpr unsigned fragment=1220, maxWire=16384+37, header=10;
+constexpr unsigned header=10, fragment=Pacing::mtu-header, maxWire=Dtls::maxDatagram;
+static_assert(header+fragment==1180);
+#if defined(NEXO_LOCAL_ROUTE_FIXTURE) && !defined(NEXO_TEST_KEY)
+#error Local route fixtures require an isolated QA build.
+#endif
 constexpr unsigned limitAddresses=11;
 struct Wipe {
     void *data;
@@ -202,7 +207,7 @@ struct Assembly {
     unsigned size=0,mask=0;
     Byte data[maxWire];
 };
-// 1220 + 10 framing + 8 UDP + 40 IPv6 = 1278. Store normal commands
+// 1170 + 10 framing + 8 UDP + 40 IPv6 = 1228. Store normal commands
 // inline and reuse the ring, including when a frame stalls during a map load.
 struct Datagram {
     Byte small[fragment];
@@ -256,13 +261,11 @@ struct ReceiveQueue {
         if(!p || !size || size>maxWire || path>=Paths::count)return;
         auto &lane=lanes[path];
         if(control){
-            if(lane.signals>=8 || size!=Paths::wireSize || p[0]!=23 || p[1]!=0xfe ||
-               p[2]!=0xfd || unsigned(p[11])*256+p[12]!=size-13)return;
+            if(lane.signals>=8 || size!=Paths::wireSize || !Dtls::isProtected(p,size))return;
         }else{
             // Only reject impossible envelopes. The DTLS owner still checks
             // every handshake, record, replay window and authenticated signal.
-            const bool record=size>=13 && p[0]>=20 && p[0]<=23 && p[1]==0xfe &&
-                              (p[2]==0xfd || p[2]==0xff);
+            const bool record=Dtls::isRecord(p,size);
             if(!record && !(size==120 && !std::memcmp(p,NexoVersion::hello,8) &&
                p[8]==seats && !p[11] && getRoomInt(p+52)==NexoVersion::release) &&
                !Dtls::isExchange(p,size))return;
@@ -324,7 +327,7 @@ struct Adaptive {
         Paths::Path path=Paths::None;
     } recent[6];
     unsigned head=0,used=0;
-    bool eligible=false,capable=false,remoteTurn=false;
+    bool eligible=false,capable=false,remoteTurn=false,routeKnown=false;
     Paths::Policy policy{};
     std::shared_ptr<Turn::Account> account;
     std::unique_ptr<Turn::Leg> leg;
@@ -336,7 +339,10 @@ struct Adaptive {
 };
 // Local lifetime only. This counter never goes into a URL, packet or log.
 std::atomic<uint64_t> nextRouteInstance{1};
+Pacing::Host upload;
 struct LinkIce {
+    Pacing::Queue paced;
+    bool flush(uint32_t now);
     const uint64_t instance=nextRouteInstance.fetch_add(1,std::memory_order_relaxed);
     juice_agent_t *agent=nullptr;
     std::unique_ptr<Bridge::Peer> bridge;
@@ -348,6 +354,7 @@ struct LinkIce {
     std::atomic<int> state{JUICE_STATE_DISCONNECTED};
     std::atomic<bool> gathered{false};
     bool hosting=false,started=false,stun=false,established=false;
+    bool bootstrap=false; // address-free invitation, ICE only inside authenticated DTLS
     bool relayOnly=false; // immutable once the room starts, never a route score
     uint32_t created=GetTickCount(),checking=0,serial=0;
     unsigned checkLimit=roomCheckMs;
@@ -431,7 +438,7 @@ struct LinkIce {
         }
         if(paths.policy.enabled)usable=paths.policy.active!=Paths::Web;
         b.tick(usable);
-        if(!usable && b.ready && established && !hosting && !direct() && b.pipe->online)offerHint(now);
+        if(!bootstrap && !usable && b.ready && established && !hosting && !direct() && b.pipe->online)offerHint(now);
     }
     void relay(Bridge::Message &m){
         if(!bridge->matches(m) || m.body.size()>Bridge::overhead+Bridge::head+maxWire)return;
@@ -440,7 +447,7 @@ struct LinkIce {
         if(!traffic[Paths::Web].allow(Bridge::clockMs(),(std::max)(1u,(size+fragment-1)/fragment)))return;
         bridge->read(m,[&](Byte kind,const Byte *bytes,unsigned n){
             if(relayOnly && kind!=Bridge::Record)return;
-            if(kind==Bridge::Hint){acceptHint(bytes);return;}
+            if(kind==Bridge::Hint){if(!bootstrap)acceptHint(bytes);return;}
             std::lock_guard<std::mutex> guard(lock);
             incoming.push(bytes,n,Paths::Web,kind==Bridge::Signal,m.time);
         });
@@ -588,8 +595,8 @@ static bool reject(LinkIssue reason){lastIssue=reason;return false;}
 const char *linkMessage(bool es){
     switch(lastIssue){
     case LinkIssue::Clipboard:return es?"Portapapeles ocupado o vacio. Copia el enlace otra vez.":"Clipboard busy or empty. Copy the link again.";
-    case LinkIssue::Version:return es?"Version incompatible. Usen NEXO 1.4.2 y generen otro enlace.":
-        "Version mismatch. Use NEXO 1.4.2 on both PCs and create a new link.";
+    case LinkIssue::Version:return es?"Version incompatible. Usen NEXO 1.4.2-s2 y generen otro enlace.":
+        "Version mismatch. Use NEXO 1.4.2-s2 on both PCs and create a new link.";
     case LinkIssue::Multiple:return es?"Copia un solo enlace de NEXO.":"Copy one NEXO link at a time.";
     case LinkIssue::WrongMode:return zombies?
         (es?"Enlace de Multijugador. Ambos deben estar en el mismo modo.":"Multiplayer link. Both players must use the same mode."):
@@ -632,6 +639,9 @@ void reset(){
     }
 }
 bool begin(bool asHost,bool stun,const char *input){
+#ifndef NEXO_LOCAL_ROUTE_FIXTURE
+    return reject(LinkIssue::Privacy);
+#endif
     if(bridgeOnly())return reject(LinkIssue::Privacy);
     if(pending || (!asHost && active()) || (asHost && (live(host.ip) || count()>=seats-1)))return false;
     auto p=std::make_unique<LinkIce>();
@@ -847,8 +857,12 @@ bool bindKey(Endpoint ep,Byte *key,size_t length,uint64_t instance){
     std::lock_guard<std::mutex> guard(routes);
     auto *p=route(ep);
     Secret mix{};Wipe wipe{mix.data(),mix.size()};
-    if(!p || (instance && p->instance!=instance) || !key || p->established || !p->connected() || length!=mix.size() || !hash(p->secret,key,unsigned(length),mix))return false;
-    std::memcpy(key,mix.data(),length);return true;
+    if(!p || (instance && p->instance!=instance) || !key || p->established ||
+       !p->connected() || length!=mix.size() || !hash(p->secret,key,unsigned(length),mix))return false;
+    // Apply HKDF to the per-guest binding and stretched room password
+    // before J-PAKE. This input is never used to encrypt the outer hello.
+    constexpr char domain[]="admission-pake";
+    return Dtls::deriveBridge(mix.data(),domain,sizeof domain-1,key);
 }
 // The DTLS association now owns this pair. Re-entering its retained lobby
 // uses the same association and does not require a second invitation key.
@@ -861,6 +875,7 @@ bool established(Endpoint ep,uint64_t instance){
     std::lock_guard<std::mutex> guard(routes);
     if(auto *p=route(ep)){
         if(!instance || instance!=p->instance || !live(ep.ip) || (retiredMask.load()&(1u<<slot(ep.ip))))return false;
+        if(sharedHost() && closedToNew && !p->established)return false;
         if(!p->relayOnly && !p->established && p->paths.eligible && Bridge::derive(p->secret,"poll",p->paths.key)){
             p->localHost=sharedHost();
             p->paths.created=Bridge::clockMs();
@@ -899,6 +914,7 @@ int receive(Endpoint &from,Byte *data,int capacity){
         // A callback may complete between service() and this poll. Leave its
         // first datagram queued until the main thread admits the route.
         if(!p || !(mask&(1u<<i)) || !p->connected())continue;
+        if(!p->paced.empty())p->flush(uint32_t(now));
         std::lock_guard<std::mutex> lock(p->lock);
         auto *packet=p->incoming.pop();
         if(!packet)continue;
@@ -1091,7 +1107,7 @@ bool retryRoomRoute(unsigned remainingMs){
     char code[maxCode]{};
     Wipe wipe{code,sizeof code};
     strcpy_s(code,exchange->sharedCode);
-    const bool stun=pending->stun || pending->relayOnly;
+    const bool stun=pending->bootstrap || pending->stun || pending->relayOnly;
     // Destroy the old agent (including callbacks) before using fresh ICE
     // credentials. The host still checks the original invitation and expiry.
     cancel();

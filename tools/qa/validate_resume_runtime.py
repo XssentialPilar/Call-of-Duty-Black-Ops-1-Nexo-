@@ -110,6 +110,20 @@ int main(){
     std::ifstream rotated(path);
     assert(std::getline(rotated,line) && line.substr(20)=="checkpoint-invalid");
     assert(!std::getline(rotated,line));
+    rotated.close();
+    Sleep(1050);
+    BO1_Emergency("not-a-code\nmore text");
+    std::ifstream redacted(path);
+    assert(std::getline(redacted,line) && line.substr(20)=="checkpoint-invalid");
+    assert(std::getline(redacted,line) && line.substr(20)=="internal-error");
+    assert(!std::getline(redacted,line));
+    redacted.close();
+    fs::create_hard_link(path,"alias.log");
+    const auto originalSize=fs::file_size(path);
+    Sleep(1050);
+    BO1_Emergency("engine-drop");
+    assert(fs::file_size("alias.log")==originalSize && fs::hard_link_count(path)==2);
+    std::puts("PASS diagnostic code allowlist and multi-link file guard");
     printf("PASS world markers, alias validation, deduplication and rotation of %s\n",
            path.filename().string().c_str());
 }

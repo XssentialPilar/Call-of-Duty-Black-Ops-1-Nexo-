@@ -10,7 +10,7 @@
 +    set_property(SOURCE "${SRC_DIR}/client/bo1_dtls.cpp"
 +        APPEND PROPERTY INCLUDE_DIRECTORIES "${BO1_TLS}/include")
 +    target_link_libraries(${BIN_NAME} PRIVATE iphlpapi.lib ws2_32.lib bcrypt.lib
-+        "${BO1_TLS}/lib/mbedtls.lib" "${BO1_TLS}/lib/mbedx509.lib" "${BO1_TLS}/lib/tfpsacrypto.lib")
++        "${BO1_TLS}/lib/mbedtls.lib" "${BO1_TLS}/lib/wolfssl.lib" crypt32.lib "${BO1_TLS}/lib/tfpsacrypto.lib")
      # Keep the release ABI and optimizer. Add line records only to the
      # native entry points, LAN transport, and menus involved in handoff.
      if(MSVC)

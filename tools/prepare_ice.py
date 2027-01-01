@@ -16,7 +16,7 @@ def prepare(folder, generator):
     if git("rev-parse", "HEAD") != REV or git("status", "--porcelain"):
         raise RuntimeError("Expected an unmodified libjuice v1.7.6 checkout")
     subprocess.run(["cmake", "-S", source, "-B", build, "-G", generator, "-A", "Win32",
-                    "-DBUILD_SHARED_LIBS=OFF", "-DNO_TESTS=ON", "-DNO_SERVER=ON",
+                    "-DCMAKE_C_FLAGS=/GS /guard:cf", "-DBUILD_SHARED_LIBS=OFF", "-DNO_TESTS=ON", "-DNO_SERVER=ON",
                     "-DDISABLE_CONSENT_FRESHNESS=OFF", "-DUSE_NETTLE=OFF",
                     "-DCMAKE_INSTALL_PREFIX=" + str(root / "install")], check=True)
     subprocess.run(["cmake", "--build", build, "--config", "Release", "--target", "install"], check=True)

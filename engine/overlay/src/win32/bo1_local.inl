@@ -739,6 +739,20 @@ bool BO1_Standby() {
 #ifdef BO1_LOCAL_MODULES
 void BO1_Emergency(const char *code) {
     if(!code || !*code)return;
+    // Keep diagnostics useful without persisting player text, links, paths
+    // or network metadata. Compare and de-duplicate canonical static codes.
+    static constexpr const char *allowed[]={
+        "engine-fatal","script-drop","engine-drop","profile-name-rejected",
+        "checkpoint-save-failed","checkpoint-not-on-disk","checkpoint-client-timeout",
+        "checkpoint-invalid","checkpoint-incompatible","checkpoint-restore-failed",
+        "MP retry failed","MP closed unexpectedly","handoff timeout","timeout preparing menu",
+        "profile flush failed","profile save pending on retirement","save exit failed",
+        "config damaged, originals preserved","layout failed",
+        "preferences migration failed","preferences write failed"
+    };
+    const char *safe="internal-error";
+    for(const auto entry:allowed)if(!std::strcmp(entry,code)){safe=entry;break;}
+    code=safe;
     if(N4_BackgroundTest()){BO1_Trace(code);return;}
     // No worker, polling or disk writes on the successful path. Bound both
     // error bursts and disk usage. Never record free-form server messages.
@@ -755,25 +769,49 @@ void BO1_Emergency(const char *code) {
     char path[MAX_PATH]{};
     const int n=snprintf(path,sizeof path,"%s\\Registros",home);
     if(n<=0 || n>=MAX_PATH-32 || (!CreateDirectoryA(path,nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS))return;
+    // Pin the log directory while opening the append target. Never follow
+    // a junction or write through an alias to a different file.
+    struct Handle {
+        HANDLE h;
+        ~Handle(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}
+        bool regular(bool directory,BY_HANDLE_FILE_INFORMATION &info) const {
+            return h!=INVALID_HANDLE_VALUE && GetFileType(h)==FILE_TYPE_DISK &&
+                GetFileInformationByHandle(h,&info) &&
+                !(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) &&
+                !!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==directory &&
+                (directory || info.nNumberOfLinks==1);
+        }
+    };
+    Handle dir{CreateFileA(path,FILE_TRAVERSE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr)};
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(!dir.regular(true,info))return;
 #ifdef KISAK_SP
     strcat_s(path,"\\emergencia-sp.log");
 #else
     strcat_s(path,"\\emergencia-mp.log");
 #endif
-    WIN32_FILE_ATTRIBUTE_DATA info{};
-    if(GetFileAttributesExA(path,GetFileExInfoStandard,&info)){
-        if(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))return;
-        if(info.nFileSizeHigh || info.nFileSizeLow>=64*1024){
-            char backup[MAX_PATH]{};
-            strcpy_s(backup,path);strcat_s(backup,".bak");
-            if(!MoveFileExA(path,backup,MOVEFILE_REPLACE_EXISTING))return;
+    SYSTEMTIME t{};GetLocalTime(&t);
+    char line[128]{};
+    const int bytes=snprintf(line,sizeof line,"%04u-%02u-%02u %02u:%02u:%02u %s\n",
+        t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,code);
+    if(bytes<=0 || bytes>=int(sizeof line))return;
+    for(int attempt=0;attempt<2;++attempt){
+        Handle file{CreateFileA(path,FILE_APPEND_DATA|FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ,nullptr,attempt?CREATE_NEW:OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
+        if(!file.regular(false,info))return;
+        if(!info.nFileSizeHigh && info.nFileSizeLow<=64*1024-DWORD(bytes)){
+            DWORD written{};
+            WriteFile(file.h,line,DWORD(bytes),&written,nullptr);
+            return;
         }
-    }
-    if(auto fp=std::fopen(path,"ab")){
-        SYSTEMTIME t{};GetLocalTime(&t);
-        std::fprintf(fp,"%04u-%02u-%02u %02u:%02u:%02u %.80s\n",
-            t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,code);
-        std::fclose(fp);
+        if(attempt)return;
+        CloseHandle(file.h);file.h=INVALID_HANDLE_VALUE;
+        char backup[MAX_PATH]{};
+        strcpy_s(backup,path);strcat_s(backup,".bak");
+        const DWORD flags=GetFileAttributesA(backup);
+        if(flags!=INVALID_FILE_ATTRIBUTES && flags&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))return;
+        if(!MoveFileExA(path,backup,MOVEFILE_REPLACE_EXISTING))return;
     }
 }
 #endif

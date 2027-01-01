@@ -212,10 +212,13 @@ struct Leg {
             c.relay?16777215u:1694498815u,address,c.port,c.relay?"relay":"srflx");
         if(juice_add_remote_candidate(agent,sdp)==JUICE_ERR_SUCCESS)remote=c;
     }
-    bool usesTurn()const{
+    bool usesTurn(bool *known=nullptr)const{
+        if(known)*known=false;
         if(!connected())return false;
         char local[JUICE_MAX_CANDIDATE_SDP_STRING_LEN]{},peer[JUICE_MAX_CANDIDATE_SDP_STRING_LEN]{};
         if(juice_get_selected_candidates(agent,local,sizeof local,peer,sizeof peer)!=JUICE_ERR_SUCCESS)return false;
+        if(!*local || !*peer)return false;
+        if(known)*known=true;
         if(std::strstr(local," typ relay") || std::strstr(peer," typ relay"))return true;
         // The peer-reflexive pair may refer to the very same advertised relay.
         if(!remote.relay)return false;

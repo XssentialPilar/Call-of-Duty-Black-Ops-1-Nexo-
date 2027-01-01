@@ -13,7 +13,7 @@ import queue
 
 HERE = Path(__file__).resolve().parent
 CLIENT = HERE.parents[1] / "engine/overlay/src/client"
-LIBS = ("mbedtls", "mbedx509", "tfpsacrypto")
+LIBS = ("wolfssl", "mbedtls", "tfpsacrypto")
 
 
 def compiler_environment(work, vcvars):
@@ -37,7 +37,7 @@ def compiler_environment(work, vcvars):
             for k, v in [line.split("=", 1)]}
 
 
-def compile_fixture(work, sdk, env, mode, *, filtered=False, fixture_ice=None):
+def compile_fixture(work, sdk, env, mode, *, filtered=False, fixture_ice=None, legacy_local=False):
     vectors = []
     for length in (1, 64, 65, 1024 * 1024):
         key = hashlib.pbkdf2_hmac("sha256", b"A" * length, bytes(range(16)), 600000, 32)
@@ -50,6 +50,7 @@ def compile_fixture(work, sdk, env, mode, *, filtered=False, fixture_ice=None):
         raise SystemExit("Win32 C++ compiler not available.")
     sp.run([
         compiler, "/nologo", "/MD", "/O2", "/EHsc", "/std:c++20",
+        *(["/DNEXO_LOCAL_ROUTE_FIXTURE"] if legacy_local else []),
         *(["/DNEXO_FILTER_TEST"] if filtered else []),
         "/D_CRT_SECURE_NO_WARNINGS", "/DBO1_LOCAL_MODULES", "/DNEXO_TEST_KEY", f"/DKISAK_{mode}",
         f"/I{work}", f"/I{CLIENT}", f"/I{sdk / 'include'}",
@@ -57,7 +58,7 @@ def compile_fixture(work, sdk, env, mode, *, filtered=False, fixture_ice=None):
         HERE / "secure_lan.cpp", CLIENT / "bo1_lan.cpp", CLIENT / "bo1_dtls.cpp",
         f"/Fe:{binary}", "/link", *(sdk / "lib" / f"{name}.lib" for name in LIBS),
         fixture_ice or sdk.parents[1] / "ice/install/lib/juice.lib", "user32.lib",
-        "bcrypt.lib", "iphlpapi.lib", "ws2_32.lib", "advapi32.lib",
+        "bcrypt.lib", "iphlpapi.lib", "ws2_32.lib", "advapi32.lib", "crypt32.lib",
     ], cwd=work, env=env, check=True)
     sp.run([binary], cwd=work, env=env, check=True, timeout=30)
     return binary
@@ -119,7 +120,7 @@ def direct(binary, env, kind, count=1, *, gateway=None):
         threading.Thread(target=lambda: lines.put(sender.stdout.readline()), daemon=True).start()
         code = lines.get(timeout=35)
         action = "room" if shared else "guest" if "reverse" in kind else "(?:pass|join|retry|accept)"
-        if not re.fullmatch(r"nexo-bo1-1\.4\.2://(?:zm|mp)/" + action + r"/[A-Za-z0-9_-]{30,930}#[A-Za-z0-9_-]{43}\n", code):
+        if not re.fullmatch(r"nexo-bo1-1\.4\.2-s2://(?:zm|mp)/" + action + r"/[A-Za-z0-9_-]{30,930}#[A-Za-z0-9_-]{43}\n", code):
             raise RuntimeError("Failed to exchange ICE descriptions")
         return code
 
@@ -185,34 +186,39 @@ def direct(binary, env, kind, count=1, *, gateway=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sdk", type=Path, help="Mbed TLS Win32 installation with include/ and lib/")
+    parser.add_argument("sdk", type=Path, help="wolfSSL and TF-PSA Win32 installation with include/ and lib/")
     parser.add_argument("--vcvars", type=Path)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--legacy-local", action="store_true", help="Also exercise retired test-only direct link formats")
     parser.add_argument("--stun", action="store_true", help="Also gather candidates via Cloudflare STUN")
     parser.add_argument("--delayed", action="store_true", help="Hold the shared host offline through the first 30 seconds")
     args = parser.parse_args()
+    if (args.stun or args.delayed) and not args.legacy_local:
+        parser.error("--stun and --delayed require the --legacy-local regression fixture")
     results = {}
     with tempfile.TemporaryDirectory(prefix="nexo-secure-") as out:
         work = Path(out)
         env = compiler_environment(work, args.vcvars)
         for mode in ("SP", "MP"):
             env.update(BO1_N4_QA="1", NEXO_QA_LAN=mode)
-            binary = compile_fixture(work, args.sdk.resolve(), env, mode)
-            results[mode] = [direct(binary, env, k) for k in ("ice-open", "ice-long", "ice-gaps")]
-            direct(binary, env, "ice-deny")
-            results[mode].append(direct(binary, env, "ice-long", 3))
-            results[mode].append(direct(binary, env, "ice-shared-long", 3))
-            results[mode].append(direct(binary, env, "ice-shared-gaps-long"))
-            results[mode].append(direct(binary, env, "ice-shared-reverse-long"))
-            results[mode].append(direct(binary, env, "ice-shared-reverse-gaps-long"))
-            if args.delayed:
-                results[mode].append(direct(binary, env, "ice-shared-delayed"))
-            if mode == "MP":
-                results[mode].append(direct(binary, env, "ice-shared", 17))
-            if args.stun:
-                results[mode].append(direct(binary, env, "ice-shared-reverse-stun"))
-                results[mode].append(direct(binary, env, "ice-shared-stun", 2))
-                results[mode].append(direct(binary, env, "ice-stun"))
+            binary = compile_fixture(work, args.sdk.resolve(), env, mode, legacy_local=args.legacy_local)
+            results[mode] = []
+            if args.legacy_local:
+                results[mode] = [direct(binary, env, k) for k in ("ice-open", "ice-long", "ice-gaps")]
+                direct(binary, env, "ice-deny")
+                results[mode].append(direct(binary, env, "ice-long", 3))
+                results[mode].append(direct(binary, env, "ice-shared-long", 3))
+                results[mode].append(direct(binary, env, "ice-shared-gaps-long"))
+                results[mode].append(direct(binary, env, "ice-shared-reverse-long"))
+                results[mode].append(direct(binary, env, "ice-shared-reverse-gaps-long"))
+                if args.delayed:
+                    results[mode].append(direct(binary, env, "ice-shared-delayed"))
+                if mode == "MP":
+                    results[mode].append(direct(binary, env, "ice-shared", 17))
+                if args.stun:
+                    results[mode].append(direct(binary, env, "ice-shared-reverse-stun"))
+                    results[mode].append(direct(binary, env, "ice-shared-stun", 2))
+                    results[mode].append(direct(binary, env, "ice-stun"))
             for kind, size in (("open", 1), ("long", 3)):
                 result = session(binary, env, kind, size)
                 results[mode].append(result)

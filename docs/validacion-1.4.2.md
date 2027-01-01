@@ -1,6 +1,8 @@
 # NEXO BO1 1.4.2 · Validación local
 
-Las pruebas cubren la detección de los 20 mapas adicionales y partidas en tres mapas. Usamos una instalación de PC con voces originales en inglés, una copia de laboratorio, subtítulos y menús en español latino y cuatro mandos virtuales.
+La [actualización de red y Campaña](seguridad-online-s2.md) incluye pruebas locales del transporte, controles del anfitrión y lectura de los 14 expedientes de INTEL. Sigue pendiente probar esta revisión entre dos redes independientes.
+
+Las pruebas de la edición inicial cubren la detección de los 20 mapas adicionales y partidas en tres mapas. Usamos una instalación de PC con voces originales en inglés, una copia de laboratorio, subtítulos y menús en español latino y cuatro mandos virtuales.
 
 ## Partidas en pantalla dividida
 
@@ -31,6 +33,6 @@ La prueba de voces utilizó los 15 archivos localizados de la edición inglesa. 
 
 ## Instalador para Windows
 
-Se comprobaron las huellas y los tamaños de 1284 recursos del instalador, las pantallas en 14 idiomas y 24 casos de instalación incompleta. El lanzador, los dos módulos de juego y la DLL de idiomas coinciden con los que se probaron en el entorno aislado. El análisis local de Microsoft Defender finalizó sin detecciones. El instalador carece de firma Authenticode.
+En la actualización se comprobaron las huellas y los tamaños de 1284 recursos del instalador, los 14 catálogos de idioma y 24 casos de instalación incompleta. También se probaron la instalación selectiva, la reparación y la restauración en una carpeta aislada. El lanzador, los dos módulos de juego y la DLL de idiomas coinciden con los que se probaron en el entorno aislado. El instalador carece de firma Authenticode.
 
 [Descarga de la versión 1.4.2](https://github.com/XssentialPilar/Call-of-Duty-Black-Ops-1-Nexo-/releases/tag/v1.4.2) · [Cómo verificar el archivo](install.md#verify-the-download) · [Guía en español](guia-1.4.2.md)

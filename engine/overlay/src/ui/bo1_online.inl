@@ -95,7 +95,7 @@ static void privateMenu(bool join){
 }
 static void resumeLink(bool host,Notice why){
     if(!open(1))return;
-    Pair::start(host);
+    Pair::start(host,true);
     if(why!=Notice::None)Pair::failed(why);
 }
 static void activate(bool copy);

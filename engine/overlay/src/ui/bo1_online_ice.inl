@@ -6,9 +6,9 @@ using Phase=ice::Phase;
 static bool open=false,hosting=false,stun=false,copied=false,passSent=false;
 static bool concealed=false,personal=false,expanded=false,askName=false;
 static bool waitingCopy=false,anonymousName=false;
-static bool routerOnly=false,advancedJoin=false,privateOnly=false;
 static ice::AddressMode addressMode(){
-    return routerOnly?ice::AddressMode::RouterOnly:stun?ice::AddressMode::Internet:ice::AddressMode::Local;
+    // A local-only transport exists solely for isolated paired test processes.
+    return N4_BackgroundTest() && !stun?ice::AddressMode::Local:ice::AddressMode::Internet;
 }
 static DWORD copySequence=0;
 static Notice notice=Notice::None;
@@ -36,28 +36,28 @@ static bool hasCode(){
 }
 static void discard(){
     if(open)ice::reset();
-    advancedJoin=privateOnly=false;
     open=copied=passSent=expanded=waitingCopy=false;notice=Notice::None;
 }
-static void start(bool host){
-    ice::setBridgeOnly(records::localProfiles::privateOnline());
+static void start(bool host,bool resume=false){
+    // An unsuccessful password prompt or transport retry must not turn a
+    // private-only attempt back into automatic routing.
+    if(!resume)ice::setBridgeOnly(records::localProfiles::privateOnline());
     anonymousName=false;
     askName=N4_BackgroundTest() && std::getenv("NEXO_QA_LATE");
     hosting=host;open=true;concealed=copied=passSent=expanded=waitingCopy=false;notice=Notice::None;
     personal=N4_BackgroundTest() && std::getenv("NEXO_QA_ICE") && !std::getenv("NEXO_QA_SHARED");
-    advancedJoin=privateOnly=false;
     stun=!N4_BackgroundTest() || std::getenv("NEXO_QA_INTERNET");
     if(ice::bridgeOnly()){stun=true;personal=false;}
-    routerOnly=false;
     row=top=0;hover=-1;status="";
 }
 static int rows(){
     if(!open)return 0;
     if(ice::waitingForHost())return 2;
     const auto stage=Pair::stage();
-    if(stage==Phase::Idle && !ice::active() && ice::bridgeOnly())return 1;
-    if(stage==Phase::Idle)return !hosting && ice::active()?1:ice::active()?2:expanded?(!hosting && !personal?6:4):2;
-    if(stage==Phase::Checking && advancedJoin && !personal && !hosting && ice::sharedGuest())return 2;
+    if(stage==Phase::Idle){
+        if(ice::active())return hosting && personal?2:1;
+        return expanded?(!hosting && !personal?4:3):2;
+    }
     if(stage==Phase::Checking || stage==Phase::Connected)return 1;
     if(stage==Phase::Blocked || stage==Phase::Failed)return hosting && ice::count()?2:1;
     if(stage==Phase::Code || stage==Phase::Pass)return 3;
@@ -79,17 +79,14 @@ static const char *option(int i){
         if(ice::active())return i?tr("Paste another guest pass","Pegar otro pase de invitado"):
             hosting?tr("Configure match","Configurar partida"):tr("Continue to lobby","Continuar a la sala");
         if(i==1)return expanded?tr("HIDE OPTIONS","OCULTAR OPCIONES"):tr("MORE OPTIONS","MAS OPCIONES");
-        if(i==2)return tr("Connection","Conexion");
-        if(i==3)return tr("Invitation","Invitacion");
-        if(i==4)return tr("Player name","Nombre de jugador");
-        if(i==5)return tr("CREATE GUEST LINK","CREAR ENLACE DE INVITADO");
+        if(i==2)return tr("ONLINE ROUTE","RUTA EN LINEA");
+        if(i==3)return tr("Player name","Nombre de jugador");
         if(!personal)return hosting?tr("CREATE LOBBY","CREAR SALA"):
             notice==Notice::None?tr("PASTE LINK","PEGAR ENLACE"):tr("PASTE LINK AGAIN","VOLVER A PEGAR ENLACE");
         return hosting?tr("Paste guest pass","Pegar pase del invitado"):tr("Create my pass","Crear mi pase");
     }
     if(s==Phase::Blocked || s==Phase::Failed)
         return !personal?tr("Try another link","Probar otro enlace"):i?tr("Configure match","Configurar partida"):hosting?tr("New exchange","Nuevo intercambio"):tr("Back","Atras");
-    if(s==Phase::Checking && i==1)return tr("CREATE GUEST LINK","CREAR ENLACE DE INVITADO");
     if(s==Phase::Checking || s==Phase::Connected)return tr("Cancel","Cancelar");
     if(s==Phase::Pass || s==Phase::Code){
         if(i==2)return tr("Cancel exchange","Cancelar intercambio");
@@ -104,7 +101,6 @@ static const char *option(int i){
 }
 static void resetFocus(){row=top=0;hover=-1;}
 static void next(){
-    advancedJoin=privateOnly=false;
     if(!personal && !hosting && ice::sharedGuest())ice::reset();
     else ice::cancel();
     concealed=copied=passSent=waitingCopy=false;notice=Notice::None;resetFocus();status="";
@@ -199,15 +195,10 @@ static void receive(bool first){
     resetFocus();
 }
 static void pasteShared(const char *fixture=nullptr){
-    // Only an explicit paste with advanced options open offers the manual
-    // reverse exchange. A normal paste always stays on the one-link path.
-    advancedJoin=expanded;
     notice=Notice::None;expanded=false;
     lastRouteStart=GetTickCount();
     Party::joiningRoom.start(lastRouteStart);
     const bool ok=fixture && N4_BackgroundTest()?ice::joinRoom(fixture,stun):ice::pasteRoom(stun);
-    if(ice::bridgeOnly())advancedJoin=false;
-    privateOnly=ok && !ice::bridgeOnly() && !ice::publicRoute() && ice::bridgeState()==ice::BridgeState::Off;
     status=ok?"":ice::linkMessage(spanish());
     resetFocus();
 }
@@ -221,6 +212,7 @@ static void shortcut(int c){
         if(!hosting)pasteShared();
         return;
     }
+    if(!personal)return;
     if(hosting && s==Phase::Idle){
         copied=passSent=false;receive(true);
     }else if((hosting && s==Phase::Code) || (!hosting && s==Phase::Pass))receive(false);
@@ -240,31 +232,18 @@ static bool choose(bool reverse=false){
             if(!hosting)return false;
         }else if(row==1){notice=Notice::None;expanded=!expanded;return false;}
         else if(row==2){
-            if(personal){routerOnly=false;stun=!stun;}
-            else if(reverse){
-                if(stun){stun=false;routerOnly=false;}
-                else if(routerOnly){stun=true;routerOnly=false;}
-                else routerOnly=true;
-            }
-            else if(stun){stun=false;routerOnly=true;}
-            else if(routerOnly)routerOnly=false;
-            else stun=true;
+            // Override this invitation only. Player settings own the saved
+            // preference and the transport pins it once a room is active.
+            ice::setBridgeOnly(!ice::bridgeOnly());
             return false;
         }
-        else if(row==3){personal=!personal;return false;}
-        else if(row==4){
+        else if(row==3 && !hosting && !personal){
             // Saved name, ask every time, or the existing anonymous NEXO ID.
             const int count=std::strcmp(NexoLan::GuestId::suggested(primaryAlias(),true),"NEXO")?3:2;
             const int current=askName?1:anonymousName?2:0;
             const int next=(current+(reverse?count-1:1))%count;
             askName=next==1;
             anonymousName=next==2;
-            return false;
-        }
-        else if(row==5 && !hosting && !personal){
-            if(ice::createGuestLink(addressMode())){
-                notice=Notice::None;concealed=copied=expanded=false;resetFocus();
-            }else status=tr("Unable to prepare a guest link.","No se pudo crear el enlace de invitado.");
             return false;
         }
         if(!personal){
@@ -283,12 +262,6 @@ static bool choose(bool reverse=false){
         if(!personal){next();return false;}
         if(row==1 && hosting && ice::count()){next();return true;}
         next();
-        return false;
-    }
-    if(s==Phase::Checking && row==1 && advancedJoin && !hosting && !personal){
-        if(ice::reversePending(addressMode())){
-            notice=Notice::None;concealed=copied=expanded=false;resetFocus();
-        }else if(!ice::sharedGuest())failed(Notice::NoReply);
         return false;
     }
     if(s==Phase::Checking || s==Phase::Connected){next();return false;}
@@ -346,10 +319,8 @@ static void codePanel(){
 static const char *value(int i){
     if(!open)return "";
     if(stage()!=Phase::Idle || ice::active())return "";
-    if(i==2)return !personal && routerOnly?tr("Direct + router","Directa + router"):
-        stun?(personal?"Internet + STUN":tr("Automatic","Automatica")):tr("Local addresses","Direcciones locales");
-    if(i==3)return personal?tr("Individual pass","Pase individual"):tr("Shared link","Enlace compartido");
-    if(i==4)return askName?tr("Ask when joining","Preguntar al entrar"):
+    if(i==2)return ice::bridgeOnly()?tr("PRIVATE ROUTE ONLY","SOLO RUTA PRIVADA"):tr("Automatic","Automatica");
+    if(i==3)return askName?tr("Ask when joining","Preguntar al entrar"):
         NexoLan::GuestId::suggested(primaryAlias(),true,anonymousName);
     return "";
 }
@@ -422,7 +393,6 @@ static void details(){
             notice==Notice::JoiningClosed?tr("The host disabled joining in progress.","El anfitrion desactivo el ingreso durante la partida."):
             notice==Notice::Full?tr("All seats are taken.","No quedan plazas libres."):
             notice==Notice::CheckPassword?tr("Check the password and your connection.","Revisa la clave y la conexion."):
-            privateOnly?tr("This link only has private addresses. Both PCs need a shared network.","El enlace solo tiene direcciones privadas. Ambas PC necesitan una red comun."):
             tr("The host did not reply. Check that the room link is still valid.","El anfitrion no respondio. Comprueba que el enlace siga vigente.");
         sheet.frame(heading);
         Party::drawHomeHelp(-Classic::edge,sheet.top()+74,message,int(2*Classic::edge),true);
@@ -439,14 +409,9 @@ static void details(){
     }else if(s==Phase::Idle){
         if(ice::active())help=hosting?tr("Choose your map and privacy settings.","Elige el mapa y la privacidad."):
             tr("Choose your name to continue.","Elige tu nombre para continuar.");
-        else if(ice::bridgeOnly())help=tr("Bridge only. Requires a private link and itty.ws.","Solo puente. Requiere un enlace privado e itty.ws.");
-        else if(row==5)help=(routerOnly || stun)?tr("Let the host connect to you. Requests one temporary UDP port.","El anfitrion se conecta a ti. Solicita un puerto UDP temporal."):
-            tr("Let the host reach you using local addresses only.","El anfitrion se conecta a tus direcciones locales.");
-        else if(row==4)help=tr("Choose your name to continue.","Elige tu nombre para continuar.");
-        else if(row==2)help=routerOnly && !personal?tr("Uses your PC and local router only. No external service.","Solo tu PC y el router local. Sin servicios externos."):
-            stun && !personal?tr("Cloudflare STUN, optional TURN and itty.ws backup.","STUN de Cloudflare, TURN opcional e itty.ws de respaldo."):
-            stun?tr("Internet uses Cloudflare STUN to find your address.","Internet usa STUN de Cloudflare para detectar tu direccion."):
-            tr("Choose Local addresses only if both PCs can connect directly.","Elige Direcciones locales solo si ambas PC pueden conectarse directamente.");
+        else if(row==3)help=tr("Choose your name to continue.","Elige tu nombre para continuar.");
+        else if(ice::bridgeOnly())help=tr("Hides IP from peers. Requires itty.ws, which sees your IP.","Oculta tu IP a jugadores. Requiere itty.ws, que ve tu IP.");
+        else if(row==2)help=tr("Direct play can share your IP with the other player.","La ruta directa puede mostrar tu IP al otro jugador.");
         else if(personal)help=hosting?tr("Ask the guest to send a personal pass.","Pide al invitado que te envie un pase individual."):
             tr("Create a pass and send it privately to the host.","Crea un pase y envialo en privado al anfitrion.");
         else if(stun)help=hosting?

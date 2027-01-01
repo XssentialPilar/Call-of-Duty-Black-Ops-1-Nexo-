@@ -5,13 +5,24 @@
 #endif
 #define JUICE_STATIC
 #include <juice/juice.h>
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
+static std::atomic<unsigned> createdAgents{0};
+static int localSend(juice_agent_t *agent,const char *data,size_t size){
+    if(std::getenv("NEXO_TEST_UDP_PAIR") && size>1180){
+        std::fprintf(stderr,"FAIL NEXO datagram larger than 1180 bytes\n");
+        std::exit(1);
+    }
+    return juice_send(agent,data,size);
+}
 // Never send a real STUN query from this fixture. The loopback gateway
 // returns a synthetic mapped endpoint and learns the real listener port.
 static juice_agent_t *localCreate(const juice_config_t *config){
+    ++createdAgents;
     auto fixed=*config;
     // All non-multiplexed sockets must have a joined reader on teardown.
     if(fixed.concurrency_mode!=JUICE_CONCURRENCY_MODE_MUX &&
@@ -55,6 +66,16 @@ static int localGateway(juice_agent_t *agent,const char *sdp){
     return juice_set_remote_description(agent,description.c_str());
 }
 static int localHint(juice_agent_t *agent,const char *sdp){
+    // A private-room upgrade carries the candidate in DTLS, not in the
+    // invitation. Route only genuine loopback candidates via our UDP pair.
+    if(std::getenv("NEXO_TEST_UDP_PAIR")){
+        const char *port=std::getenv("NEXO_TEST_LOOPBACK_PORT");
+        const int n=port?std::atoi(port):0;
+        if(n<1024 || n>65535 || !sdp || std::strstr(sdp,"a=candidate:aux ")!=sdp ||
+           !std::strstr(sdp," 127.0.0.1 ") || !std::strstr(sdp," typ srflx "))return JUICE_ERR_INVALID;
+        auto candidate="a=candidate:aux 1 UDP 1694498815 127.0.0.1 "+std::to_string(n)+" typ srflx raddr 0.0.0.0 rport 0";
+        return juice_add_remote_candidate(agent,candidate.c_str());
+    }
     if(std::getenv("NEXO_TEST_TURN") && sdp && std::strstr(sdp,"a=candidate:aux ")==sdp &&
        std::strstr(sdp," 127.0.0.1 "))return juice_add_remote_candidate(agent,sdp);
     if(!sdp || !std::getenv("NEXO_TEST_UPGRADE"))return JUICE_ERR_INVALID;
@@ -99,19 +120,25 @@ BOOL submitFixtureWorker(PTP_SIMPLE_CALLBACK fn,void *job,PTP_CALLBACK_ENVIRON e
 #define TrySubmitThreadpoolCallback submitFixtureWorker
 #define juice_add_remote_candidate localHint
 #define juice_create localCreate
+#define juice_send localSend
 #define juice_set_remote_description localGateway
 #include "bo1_p2p.cpp"
+#undef juice_send
 #undef TrySubmitThreadpoolCallback
 
 namespace NexoLan::Ice {
 void testDrainWorkers(){workers.drain();}
+unsigned testAgents(){return createdAgents.load();}
 unsigned testIncoming(){return unsigned(ingress.path);}
 void testTrace(){
     std::lock_guard<std::mutex> guard(routes);
     for(auto &p:peers)if(p){
         const auto &policy=p->paths.policy;
-        std::fprintf(stderr,"selected=%u ready=%d switches=%u",
-                     unsigned(policy.active),int(policy.enabled),policy.switches);
+        const auto *leg=p->paths.leg.get();
+        std::fprintf(stderr,"selected=%u ready=%d switches=%u eligible=%d confirmed=%d generation=%u agents=%u state=%d",
+                     unsigned(policy.active),int(policy.enabled),policy.switches,
+                     int(p->paths.eligible),int(p->paths.capable),p->paths.generation,
+                     testAgents(),leg?int(leg->state.load()):-1);
         for(const auto &q:policy.q)std::fprintf(stderr," [rtt=%u ok=%u misses=%u turn=%d]",q.rtt,q.success,q.misses,int(q.turn));
         std::fprintf(stderr,"\n");
     }

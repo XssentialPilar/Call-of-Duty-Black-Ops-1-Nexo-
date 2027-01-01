@@ -3,6 +3,7 @@
 // network reputation service or heuristics about software on a player's PC.
 #include <bcrypt.h>
 #include "bo1_private_images.h"
+#include "bo1_loader_policy.h"
 
 namespace NexoImages {
 inline constexpr const wchar_t *names[]={
@@ -22,32 +23,6 @@ constexpr size_t tagSize=sizeof("NEXO-LOCAL-IMAGES-02")-1;
 constexpr bool externalRenderer=true;
 #endif
 static_assert(sizeof imageTable==tagSize + (sizeof(names)/sizeof(names[0]))*32);
-
-inline bool harden() {
-    // All private entry points and the game's Bink DLL use absolute paths.
-    // Implicit requests for system libraries must not also search the game
-    // folder, a user's PATH or directories registered by unrelated software.
-    auto kernel=GetModuleHandleW(L"kernel32.dll");
-    auto policy=reinterpret_cast<decltype(&SetProcessMitigationPolicy)>(
-        GetProcAddress(kernel,"SetProcessMitigationPolicy"));
-    if(policy){
-        PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY extensions{};
-        extensions.DisableExtensionPoints=1;
-        policy(ProcessExtensionPointDisablePolicy,&extensions,sizeof extensions);
-        PROCESS_MITIGATION_IMAGE_LOAD_POLICY images{};
-        images.NoRemoteImages=1;
-        images.NoLowMandatoryLabelImages=1;
-        images.PreferSystem32Images=1;
-        if(!policy(ProcessImageLoadPolicy,&images,sizeof images)){
-            // Earlier Windows releases may lack PreferSystem32Images.
-            images.PreferSystem32Images=0;
-            policy(ProcessImageLoadPolicy,&images,sizeof images);
-        }
-    }
-    auto restrictSearch=reinterpret_cast<decltype(&SetDefaultDllDirectories)>(
-        GetProcAddress(kernel,"SetDefaultDllDirectories"));
-    return restrictSearch && restrictSearch(LOAD_LIBRARY_SEARCH_SYSTEM32);
-}
 
 // Validate the opened object, not a pathname checked before the open. Holding
 // the directories without FILE_SHARE_DELETE also pins the names traversed
@@ -72,6 +47,18 @@ public:
             !!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==directory;
     }
     HANDLE get()const{return handle;}
+    bool loaded(HMODULE module)const{
+        wchar_t path[MAX_PATH]{};
+        const DWORD n=module?GetModuleFileNameW(module,path,MAX_PATH):0;
+        BY_HANDLE_FILE_INFORMATION expected{},actual{};
+        PinnedPath resolved;
+        return n && n<MAX_PATH && resolved.open(path,false) &&
+            GetFileInformationByHandle(handle,&expected) &&
+            GetFileInformationByHandle(resolved.get(),&actual) &&
+            expected.dwVolumeSerialNumber==actual.dwVolumeSerialNumber &&
+            expected.nFileIndexHigh==actual.nFileIndexHigh &&
+            expected.nFileIndexLow==actual.nFileIndexLow;
+    }
 };
 
 class VerifiedFiles {
@@ -110,6 +97,20 @@ public:
     ~VerifiedFiles(){
         if(sha && closeAlg)closeAlg(sha,0);
         if(cng)FreeLibrary(cng);
+    }
+    // Load exactly the verified runtime dependencies before either engine.
+    // Their transitive imports may only come from already loaded modules or
+    // System32. Never add the private directory to the loader's search path.
+    bool loadRuntime(const wchar_t *directory)const{
+        constexpr size_t order[]={4,3,2}; // vcruntime, msvcp, Steam
+        for(const auto index:order){
+            wchar_t path[MAX_PATH]{};
+            if(_snwprintf_s(path,MAX_PATH,_TRUNCATE,L"%s\\%s",directory,names[index])<0)return false;
+            HMODULE existing=GetModuleHandleW(names[index]);
+            if(existing && !files[index].loaded(existing))return false;
+            if(!files[index].loaded(LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)))return false;
+        }
+        return true;
     }
     bool open(const wchar_t *directory){
         wchar_t subdir[MAX_PATH]{};

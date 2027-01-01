@@ -179,14 +179,14 @@ if(step==318 && std::getenv("NEXO_QA_ICE")){
 }
 if(step==319){
     press(K_DOWNARROW);press(K_ENTER);
-    if(!Online::Pair::expanded || Online::Pair::rows()!=(joining && !Online::Pair::personal?6:4))N4_TestFailure("advanced options");
+    if(!Online::Pair::expanded || Online::Pair::rows()!=(joining && !Online::Pair::personal?4:3))N4_TestFailure("advanced options");
     press(K_DOWNARROW);
     if(Online::row!=2)N4_TestFailure("connection selector focus");
-    const bool stun=Online::Pair::stun,router=Online::Pair::routerOnly;
+    const bool privacy=NexoLan::Ice::bridgeOnly();
     press(K_RIGHTARROW);
-    if(stun==Online::Pair::stun && router==Online::Pair::routerOnly)N4_TestFailure("connection selector next");
+    if(privacy==NexoLan::Ice::bridgeOnly())N4_TestFailure("connection selector next");
     press(K_LEFTARROW);
-    if(stun!=Online::Pair::stun || router!=Online::Pair::routerOnly)N4_TestFailure("connection selector back");
+    if(privacy!=NexoLan::Ice::bridgeOnly())N4_TestFailure("connection selector back");
     step=385;return;
 }
 if(step==385){
@@ -223,18 +223,10 @@ if(step>=320 && step<=327){
             if(joining && step==320){
                 if(both){
                     if(InterlockedCompareExchange(&exchange->answerReady,1,1)!=1)return;
-                    press(K_DOWNARROW);press(K_ENTER);press(K_UPARROW);
                     Online::Pair::pasteShared(exchange->answer);
-                    if(!ice::sharedGuest() || Online::Pair::rows()!=2)N4_TestFailure("simultaneous option");
-                    press(K_DOWNARROW);press(K_ENTER);
-                }else{
-                    press(K_DOWNARROW);press(K_ENTER);press(K_END);press(K_ENTER);
-                    if(!ice::waitingForHost())N4_TestFailure("open guest link");
-                    press(K_DOWNARROW);press(K_ENTER);
-                    if(ice::waitingForHost() || ice::active() || ice::roomCode())N4_TestFailure("cancel guest link");
-                    BO1_Trace("Guest link cancellation PASS");
-                    press(K_DOWNARROW);press(K_ENTER);press(K_END);press(K_ENTER);
-                }
+                    if(!ice::sharedGuest() || Online::Pair::rows()!=1)N4_TestFailure("single join option");
+                    if(!ice::reversePending(Online::Pair::addressMode()))N4_TestFailure("simultaneous fixture");
+                }else if(!ice::createGuestLink(Online::Pair::addressMode()))N4_TestFailure("guest link fixture");
                 if(!ice::waitingForHost() || ice::sharedHost())N4_TestFailure("guest listener");
                 step=326;return;
             }
@@ -259,17 +251,12 @@ if(step>=320 && step<=327){
                 if(waitingPlayers())N4_TestFailure("premature guest");
                 press(K_F1);
                 if(Party::page!=Party::Page::Link)N4_TestFailure("missing room link panel");
-                Party::testGuestLink=ice::roomCode();
+                // A paste shortcut must never open a reverse route from F1.
                 CL_CharEvent(0,22);
-                if(ice::linkIssue()!=ice::LinkIssue::NeedGuest || !*Party::message)
-                    N4_TestFailure("wrong link not explained");
-                Party::testGuestLink=exchange->offer;
-                CL_CharEvent(0,22);
-                Party::testGuestLink=nullptr;
-                if(Party::focus!=4 || *Party::message || ice::guestContact()!=ice::Contact::Checking)
-                    N4_TestFailure("paste guest shortcut");
+                if(Party::focus!=0 || ice::guestContact()==ice::Contact::Checking)
+                    N4_TestFailure("unexpected reverse shortcut");
                 press(K_ESCAPE);
-                BO1_Trace("Guest paste shortcut PASS");
+                if(!ice::contactGuest(exchange->offer,NexoLan::seats-room.count))N4_TestFailure("reverse fixture");
                 if(waitingPlayers())N4_TestFailure("unauthenticated guest listed");
                 BO1_Trace("Host initiated outbound contact");step=327;return;
             }
@@ -286,6 +273,21 @@ if(step>=320 && step<=327){
             }
             const int required=std::getenv("NEXO_QA_TWO_GUESTS")?2:1;
             if(waitingPlayers()<required)return;
+            if(std::getenv("NEXO_QA_KICK")){
+                using Party::Admission::View;
+                press(K_F1);press(K_UPARROW);press(K_ENTER);press(K_ENTER);
+                if(Party::Admission::view!=View::Confirm || Party::focus!=0)N4_TestFailure("guest confirmation");
+                press(K_ENTER);
+                if(Party::Admission::view!=View::Guests || waitingPlayers()<required)N4_TestFailure("cancel removal");
+                press(K_ENTER);press(K_DOWNARROW);press(K_ENTER);
+                if(!ice::roomLocked() || ice::roomCode() || waitingPlayers()!=required-1)
+                    N4_TestFailure("remove guest without closing other channels");
+                press(K_ESCAPE);
+                SecureZeroMemory(exchange->offer,sizeof exchange->offer);
+                UnmapViewOfFile(exchange);CloseHandle(handle);handle=nullptr;exchange=nullptr;
+                BO1_Trace("Guest removal and admission lock PASS");
+                step=104;return;
+            }
 #ifndef KISAK_SP
             if(std::getenv("NEXO_QA_RANKS")){
                 static const DWORD joinedAt=GetTickCount();
@@ -322,6 +324,20 @@ if(step>=320 && step<=327){
         if(step==326){
             if(waitingPlayers() || commit())N4_TestFailure("started without guest");
             if(!ice::roomCode())N4_TestFailure("missing room code");
+            if(std::getenv("NEXO_QA_LOCK")){
+                char old[ice::maxCode]{};
+                I_strncpyz(old,ice::roomCode(),sizeof old);
+                press(K_F1);press(K_UPARROW);press(K_UPARROW);press(K_ENTER);
+                if(!ice::roomLocked() || ice::roomCode() || ice::admissionCapacity() || !Party::hiddenLink)
+                    N4_TestFailure("lock admission");
+                press(K_DOWNARROW);press(K_ENTER);
+                if(ice::roomLocked() || !ice::roomCode() || !strcmp(old,ice::roomCode()) || !Party::hiddenLink)
+                    N4_TestFailure("reopen with new invitation");
+                SecureZeroMemory(old,sizeof old);
+                press(K_DOWNARROW);press(K_ENTER);press(K_ESCAPE);
+                if(!ice::unlimited())N4_TestFailure("restore shared test timer");
+                BO1_Trace("Room lock and link replacement PASS");
+            }
             if(ice::inboundContact()!=ice::Contact::Idle)N4_TestFailure("unexpected inbound request");
             BO1_Trace(va("Online room lease=%d public_candidate=%d",int(ice::roomPort()==ice::PortState::Temporary),int(ice::publicRoute())));
             I_strncpyz(exchange->offer,ice::roomCode(),sizeof exchange->offer);
@@ -339,7 +355,7 @@ if(step>=320 && step<=327){
         pastedAt=GetTickCount();
         Online::Pair::pasteShared(exchange->offer);
         if(!ice::sharedGuest() || Online::Pair::notice!=Online::Notice::None)N4_TestFailure("shared link");
-        if(Online::Pair::rows()!=1 || Online::Pair::advancedJoin || ice::waitingForHost())
+        if(Online::Pair::rows()!=1 || ice::waitingForHost())
             N4_TestFailure("ordinary paste must not request a reply");
         BO1_Trace("Single room link PASS");
         Online::Pair::copied=true;

@@ -14,6 +14,7 @@ SecureState secureState();
 const char *secureError();
 bool secureReady(Endpoint peer);
 void secureTick();
+void secureLimit(unsigned capacity);
 void secureStop(bool keepRoute=false);
 
 // Only win_net and the native room transport call these hooks. Endpoints

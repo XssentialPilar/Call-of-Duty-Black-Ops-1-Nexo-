@@ -85,8 +85,8 @@ target_include_directories(libmysofa PRIVATE generated sources/src sources/src/h
 target_compile_definitions(libmysofa PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
 set_target_properties(libmysofa PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON
   MSVC_RUNTIME_LIBRARY MultiThreaded)
-target_compile_options(libmysofa PRIVATE /Brepro)
-target_link_options(libmysofa PRIVATE /Brepro /INCREMENTAL:NO)
+target_compile_options(libmysofa PRIVATE /GS /guard:cf /Brepro)
+target_link_options(libmysofa PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT /Brepro /INCREMENTAL:NO)
 """
 
 

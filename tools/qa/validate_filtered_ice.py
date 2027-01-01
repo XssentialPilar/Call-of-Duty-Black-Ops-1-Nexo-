@@ -1,6 +1,6 @@
 """Loopback UDP gateways with stable mappings and restricted inbound traffic.
 
-Exercise the normal room URL with a router lease or an address lookup, then
+Exercise only the retired local test URL with a router lease or an address lookup, then
 the optional reverse mode with two restricted peers. All sockets use loopback.
 """
 import argparse
@@ -152,7 +152,7 @@ def main():
         env = compiler_environment(work, None)
         for mode in ("MP", "SP"):
             env.update(BO1_N4_QA="1", NEXO_QA_LAN=mode)
-            binary = compile_fixture(work, args.sdk.resolve(), env, mode, filtered=True)
+            binary = compile_fixture(work, args.sdk.resolve(), env, mode, filtered=True, legacy_local=True)
             for lease in (True, False):
                 kind = "ice-shared-gaps-long" + ("" if lease else "-stun")
                 with SingleLink(lease) as gateways:

@@ -61,11 +61,8 @@ struct Sofa {
         const auto slash = exe.find_last_of(L"\\/");
         if (slash == std::wstring::npos) return false;
         exe.resize(slash+1);
-        for (auto name : {L"libmysofa.dll"}) {
-            module = LoadLibraryExW((exe+name).c_str(), nullptr,
-                                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-            if (module) break;
-        }
+        module = LoadLibraryExW((exe+L"libmysofa.dll").c_str(), nullptr,
+                                LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!module) return false;
         const Open open = std::bit_cast<Open>(GetProcAddress(module, "mysofa_open_data"));
         filter = std::bit_cast<Filter>(GetProcAddress(module, "mysofa_getfilter_float"));

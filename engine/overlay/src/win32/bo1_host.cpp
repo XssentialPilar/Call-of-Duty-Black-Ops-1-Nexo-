@@ -21,13 +21,18 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
     if (!SetCurrentDirectoryW(path)) return 1;
     wchar_t bink[MAX_PATH]{};
     if(_snwprintf_s(bink,MAX_PATH,_TRUNCATE,L"%s\\binkw32.dll",path)<0)return 1;
-    const bool mp=!std::strncmp(args,"--local-peer ",13);
+    // A test process may verify imports and ABI without entering the game.
+    // It follows the exact normal path, including all integrity checks.
+    const bool checkMP=!std::strcmp(args,"--verify-engine-mp");
+    const bool verify=checkMP || !std::strcmp(args,"--verify-engine-story");
+    if(verify && !GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0))return 4;
+    const bool mp=checkMP || !std::strncmp(args,"--local-peer ",13);
     // Put the local client's private imports next to its modules. The working
     // directory remains the game root for main, zone, video and localization.
     // The stable entry point may have a different name on disk.
     if (wcscat_s(path,L"\\NexoBO1")) return 1;
     NexoImages::VerifiedFiles verified;
-    if(!verified.open(path)){
+    if(!verified.open(path) || !verified.loadRuntime(path)){
         if(!GetEnvironmentVariableW(L"BO1_N4_QA",nullptr,0))
             MessageBoxW(nullptr,NexoStartup::recovery().integrity,L"NEXO BO1",MB_OK|MB_ICONERROR);
         return 5;
@@ -64,9 +69,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
     // hashed DLLs. Resolve this single dependency explicitly, instead of
     // trusting every DLL next to the executable for every engine import.
     NexoImages::PinnedPath video;
-    const DWORD flags=LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32;
-    HMODULE image=video.open(bink,false) && LoadLibraryExW(bink,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)
-        ? LoadLibraryExW(path,nullptr,flags) : nullptr;
+    HMODULE image=video.open(bink,false) &&
+        video.loaded(LoadLibraryExW(bink,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32))
+        ? LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32) : nullptr;
     using Entry=int (__cdecl *)(HINSTANCE,char*,int,const NexoLocale::Provider *);
     auto run=image ? reinterpret_cast<Entry>(GetProcAddress(image,"BO1_RunLocal")) : nullptr;
     using Version=unsigned (__cdecl *)();
@@ -76,7 +81,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int show)
             MessageBoxW(nullptr,NexoStartup::recovery().startup,L"NEXO BO1",MB_OK|MB_ICONERROR);
         return 3;
     }
-    const int result=run(instance,args,show,languages);
+    const int result=verify ? 0 : run(instance,args,show,languages);
     if(languages)languages->shutdown();
     return result;
 }

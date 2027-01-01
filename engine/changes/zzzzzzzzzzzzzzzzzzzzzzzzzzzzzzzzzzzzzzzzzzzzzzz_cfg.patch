@@ -1,0 +1,21 @@
+--- a/cmake/windows.cmake
++++ b/cmake/windows.cmake
+@@ -131,7 +131,7 @@
+ 
+     # /DYNAMICBASE:NO - Turning this off causes directx to crash "directx has encountered an unrecoverable error".
+     # /LARGEADDRESSAWARE - for convenience (4gb)
+-    target_link_options(${BIN_NAME} PRIVATE /machine:x86 /DYNAMICBASE:NO /LARGEADDRESSAWARE)
++    target_link_options(${BIN_NAME} PRIVATE /machine:x86 $<$<NOT:$<BOOL:${BO1_LOCAL_MODULES}>>:/DYNAMICBASE:NO> /LARGEADDRESSAWARE)
+ else()
+     if(OPENBLOPS_WIN_ARCH STREQUAL "ARM64")
+         set(OPENBLOPS_SSE_EMULATION ON)
+@@ -204,7 +204,8 @@
+     if(NOT KISAK_EXPERIMENTAL_SPLITSCREEN OR NOT OPENBLOPS_WIN_ARCH STREQUAL "x86")
+         message(FATAL_ERROR "The local modules require the x86 PC split-screen build")
+     endif()
+-    target_link_options(${BIN_NAME} PRIVATE /DYNAMICBASE /NXCOMPAT)
++    target_compile_options(${BIN_NAME} PRIVATE /GS /guard:cf)
++    target_link_options(${BIN_NAME} PRIVATE /DYNAMICBASE /NXCOMPAT /guard:cf /INCREMENTAL:NO)
+     if(KISAK_SP)
+         set(OPENBLOPS_PC_NAME BO1-Story)
+         add_executable(BO1Host WIN32 EXCLUDE_FROM_ALL "${SRC_DIR}/win32/bo1_host.cpp" "${SRC_DIR}/win32/bo1_host.rc")

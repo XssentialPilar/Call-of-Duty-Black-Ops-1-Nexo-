@@ -1,4 +1,4 @@
-"""Compare encrypted loopback sessions. Times include both clients and OS scheduling."""
+"""Compare encrypted LAN and legacy local-only ICE sessions. Times include both clients and OS scheduling."""
 import argparse
 import json
 from pathlib import Path
@@ -35,7 +35,7 @@ def main():
             qa.CLIENT = client
             build = work / version
             build.mkdir()
-            binaries[version] = qa.compile_fixture(build, a.sdk.resolve(), env, "MP")
+            binaries[version] = qa.compile_fixture(build, a.sdk.resolve(), env, "MP", legacy_local=True)
         if a.idle:
             deadline = time.monotonic() + 300
             while not a.idle.is_file():

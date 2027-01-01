@@ -1,5 +1,6 @@
 #include "../src/hook_x86/transport.h"
 #include <memory>
+#include <limits>
 #include <filesystem>
 #include <fstream>
 #include <cmath>
@@ -23,6 +24,8 @@ int wmain(int argc,wchar_t** argv){
     CHECK(start&&send&&stop);
     CHECK(!start(root.c_str(),ini.c_str(),0,sizeof(Captured)));
     Bridge* p=start(root.c_str(),ini.c_str(),Ring::version,sizeof(Captured));CHECK(p);
+    DWORD flags{};
+    CHECK(GetHandleInformation(p->mapping,&flags) && !(flags&HANDLE_FLAG_INHERIT));
     HANDLE child{};
     CHECK(DuplicateHandle(GetCurrentProcess(),p->child,GetCurrentProcess(),&child,0,FALSE,DUPLICATE_SAME_ACCESS));
     for(int i=0;i<500 && !p->ring->online.load();++i)Sleep(10);
@@ -34,8 +37,12 @@ int wmain(int argc,wchar_t** argv){
         m.aed={float(j*13%360)-180,float(j%90),5};
         for(unsigned f=0;f<480;++f)v[j].planes[0][f]=std::sin(float(f*(1+j%10))*.0130899694f);
     }
+    CHECK(!send(p,v.get(),128,480,-1.f));
+    CHECK(!send(p,v.get(),128,480,2.51f));
+    CHECK(!send(p,v.get(),128,480,std::numeric_limits<float>::quiet_NaN()));
+    CHECK(p->ring->head==0);
     for(unsigned i=0;i<100;++i){
-        CHECK(!send(p,v.get(),128,480,1.f));
+        CHECK(!send(p,v.get(),128,480,i?1.f:2.5f));
         for(int k=0;k<500&&p->ring->tail!=p->ring->head;++k)Sleep(1);
         CHECK(p->ring->tail==p->ring->head);
     }

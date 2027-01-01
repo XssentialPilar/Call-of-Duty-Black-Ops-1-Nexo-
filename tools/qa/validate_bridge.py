@@ -1,4 +1,4 @@
-"""One room invitation with a blackholed UDP path. Offline by default.
+"""Address-free invitation and optional UDP upgrade. Offline by default.
 
 Only a standalone filtered fixture can select the loopback WebSocket endpoint.
 The optional --live path uses two test clients and no saved player data.
@@ -18,7 +18,7 @@ import threading
 import time
 
 from validate_secure_lan import compiler_environment, compile_fixture, direct
-from validate_filtered_ice import SingleLink
+from validate_filtered_ice import Gateways
 
 
 def frame(body, opcode=1):
@@ -36,7 +36,7 @@ class Socket(socketserver.StreamRequestHandler):
             self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.request.settimeout(40)
             first = self.rfile.readline(200)
-            if not re.fullmatch(rb"GET /c/nx4[mz][a-f0-9]{32} HTTP/1.1\r\n", first):
+            if not re.fullmatch(rb"GET /c/nx6[a-f0-9]{32} HTTP/1.1\r\n", first):
                 raise ValueError("wrong endpoint")
             headers = {}
             for _ in range(40):
@@ -64,7 +64,7 @@ class Socket(socketserver.StreamRequestHandler):
                 self.server.clients[self.uid] = self
             # A notice and an unauthenticated envelope must not admit anyone.
             self.emit(b'{"type":"join","self":true,"uid":"fake"}')
-            for tag in (b'NX1.', b'NX4.'):
+            for tag in (b'NX4.', b'NX5.', b'NX6.'):
                 self.emit(b'{"uid":"fake","message":"' + tag + b'A' * 128 + b'"}')
             while True:
                 prefix = self.rfile.read(2)
@@ -107,7 +107,7 @@ class Socket(socketserver.StreamRequestHandler):
             _, recipient, body = body.split(b"\x1f", 2)
             recipient = recipient.decode("ascii")
         text = json.loads(body)
-        assert text.startswith("NX4.")
+        assert text.startswith("NX6.")
         raw = base64.b64decode(text[4:], validate=True)
         assert len(raw) <= 49152 and b"nexo://" not in raw and b"nexo-bo1-" not in raw
         assert b"Z" * 48 not in raw and b"A" * 48 not in raw
@@ -163,22 +163,31 @@ class Relay(socketserver.ThreadingTCPServer):
             raise RuntimeError(self.errors)
 
 
-class Assisted(SingleLink):
-    """The host cannot learn the guest's mapping via the initial checks."""
-    def __init__(self, lose):
-        super().__init__(False)
-        self.lose = lose
-
-    def lookup_side(self):
-        return 1
+class Assisted(Gateways):
+    """Forward authenticated clients' secondary ICE paths on loopback only."""
+    def __init__(self, lose=False, policy="preferred"):
+        super().__init__(0)
+        self.lose, self.policy = lose, policy
+        self.guests = 0
+        self.route_label = {
+            "preferred": "encrypted bridge then UDP",
+            "mixed": "one UDP and one private guest",
+        }.get(policy, "bridge only")
 
     def one_link(self, role):
         if role == "guest":
-            return {"NEXO_TEST_DISCOVERY_PORT": str(self.discovery.getsockname()[1])}
+            self.guests += 1
+        if self.policy == "mixed":
+            if role == "host":
+                return {"NEXO_TEST_MIXED": "1"}
+            return {"NEXO_TEST_DIRECT" if self.guests == 1 else "NEXO_TEST_OPTOUT": "1"}
+        if self.policy == "private-" + role:
+            return {"NEXO_TEST_OPTOUT": "1"}
         return {}
 
     def discard(self, src):
-        return self.lose and min(self.sent) >= 14
+        # Exercise loss only after both directions carried real game frames.
+        return self.lose and min(self.sent) >= 96
 
 
 def upgrade(binary, env, mode, lose):
@@ -187,69 +196,57 @@ def upgrade(binary, env, mode, lose):
                      NEXO_TEST_BRIDGE_PORT=str(relay.server_address[1]))
         if lose:
             local["NEXO_TEST_LOST"] = "1"
-        direct(binary, local, "ice-shared-long-stun", gateway=gateway)
-        assert gateway.lookups and gateway.dropped and min(gateway.sent) >= 14
-        print(f"PASS {mode} encrypted bridge to direct ICE, then mapping loss={lose}, "
-              f"direct packets={gateway.sent}, filtered={gateway.dropped}", flush=True)
+        result = direct(binary, local, "ice-shared-long-stun", gateway=gateway)
+        assert min(gateway.sent) >= 48 and relay.total == 2 and relay.messages
+        if lose:
+            assert gateway.dropped and min(gateway.sent) >= 96
+        print(f"PASS {mode} verified UDP upgrade, mapping loss={lose}, forwarded={gateway.sent}, "
+              f"accepted [initial, UDP, web] {result['guests'][0]['observed']}", flush=True)
 
 
 def check_direct(binary, env, mode, policy):
-    class Direct(SingleLink):
-        def one_link(self, role):
-            values = super().one_link(role)
-            if policy == "legacy" and role == "host":
-                values["NEXO_TEST_BRIDGE"] = ""
-            if policy == "optout" and role == "guest":
-                values["NEXO_TEST_OPTOUT"] = "1"
-            return values
-
     rejected = {
         "limited": b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\n",
         "redirect": b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /unexpected\r\n",
     }
-    with Relay(reject=rejected.get(policy)) as relay, Direct(False) as gateway, socket.socket() as unavailable:
+    with Relay(reject=rejected.get(policy)) as relay, Assisted(policy=policy) as gateway, socket.socket() as unavailable:
         unavailable.bind(("127.0.0.1", 0))
         port = unavailable.getsockname()[1] if policy == "offline" else relay.server_address[1]
-        local = dict(env, NEXO_TEST_BRIDGE="offline", NEXO_TEST_DIRECT="1", NEXO_TEST_BRIDGE_PORT=str(port))
-        direct(binary, local, "ice-shared-stun", gateway=gateway)
-        assert min(gateway.sent) >= 48 and gateway.lookups
-        if policy in rejected:
-            assert relay.total == 0 and relay.messages == 0 and relay.attempts >= 2
-            if policy == "limited":
-                assert relay.attempts == 2
+        local = dict(env, NEXO_TEST_BRIDGE="offline", NEXO_TEST_BRIDGE_PORT=str(port))
+        if policy in rejected or policy == "offline":
+            # No authenticated bootstrap means no invitation and no fallback
+            # to an older URL containing the host's network coordinates.
+            subprocess.run([str(binary), "bridge-unavailable"], env=local, check=True, timeout=10)
+            assert not relay.total and not relay.messages and not any(gateway.sent)
+            assert relay.attempts == int(policy in rejected)
         else:
-            assert relay.total == {"offline": 0, "legacy": 0, "optout": 1, "preferred": 2}[policy]
-        print(f"PASS {mode} direct connection, policy={policy}, bridge sockets={relay.total}", flush=True)
+            if policy == "preferred":
+                local["NEXO_TEST_DIRECT"] = "1"
+            direct(binary, local, "ice-shared-long-stun", gateway=gateway)
+            assert relay.total == 2 and relay.messages
+            if policy == "preferred":
+                assert min(gateway.sent) >= 48
+            else:
+                assert not any(gateway.endpoints) and not gateway.dropped
+        print(f"PASS {mode} policy={policy}, bridge sockets={relay.total}, forwarded={gateway.sent}", flush=True)
 
 
 def mixed(binary, env, mode):
-    """Same invitation, one reachable guest and one with both UDP directions blocked."""
-    class Mixed(SingleLink):
-        guests = 0
-        route_label = "direct ICE and encrypted bridge"
-
-        def one_link(self, role):
-            if role == "host":
-                return dict(super().one_link(role), NEXO_TEST_MIXED="1")
-            self.guests += 1
-            if self.guests == 1:
-                return dict(super().one_link(role), NEXO_TEST_DIRECT="1")
-            return {"NEXO_TEST_LOOPBACK_PORT": str(silent.getsockname()[1])}
-
-    with Relay() as relay, Mixed(False) as gateway, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:
-        silent.bind(("127.0.0.1", 0))
+    """One URL. The second guest independently selects bridge-only delivery."""
+    with Relay() as relay, Assisted(policy="mixed") as gateway:
         local = dict(env, NEXO_TEST_BRIDGE="offline", NEXO_TEST_BRIDGE_PORT=str(relay.server_address[1]))
-        direct(binary, local, "ice-shared-long-stun", 2, gateway=gateway)
-        silent.settimeout(1)
-        assert silent.recvfrom(65535)[1][0] == "127.0.0.1"
-        assert relay.total == 3 and gateway.guests == 2 and min(gateway.sent) >= 48 and gateway.lookups
-        print(f"PASS {mode} same host link, direct guest and bridged guest, 48 private echoes each", flush=True)
+        result = direct(binary, local, "ice-shared-long-stun", 2, gateway=gateway)
+        assert relay.total == 3 and gateway.guests == 2 and min(gateway.sent) >= 48
+        accepted = [client["observed"] for client in result["guests"]]
+        assert accepted[0][1] >= 24 and accepted[1] == [0, 0, 48]
+        print(f"PASS {mode} mixed routes, accepted [initial, UDP, web] {accepted}", flush=True)
 
 
 def run(binary, env, mode, relay=None, count=1):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:
         silent.bind(("127.0.0.1", 0))
         local = dict(env, NEXO_TEST_BRIDGE="offline" if relay else "live",
+                     NEXO_TEST_OPTOUT="1",
                      NEXO_TEST_LOOPBACK_PORT=str(silent.getsockname()[1]))
         for key in ["NEXO_TEST_MAPPED", "NEXO_TEST_LEASE_PORT", "NEXO_TEST_DISCOVERY_PORT",
                     "NEXO_TEST_BRIDGE_PORT"]:
@@ -260,8 +257,15 @@ def run(binary, env, mode, relay=None, count=1):
                 local["NEXO_TEST_RECONNECT"] = "1"
         result = direct(binary, local, "ice-shared-long-stun", count)
         print(f"{mode} first to last verified echo: {result['guests'][0]['echo_span_ms']} ms", flush=True)
-        silent.settimeout(1)
-        assert silent.recvfrom(65535)[1][0] == "127.0.0.1"
+        # Private users must not even create an ICE agent. The executable
+        # checks that directly, and the UDP gateway sees no connectivity probes.
+        silent.setblocking(False)
+        try:
+            silent.recvfrom(65535)
+        except BlockingIOError:
+            pass
+        else:
+            raise AssertionError("unexpected UDP datagram in private mode")
         if relay:
             assert relay.messages and relay.total >= count + 1
             if relay.interrupt:
@@ -280,7 +284,7 @@ def main():
     parser.add_argument("--soak", action="store_true", help="Offline active guest past link expiry and the idle threshold")
     parser.add_argument("--interrupt", action="store_true", help="Offline reconnect both PCs after changing the link")
     parser.add_argument("--upgrade", action="store_true", help="Offline UDP upgrade and loss of a working mapping")
-    parser.add_argument("--direct", action="store_true", help="Direct priority, unavailable service, legacy link, guest opt-out")
+    parser.add_argument("--direct", action="store_true", help="UDP priority, failed bootstrap and privacy on either peer")
     parser.add_argument("--mixed", action="store_true", help="One direct guest and one relayed guest in the same room")
     parser.add_argument("--mode", choices=["MP", "SP"])
     parser.add_argument("--reuse", type=Path, help="Directory of previously compiled standalone test fixtures")
@@ -289,21 +293,23 @@ def main():
         parser.error("Select only one scenario per invocation")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        env = compiler_environment(work, None)
-        env.pop("NEXO_TEST_SOAK", None)
-        if args.soak:
-            env["NEXO_TEST_SOAK"] = "1"
+        base = {k: v for k, v in compiler_environment(work, None).items() if not k.startswith("NEXO_TEST")}
         for mode in ([args.mode] if args.mode else ["MP", "SP"]):
-            env.update(BO1_N4_QA="1", NEXO_QA_LAN=mode)
+            env = dict(base, BO1_N4_QA="1", NEXO_QA_LAN=mode)
             binary = (args.reuse.resolve() / f"secure-{mode}.exe" if args.reuse else
                       compile_fixture(work, args.sdk.resolve(), env, mode, filtered=True))
             subprocess.run([str(binary), "bridge-packets"], env=env, check=True, timeout=15)
+            # Only after checking the production candidate rules, restrict
+            # auxiliary test ICE to 127.0.0.1. No TURN account is configured.
+            env.update(NEXO_TEST_UDP_PAIR="1", NEXO_TEST_TURN="bridge")
+            if args.soak:
+                env["NEXO_TEST_SOAK"] = "1"
             if args.live:
                 run(binary, env, mode)
             elif args.mixed:
                 mixed(binary, env, mode)
             elif args.direct:
-                for policy in ("preferred", "offline", "legacy", "optout", "limited", "redirect"):
+                for policy in ("preferred", "private-guest", "private-host", "offline", "limited", "redirect"):
                     check_direct(binary, env, mode, policy)
             elif args.upgrade:
                 for lose in (False, True):

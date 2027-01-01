@@ -24,11 +24,13 @@ std::atomic<bool> preferBridge{false},pinnedBridge{false};
 // Room kind 3 has no ICE section, not even a placeholder candidate. The
 // original format rejects both this kind and a candidate count of zero.
 // Reuse the room key, identifier and integrity check from the current URL.
-constexpr Byte bridgeKind=3;
+constexpr Byte bridgeKind=3,autoKind=4;
+std::atomic<unsigned> availableSeats{0};
+std::atomic<bool> closedToNew{false};
 constexpr unsigned bridgePayload=common+32;
-bool privateCode(Code &data,const Byte *id,const Secret &key,char (&out)[maxCode]){
+bool privateCode(Code &data,const Byte *id,const Secret &key,char (&out)[maxCode],bool privateOnly=true){
     auto *b=data.bytes;
-    b[0]=bridgeKind;b[1]=Byte(seats);b[2]=0;
+    b[0]=privateOnly?bridgeKind:autoKind;b[1]=Byte(seats);b[2]=0;
     std::memcpy(b+3,id,12);std::memcpy(b+common,key.data(),32);
     Secret tag{};Wipe clear{tag.data(),tag.size()};
     if(!hash(key,b,bridgePayload,tag))return false;
@@ -36,7 +38,7 @@ bool privateCode(Code &data,const Byte *id,const Secret &key,char (&out)[maxCode
     return linkText("room",b,bridgePayload+auth,out);
 }
 bool privateRoom(const Byte *b,unsigned n,Byte *id,Secret &key){
-    if(n!=bridgePayload+auth || b[0]!=bridgeKind || b[1]!=seats || b[2])return false;
+    if(n!=bridgePayload+auth || (b[0]!=bridgeKind && b[0]!=autoKind) || b[1]!=seats || b[2])return false;
     std::memcpy(id,b+3,12);std::memcpy(key.data(),b+common,32);
     Secret tag{};Wipe clear{tag.data(),tag.size()};
     if(!hash(key,b,bridgePayload,tag))return false;
@@ -77,6 +79,14 @@ struct Member {
     bool admitted=false,outgoing=false;
 };
 Member members[seats]{};
+// A per-invitation random peer nonce, authenticated by the binding and
+// DTLS Finished. Never use nicknames, hardware IDs or IPs for revocation.
+std::array<std::array<char,33>,seats> revoked{};
+unsigned revokedCount=0,revokedCursor=0;
+bool revokedSession(const char *id){
+    for(unsigned i=0;i<revokedCount;++i)if(!std::strcmp(id,revoked[i].data()))return true;
+    return false;
+}
 void hex(const Byte *b,char *out){
     static constexpr char digits[]="0123456789abcdef";
     for(unsigned i=0;i<16;++i){
@@ -119,6 +129,8 @@ struct Attributes {
     }
 };
 void stopSharedRoom(){
+    closedToNew=false;availableSeats=0;
+    SecureZeroMemory(revoked.data(),sizeof revoked);revokedCount=revokedCursor=0;
     shared.mapping.stop();
     bool waiting=reverseListener.exchange(false);
     const bool hosting=roomHost.exchange(false);
@@ -160,9 +172,14 @@ bool dial(const char *code,bool reverse,std::unique_ptr<LinkIce> &p,bool interne
     if(!parseLink(code,reverse?"guest":"room",saved.bytes,n))return reject(LinkIssue::Invalid);
     p=std::make_unique<LinkIce>();
     Secret root{};Wipe scrub{root.data(),root.size()};
-    p->relayOnly=saved.bytes[0]==bridgeKind;
+    p->bootstrap=saved.bytes[0]==bridgeKind || saved.bytes[0]==autoKind;
+#if !defined(NEXO_LOCAL_ROUTE_FIXTURE)
+    if(!p->bootstrap || reverse)return reject(LinkIssue::Privacy);
+#endif
+    p->relayOnly=saved.bytes[0]==bridgeKind || (p->bootstrap && bridgeOnly());
+    p->paths.eligible=p->bootstrap && !p->relayOnly;
     const char *addresses=nullptr;
-    if(p->relayOnly){
+    if(p->bootstrap){
         if(reverse || !internet)return reject(LinkIssue::Privacy);
         if(!privateRoom(saved.bytes,n,p->id,root))return reject(LinkIssue::Invalid);
     }else{
@@ -183,11 +200,14 @@ bool dial(const char *code,bool reverse,std::unique_ptr<LinkIce> &p,bool interne
         if(!reverseCaller(root,guest))return false;
     }else{
         if(!randomBytes(nonce.data(),unsigned(nonce.size())))return false;
+        // The guest may opt out independently. This bit is inside the
+        // encrypted hello and the binding, so it cannot be downgraded in transit.
+        if(p->bootstrap)nonce[0]=Byte((nonce[0]&0x7f)|(p->relayOnly?0x80:0));
         hex(nonce.data(),guest);
     }
     Attributes attr;
     if(!attr.make(root,guest,reverse))return false;
-    if(p->relayOnly){
+    if(p->bootstrap){
         p->secret=attr.binding;
         auto peer=std::make_unique<Bridge::Peer>();
         if(!peer->guest(p->id,root,p->secret,nonce))return reject(LinkIssue::BridgeUnavailable);
@@ -232,9 +252,11 @@ std::unique_ptr<LinkIce> answerKnock(const Knock &request,bool reverse,const cha
     if(!credentials.make(shared.secret,request.guest,reverse,request.host))return {};
     auto p=std::make_unique<LinkIce>();
     p->hosting=!reverse;p->secret=credentials.binding;p->epoch=shared.bridge.epoch;
-    if(pinnedBridge){
+    if(shared.listener && shared.listener->bootstrap){
         if(reverse || hints)return {};
-        p->relayOnly=true;p->started=true;p->checking=GetTickCount();
+        p->bootstrap=true;
+        p->relayOnly=pinnedBridge || request.guest[0]>='8';
+        p->paths.eligible=!p->relayOnly;p->started=true;p->checking=GetTickCount();
         return p;
     }
     p->paths.eligible=!reverse && shared.mode==AddressMode::Internet;
@@ -249,13 +271,15 @@ std::unique_ptr<LinkIce> answerKnock(const Knock &request,bool reverse,const cha
     return p;
 }
 void offerRoute(const Knock &request,int capacity){
-    int free=-1,used=0;
+    if(closedToNew || revokedSession(request.guest))return;
+    int free=-1,used=0,pendingCount=0;
     for(int i=1;i<seats;i++){
         if(!peers[i]){if(free==-1)free=i;continue;}
         if(!std::strcmp(members[i].id,request.guest))return;
+        if(!peers[i]->established)++pendingCount;
         ++used;
     }
-    if(free<0 || used>=capacity)return;
+    if(free<0 || used>=capacity || pendingCount>=4)return;
     auto p=answerKnock(request,false);
     if(!p)return;
     shared.received=true;
@@ -320,13 +344,19 @@ bool listenForLink(AddressMode mode,bool reverse){
     auto p=std::make_unique<LinkIce>();
     p->hosting=!reverse;
     p->relayOnly=preferBridge.load();
-    if(p->relayOnly){
+    p->bootstrap=!reverse && mode==AddressMode::Internet;
+#if defined(NEXO_LOCAL_ROUTE_FIXTURE)
+    p->bootstrap=p->relayOnly;
+#else
+    if(!p->bootstrap)return reject(LinkIssue::Privacy);
+#endif
+    if(p->bootstrap || p->relayOnly){
         if(reverse || mode!=AddressMode::Internet)return reject(LinkIssue::Privacy);
         // No libjuice agent, mux listener, router mapping or STUN in this mode.
         if(!randomBytes(shared.bridge.id,sizeof shared.bridge.id))return reject(LinkIssue::BridgeUnavailable);
         shared.bridge.owner.open(shared.bridge.id);
         if(!shared.bridge.owner.pipe){shared.bridge.close();return reject(LinkIssue::BridgeUnavailable);}
-        pinnedBridge=true;shared.mode=mode;shared.listener=std::move(p);
+        pinnedBridge=p->relayOnly;shared.mode=mode;shared.listener=std::move(p);
         roomHost=true;lastIssue=LinkIssue::None;
         return true;
     }
@@ -376,6 +406,7 @@ Routes routesInUse(){
         if(policy.enabled){
             if(!policy.healthy(policy.active,now))++result.checking;
             else if(policy.active==Paths::Web)++result.web;
+            else if(policy.active==Paths::Alternate && !paths.routeKnown)++result.checking;
             else if(policy.active==Paths::Alternate && policy.q[Paths::Alternate].turn)++result.turn;
             else ++result.direct;
         }else if(p->bridge && p->bridge->pipe->online && GetTickCount64()-p->bridge->last<5000 &&
@@ -421,7 +452,7 @@ bool roomUnavailable(){
 // routes on the same listener without disturbing admitted guests. Do not
 // silently rotate a valid URL on a timer or repeat a rejected port request.
 bool refreshRoomRoute(){
-    if(!sharedHost() || pinnedBridge || !shared.issued || shared.mode==AddressMode::Local)return false;
+    if(!sharedHost() || closedToNew || (shared.listener && shared.listener->bootstrap) || pinnedBridge || !shared.issued || shared.mode==AddressMode::Local)return false;
     const auto state=roomPort();
     const bool lost=state==PortState::Changed;
     if(!lost && !(shared.mode==AddressMode::Internet && shared.triedDiscovery && !shared.mapping.observed))
@@ -480,10 +511,12 @@ static bool prepareAddressLink(bool assisted,RoomPort::Endpoint4 &advertised,cha
 bool renewRoom(){
     if((!sharedHost() && !waitingForHost()) || !shared.listener)return false;
     const bool assisted=sharedHost() && shared.mode==AddressMode::Internet && shared.bridge.owner.pipe;
+    if(closedToNew)return false;
     const bool relayOnly=shared.listener->relayOnly;
+    const bool addressFree=shared.listener->bootstrap;
     RoomPort::Endpoint4 advertised{};
     char publicSdp[JUICE_MAX_SDP_STRING_LEN]{};Wipe clear{publicSdp,sizeof publicSdp};
-    if(relayOnly){
+    if(addressFree){
         if(!assisted || !shared.bridge.owner.pipe->online)return false;
     }else if(!prepareAddressLink(assisted,advertised,publicSdp))return false;
     Secret key{};Wipe scrub{key.data(),key.size()};
@@ -491,8 +524,8 @@ bool renewRoom(){
     char next[maxCode]{};Wipe purge{next,sizeof next};
     if(assisted)std::memcpy(id,shared.bridge.id,12);
     if(!randomBytes(key.data(),32) || (!assisted && !randomBytes(id,12)))return false;
-    if(relayOnly){
-        if(!privateCode(data,id,key,next))return false;
+    if(addressFree){
+        if(!privateCode(data,id,key,next,relayOnly))return false;
     }else if(!encode(publicSdp,true,id,key,data.bytes,n,shared.mode!=AddressMode::Local) ||
              !linkText(waitingForHost()?"guest":"room",data.bytes,n,next))return false;
     if(waitingForHost() && shared.hints[0]){
@@ -521,6 +554,43 @@ bool renewRoom(){
     }
     return true;
 }
+unsigned admissionCapacity(){return closedToNew?0:availableSeats.load();}
+bool roomLocked(){return sharedHost() && closedToNew;}
+void lockRoom(){
+    if(!sharedHost())return;
+    closedToNew=true;
+    gate.clear();
+    shared.erase();shared.forever=false;shared.issued=true;
+    std::lock_guard<std::mutex> lock(routes);
+    for(int i=1;i<seats;++i)if(peers[i] && !peers[i]->established){
+        const unsigned mask=~(1u<<i);
+        liveMask.fetch_and(mask);partyMask.fetch_and(mask);retiredMask.fetch_and(mask);
+        peers[i].reset();members[i]={};
+    }
+}
+bool unlockRoom(){
+    if(!roomLocked())return false;
+    closedToNew=false;
+    if(renewRoom())return true;
+    lockRoom();return false;
+}
+bool revoke(Endpoint ep,uint64_t instance){
+    if(!sharedHost() || !instance || !virtualPeer(ep.ip) || ep.port!=host.port)return false;
+    {
+        std::lock_guard<std::mutex> lock(routes);
+        auto *p=route(ep);
+        const int i=slot(ep.ip);
+        if(i<=0 || i>=seats || !p || !p->established || p->instance!=instance)return false;
+        strcpy_s(revoked[revokedCursor].data(),33,members[i].id);
+        revokedCursor=(revokedCursor+1)%seats;
+        if(revokedCount<seats)++revokedCount;
+        liveMask.fetch_and(~(1u<<i));partyMask.fetch_and(~(1u<<i));retiredMask.fetch_and(~(1u<<i));
+        peers[i].reset();members[i]={};
+    }
+    // Destroy the old admission secret. Reopening always creates a new one.
+    lockRoom();
+    return true;
+}
 bool setUnlimited(bool enabled){
     if(!sharedHost() || !shared.valid())return false;
     if(shared.forever && !enabled)shared.deadline=GetTickCount64()+60000;
@@ -534,7 +604,8 @@ unsigned remaining(){
 }
 const char *roomCode(){
     if(!sharedHost() && !waitingForHost())return nullptr;
-    if(pinnedBridge && (!shared.bridge.owner.pipe || !shared.bridge.owner.pipe->online))return nullptr;
+    if(closedToNew)return nullptr;
+    if(shared.listener && shared.listener->bootstrap && (!shared.bridge.owner.pipe || !shared.bridge.owner.pipe->online))return nullptr;
     if(roomPort()==PortState::Changed)return nullptr;
     if(!shared.issued && !renewRoom())return nullptr;
     return shared.valid()?shared.link:nullptr;
@@ -586,11 +657,15 @@ Contact inboundContact(){
     return checking?Contact::Checking:shared.received?Contact::Previous:Contact::Idle;
 }
 bool contactGuest(const char *link,int capacity){
+#ifndef NEXO_LOCAL_ROUTE_FIXTURE
+    return reject(LinkIssue::Privacy);
+#endif
     if(bridgeOnly())return reject(LinkIssue::Privacy);
     if(capacity<1)return reject(LinkIssue::Capacity);
     if(!sharedHost() || pending || shared.progress==Contact::Checking)return reject(LinkIssue::Busy);
     char code[maxCode]{};Wipe wipe{code,sizeof code};
     if(!normalize(link,code))return false;
+    if(closedToNew)return reject(LinkIssue::Privacy);
     int free=-1,used=0;
     std::lock_guard<std::mutex> guard(routes);
     for(int i=1;i<seats;++i){
@@ -612,6 +687,7 @@ void retire(Endpoint ep,uint64_t instance){
 }
 void service(int capacity){
     if(!sharedHost())return;
+    availableSeats=capacity>0?unsigned((std::min)(capacity,seats-1)):0;
     Knock batch[8]{};
     unsigned count=0;
     {
@@ -619,7 +695,7 @@ void service(int capacity){
         count=(std::min)(gate.size,8u);
         for(unsigned i=0;i<count;++i)batch[i]=gate.pop();
     }
-    const bool valid=shared.valid() && roomPort()!=PortState::Changed;
+    const bool valid=!closedToNew && shared.valid() && roomPort()!=PortState::Changed;
     if(!valid && shared.link[0])shared.erase();
     std::lock_guard<std::mutex> guard(routes);
     const unsigned retired=retiredMask.exchange(0);
@@ -627,7 +703,7 @@ void service(int capacity){
         auto &p=peers[i];
         if(!p)continue;
         const bool drop=retired&(1u<<i);
-        if(drop || (!members[i].admitted && ((!valid && !members[i].outgoing) ||
+        if(drop || (!valid && !p->established && !members[i].outgoing) || (!members[i].admitted && ((!valid && !members[i].outgoing) ||
            GetTickCount()-p->checking>=roomCheckMs)) ||
            (!p->established && (p->failed() || GetTickCount()-p->checking>120000))){
             if(i==shared.contact){shared.progress=Contact::Failed;shared.contact=-1;}

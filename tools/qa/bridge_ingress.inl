@@ -29,10 +29,10 @@ static void bridgeIngress(){
     Byte payload[]={1,2,3};
     assert(first.send(B::Record,payload,sizeof payload));
     std::string wire;
-    assert(server.batch(wire) && wire.rfind("\"NX4.",0)==0);
+    assert(server.batch(wire) && wire.rfind(std::string("\"")+NexoVersion::bridgeTag,0)==0);
     // Replay the same intact opaque body under the previous frame family.
     auto oldWire=wire;
-    oldWire.replace(1,4,"NX1.");
+    oldWire.replace(1,sizeof NexoVersion::bridgeTag-1,"NX4.");
     client.consume("{\"uid\":\"old\",\"message\":"+oldWire+"}");
     assert(client.in.empty() && client.hello.empty() && !client.incoming);
     client.consume("{\"uid\":\"u1\",\"uid\":\"u2\",\"message\":"+wire+"}");

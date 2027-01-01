@@ -12,10 +12,11 @@ Play **Call of Duty: Black Ops (2010)** with friends on one PC, across a local n
 | [LAN Party](#lan-party) on the same network | Up to 18 | Up to 4 | Create Match or Find Match |
 | [Online P2P](#online-p2p) with a private link | Up to 18 | Up to 4 | Host Match or Join by Link |
 
-**Updating?** Install **1.4.2 on every PC**. Create a new room and send a fresh invitation. Older LAN rooms and Online links are incompatible. [Back up your saves first](docs/install.md#updating-from-an-earlier-release).
+**Download and run the updated 1.4.2 installer on every PC**, even if you already have 1.4.2. Create a new room and send a fresh invitation. Earlier LAN rooms and Online links are incompatible. [Back up your saves first](docs/install.md#updating-from-an-earlier-release).
 
 ## New in 1.4.2
 
+- **Network and Campaign fixes.** LAN and Online now use DTLS 1.3. Hosts can lock the room in **F1** and the game checks incoming commands. You can open collected **Intel** in Campaign again.
 - **Installed maps appear as verification finishes.** The Zombies TV and Multiplayer lobby refresh while you browse. If a map disappears, the selector drops that entry and keeps the other playable maps.
 - **More PC folder layouts work.** NEXO checks shared archives in `main_shared` and map files in the active language folder when the usual files are absent. It also recognizes supported repacks with the same game data.
 - **Voice tracks have their own checks.** A partial DLC dub no longer hides a working base language. Your saved voice choice survives a temporary read error, even if you change the subtitles while it is unavailable.
@@ -52,13 +53,13 @@ Choose **Multiplayer → Local → LAN Party** or **LAN Party** on the Zombies T
 
 ## Online P2P
 
-Open **Play** in Multiplayer or **Online** in Zombies. Choose the same mode on every PC and leave **Connection** on **Automatic**. A private NEXO room works without a Plutonium account.
+Open **Play** in Multiplayer or **Online** in Zombies. Choose the same mode on every PC. A private NEXO room works without a Plutonium account.
 
 1. The host opens **Host Match → Create Lobby**. Press **F1 → Copy Room Link** and share the link privately.
 2. Each guest opens **Join by Link**, checks [More options → Player name](docs/play.md#join-a-room) and chooses **Paste Link**. Enter the password if prompted.
 3. Once a guest appears on the roster, the host can start. Guests select **Join Match**.
 
-NEXO checks each connection separately and can switch between direct P2P, [optional TURN](docs/play.md#optional-turn) and itty.ws. **F1** shows the routes in use. The invitation timer only controls admission. A direct connection can reveal your IP address to the other player. For **Bridge Only**, set **Settings → Player → Online Route** on both PCs before creating the room. This route requires the external bridge. [Privacy and service limits](docs/play.md#network-options-and-privacy) · [Connection help](docs/play.md#connection-status)
+Online uses itty.ws to admit guests. **Automatic** can switch to direct P2P or [optional TURN](docs/play.md#optional-turn) after authentication. Direct connections share your IP with the other endpoint. To keep your address private from other players, choose **Settings → Player → Online Route → Private Route Only** before hosting or joining. **F1** shows the active routes. [Privacy and service limits](docs/play.md#network-options-and-privacy) · [Connection help](docs/play.md#connection-status)
 
 ## More ways to play
 

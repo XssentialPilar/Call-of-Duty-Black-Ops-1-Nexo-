@@ -158,7 +158,7 @@
         std::memcpy(scope+5,id,12);
         if(!digest(scope,sizeof scope,channel))return {};
         auto pipe=std::make_shared<Pipe>(to);
-        pipe->path=zombies?L"/c/nx4z":L"/c/nx4m";
+        pipe->path=L"/c/nx6";
         constexpr wchar_t alphabet[]=L"0123456789abcdef";
         for(unsigned i=0;i<16;++i){
             pipe->path+=alphabet[channel[i]>>4];pipe->path+=alphabet[channel[i]&15];

@@ -2,6 +2,8 @@
 
 # Play across a local network
 
+> Download the updated 1.4.2 installer on every PC. Earlier 1.4.2 installations use an incompatible network protocol.
+
 Install **NEXO BO1 1.4.2 on every PC**. Choose the same mode on all machines and make sure each installation has the [selected map](play.md#dlc-maps). In Multiplayer use **Local → LAN Party**. In Zombies select **LAN Party** on the TV.
 
 [![Find Match in Multiplayer LAN Party](media/v141/lan-home.png)](gallery.md#lan-party)
@@ -41,18 +43,18 @@ Use the arrow keys or controller to move between keys. Choose **Keyboard languag
 
 **Find Match** filters out rooms running a different [network release](../engine/overlay/src/client/bo1_network_version.h). **Join by IP** skips discovery and still requires an exact release and mode match. A version mismatch can appear as a missing room or a host that does not respond.
 
-Local discovery uses IPv4 multicast on `239.255.42.53`, UDP port `47743`. The room label, version, map, mode, occupancy and game port are visible on the LAN. **Unlisted** hides the announcement. Anyone on the same subnet who knows the address can still request access. Use a unique password to restrict entry. Open rooms provide no identity guarantee, and a shared password only proves knowledge of that secret.
+Local discovery uses IPv4 multicast on `239.255.42.55`, UDP port `47745`. The room label, version, map, mode, occupancy and game port are visible on the LAN. **Unlisted** hides the announcement. Anyone on the same subnet who knows the address can still request access. Use a unique password to restrict entry. Open rooms provide no identity guarantee, and a shared password only proves knowledge of that secret.
 
 Each guest establishes a separate encrypted connection to the host, who processes the game data. Player aliases, Multiplayer playercards and gameplay travel over that channel. Network addresses, packet sizes and timing remain visible.
 
 <details>
 <summary>LAN protocol and limits in 1.4.2</summary>
 
-The [LAN protocol](../engine/overlay/src/client/bo1_lan_protocol.h) checks release `0x01040200` in the 89-byte discovery announcement, the 120-byte `T5P1NXD4` handshake and every 509-byte room message. A roster reply contains a 20-byte header, the 89-byte announcement, 18 slots of 22 bytes each and the 4-byte release. Zombies uses at most four slots. Unused slots contain zeroes.
+The [LAN protocol](../engine/overlay/src/client/bo1_lan_protocol.h) checks release `0x01040208` in the 89-byte discovery announcement, the 120-byte `T5P1NXD6` handshake and every 509-byte room message. A roster reply contains a 20-byte header, the 89-byte announcement, 18 slots of 22 bytes each and the 4-byte release. Zombies uses at most four slots. Unused slots contain zeroes.
 
-After J-PAKE and HKDF-SHA384 derive a per-connection key, the [DTLS adapter](../engine/overlay/src/client/bo1_dtls.cpp) requires DTLS 1.2 with [`TLS_PSK_WITH_AES_256_GCM_SHA384` (`0x00A9`)](https://www.rfc-editor.org/rfc/rfc5487.html#section-2). A failed negotiation stops the join. There is no plaintext fallback.
+After J-PAKE and HKDF-SHA384 derive a per-connection key, the [DTLS adapter](../engine/overlay/src/client/bo1_dtls.cpp) requires [DTLS 1.3](https://www.rfc-editor.org/rfc/rfc9147.html) with ephemeral X25519 and `TLS_CHACHA20_POLY1305_SHA256`. A failed negotiation stops the join.
 
-The initial LAN offer has a six-second deadline. Key exchange and DTLS share a separate 15-second deadline. The host allows six pending negotiations, up to three from one IP. The initial roster request can take up to 1.6 seconds. The roster refreshes every second and expires after 5.5 seconds. Established channels expire after more than 120 seconds of inactivity. Active matches have no session timer in this transport.
+The initial LAN offer has a six-second deadline. Key exchange and DTLS share a separate 15-second deadline. The host allows up to four pending negotiations, up to three from one IP. The initial roster request can take up to 1.6 seconds. The roster refreshes every second and expires after 5.5 seconds. Established channels expire after more than 120 seconds of inactivity. Active matches have no session timer in this transport.
 
 [Full LAN protocol notes in Spanish](seguridad-lan.md) · [Release compatibility tests](../tools/tests/lan_version.cpp)
 

@@ -20,7 +20,8 @@ def prepare(folder):
     run("git", "fetch", "--depth=1", ORIGIN, BASE, cwd=src)
     run("git", "checkout", "-q", "--detach", BASE, cwd=src)
     for patch in sorted((PROJECT / "engine" / "changes").glob("*.patch")):
-        run("git", "apply", "--whitespace=nowarn", patch, cwd=src)
+        # Some upstream sources have committed CRLF context and our patches use LF.
+        run("git", "apply", "--ignore-space-change", "--whitespace=nowarn", patch, cwd=src)
     shutil.copytree(PROJECT / "engine" / "overlay", src, dirs_exist_ok=True)
     return src
 
@@ -99,7 +100,7 @@ if __name__ == "__main__":
     if path.is_relative_to(PROJECT) or str(path).startswith("\\\\"):
         sys.exit("Choose a short, local output path outside the checkout.")
     if not args.resume:
-        if path.exists() and any(f.name != "dtls" or not f.is_dir() for f in path.iterdir()):
+        if path.exists() and any(f.name not in ("dtls", "wolf") or not f.is_dir() for f in path.iterdir()):
             sys.exit("Output directory is not empty. Use a new directory or --resume.")
         prepare(path)
     if not args.prepare_only:

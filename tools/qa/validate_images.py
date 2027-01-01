@@ -7,10 +7,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import pefile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import private_images
+import verify_pe
 
 
 def verify_recovery(host):
@@ -28,17 +28,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("payload", type=Path)
     p.add_argument("--native-audio-only", action="store_true")
+    p.add_argument("--game-directory", type=Path,
+                   help="Use the installed binkw32.dll in the temporary module load test")
     a = p.parse_args()
     audio = () if a.native_audio_only else private_images.SPATIAL
     host = a.payload / "BlackOps.exe"
     source = a.payload / "NexoBO1"
     private_images.verify(host, source, native_audio_only=a.native_audio_only)
     verify_recovery(host)
-    with pefile.PE(str(host), fast_load=True) as pe:
-        flags = pe.OPTIONAL_HEADER.DllCharacteristics
-        if flags & 0x4140 != 0x4140:
-            raise SystemExit("Expected CFG, NX and dynamic base")
-    print("PASS launcher CFG, NX, ASLR and embedded image binding")
+    verify_pe.verify(host, source, native_audio_only=a.native_audio_only)
+    print("PASS embedded image binding")
     # A previous release accidentally mixed into a user's folder must stop
     # before loading the engine. Only disposable files are used here.
     with tempfile.TemporaryDirectory(prefix="nexo-image-check-") as td:
@@ -129,6 +128,15 @@ def main():
         print("PASS optional provider identity and pack integrity")
         private_images.verify(exe, module, native_audio_only=a.native_audio_only)
         print("PASS 24 isolated incomplete-installation checks and restored binding")
+        if a.game_directory:
+            shutil.copyfile(a.game_directory / "binkw32.dll", folder / "binkw32.dll")
+            for mode in ("story", "mp"):
+                rc = subprocess.run([exe, "--verify-engine-" + mode], cwd=folder,
+                                    env={**os.environ, "BO1_N4_QA": "1"}, timeout=30,
+                                    creationflags=subprocess.CREATE_NO_WINDOW).returncode
+                if rc != 0:
+                    raise SystemExit(f"{mode} module load/ABI verification failed ({rc})")
+                print(f"PASS {mode} engine imports and ABI with retail video DLL")
 
 
 if __name__ == "__main__":

@@ -159,16 +159,15 @@ public:
         return true;
     }
 
-    // Pass an empty ID. Only success transfers the volatile PSK to the caller.
-    // Keep it through DTLS teardown, then call psa_destroy_key(). Wait for
-    // DTLS Finished before treating the session key as confirmed.
-    bool finish(mbedtls_svc_key_id_t &id, const unsigned char *binding, size_t length)
+    // Only the session-specific external PSK crosses the provider boundary.
+    // The PAKE shared key stays in PSA. The transport erases the PSK at Finished.
+    bool finish(unsigned char (&key)[32], const unsigned char *binding, size_t length)
     {
-        if (current != 3 || !binding || !length || !mbedtls_svc_key_id_is_null(id))
+        if (current != 3 || !binding || !length)
             return false;
         static constexpr auto &info = NexoVersion::kdf;
         constexpr psa_algorithm_t hkdf = PSA_ALG_HKDF(PSA_ALG_SHA_384);
-        ScopedKey shared, psk;
+        ScopedKey shared;
         Derivation kdf;
         psa_key_attributes_t attrs = psa_key_attributes_init();
         psa_set_key_type(&attrs, PSA_KEY_TYPE_DERIVE);
@@ -185,14 +184,7 @@ public:
             psa_key_derivation_input_bytes(&kdf.op, PSA_KEY_DERIVATION_INPUT_INFO,
                                            info, sizeof(info) - 1) != PSA_SUCCESS)
             return false;
-        psa_set_key_bits(&attrs, 256);
-        psa_set_key_algorithm(&attrs, PSA_ALG_TLS12_PSK_TO_MS(PSA_ALG_SHA_384));
-        if (psa_key_derivation_output_key(&attrs, &kdf.op, &psk.id) != PSA_SUCCESS ||
-            mbedtls_svc_key_id_is_null(psk.id))
-            return false;
-        id = psk.id;
-        psk.id = MBEDTLS_SVC_KEY_ID_INIT;
-        return true;
+        return psa_key_derivation_output_bytes(&kdf.op, key, sizeof key) == PSA_SUCCESS;
     }
 };
 

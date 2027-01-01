@@ -8,6 +8,13 @@ constexpr Byte checkMagic[8]={'N','X','P','A','T','H',2,0};
 bool isCheck(const Byte *plain,unsigned n){
     return n==Paths::plainSize && !std::memcmp(plain,checkMagic,sizeof checkMagic);
 }
+bool LinkIce::flush(uint32_t now){
+    if(paced.empty())return true;
+    if(!paths.leg || !paths.leg->connected()){paced.clear();return false;}
+    return paced.drain(upload,now,[&](const Byte *wire,unsigned n){
+        return juice_send(paths.leg->agent,reinterpret_cast<const char*>(wire),n)==JUICE_ERR_SUCCESS;
+    });
+}
 bool LinkIce::sendOn(Path path,const Byte *data,unsigned length,uint32_t sequence,bool control){
     if(relayOnly && path!=Paths::Web)return false;
     if(path==Paths::Web){
@@ -22,17 +29,25 @@ bool LinkIce::sendOn(Path path,const Byte *data,unsigned length,uint32_t sequenc
             std::memcpy(packet+3,data,length);
             return juice_send(out,reinterpret_cast<const char*>(packet),sizeof packet)==JUICE_ERR_SUCCESS;
         }
+        const bool pace=localHost && path==Paths::Alternate && established && Dtls::isProtected(data,length);
+        const uint32_t now=pace?uint32_t(Bridge::clockMs()):0;
+        // Reserve the entire record before enqueueing any fragment. On
+        // congestion the caller can still choose the established backup.
+        if(pace && (!flush(now) || !paced.fits((length+fragment-1)/fragment)))return false;
         Byte frame[header+fragment]={0x90,'N',1,0,Byte(length>>8),Byte(length)};
         putRoomInt(frame+6,sequence);
         for(unsigned i=0;i<length;i+=fragment){
             const auto size=(std::min)(length-i,fragment);
             frame[3]=Byte(i/fragment);
             std::memcpy(frame+header,data+i,size);
-            if(juice_send(out,reinterpret_cast<const char*>(frame),header+size)!=JUICE_ERR_SUCCESS)return false;
+            if(pace){
+                if(!paced.push(now,frame,header+size))return false;
+            }else if(juice_send(out,reinterpret_cast<const char*>(frame),header+size)!=JUICE_ERR_SUCCESS)return false;
         }
+        if(pace && !flush(now))return false;
     }
-    if(!control && paths.created && length>=13 && data[0]==23)
-        paths.policy.q[path].sent(getRoomInt(data+7),Bridge::clockMs());
+    if(!control && paths.created && length>=13 && Dtls::isProtected(data,length))
+        paths.policy.q[path].sent(getRoomInt(data+length-4),Bridge::clockMs());
     return true;
 }
 bool LinkIce::transmit(const Byte *data,unsigned length){
@@ -49,7 +64,7 @@ bool LinkIce::transmit(const Byte *data,unsigned length){
     if(backup!=Paths::None)rescue(now);
     if(sendOn(policy.active,data,length,seq,false)){
         if(backup!=Paths::None)sendOn(backup,data,length,seq,false);
-        else if(length>=13 && length<=sizeof paths.recent[0].wire && data[0]==23){
+        else if(length>=13 && length<=sizeof paths.recent[0].wire && Dtls::isProtected(data,length)){
             auto &r=paths.recent[(paths.head+paths.used)%std::size(paths.recent)];
             if(paths.used==std::size(paths.recent))paths.head=(paths.head+1)%std::size(paths.recent);
             else ++paths.used;
@@ -92,6 +107,7 @@ void LinkIce::startLeg(Time now,unsigned number){
     if(paths.policy.active==Paths::Alternate)return;
     paths.attempt=now+12000;
     paths.generation=number;
+    paced.clear();paths.routeKnown=false;
     Turn::Leg::stop(paths.leg);
     paths.policy.q[Paths::Alternate]={};
     paths.policy.available[Paths::Alternate]=false;
@@ -100,8 +116,9 @@ void LinkIce::startLeg(Time now,unsigned number){
     paths.leg->deliver=[](void *p,const Byte *data,size_t n){
         static_cast<LinkIce*>(p)->packet(data,n,Paths::Alternate);
     };
-    if(!paths.leg->start(hosting,paths.key,number,paths.account.get()))
+    if(!paths.leg->start(hosting,paths.key,number,paths.account.get())){
         Turn::Leg::stop(paths.leg);
+    }
     paths.inspect=0;
 }
 // Versioned, fixed size, encrypted with the current J-PAKE/DTLS association.
@@ -169,6 +186,7 @@ bool LinkIce::readSignal(Path path,const Byte *plain,Time arrived,Time now,Dtls 
     return plain[8]==2;
 }
 void LinkIce::updatePaths(Time now,Dtls &tls){
+    if(!paced.empty())flush(uint32_t(now));
     if(relayOnly || !paths.created || now<paths.next)return;
     auto &policy=paths.policy;
     if(paths.next && now-paths.next>=230)policy.resume(now);
@@ -193,7 +211,7 @@ void LinkIce::updatePaths(Time now,Dtls &tls){
         }
     }
     if(alternate && leg && now>=paths.inspect){
-        policy.q[Paths::Alternate].turn=leg->usesTurn();
+        policy.q[Paths::Alternate].turn=leg->usesTurn(&paths.routeKnown);
         paths.inspect=now+1500;
     }
     for(unsigned i=0;i<Paths::count;++i){
@@ -203,7 +221,7 @@ void LinkIce::updatePaths(Time now,Dtls &tls){
         if(on!=policy.available[i]){
             policy.available[i]=on;
             s={};
-            if(on && path==Paths::Alternate){s.turn=leg->usesTurn();paths.inspect=now+1500;}
+            if(on && path==Paths::Alternate){s.turn=leg->usesTurn(&paths.routeKnown);paths.inspect=now+1500;}
         }
         if(!on)continue;
         s.expire(now);
@@ -260,9 +278,9 @@ Delivery verifiedRecord(Endpoint remote,const Byte *wire,unsigned size,const Byt
         }
         if(age>1000)return fallback;
         if(signal)return p->readSignal(rx.path,plain,rx.received,now,tls)?Delivery::Heartbeat:Delivery::Discard;
-        else if(size>=13 && wire[0]==23){
+        else if(size>=13 && Dtls::isProtected(wire,size)){
             auto &s=p->paths.policy.q[rx.path];
-            s.received(getRoomInt(wire+7),rx.received);
+            s.received(getRoomInt(wire+size-4),rx.received);
         }
     }
     return fallback;

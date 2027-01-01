@@ -29,9 +29,9 @@ namespace {
 using Bytes=unsigned char;
 using Key=std::array<Bytes,32>;
 using Salt=std::array<Bytes,16>;
-constexpr size_t maxPassword=1024*1024, maxPlain=16384, maxHandshake=1472;
+constexpr size_t maxPassword=1024*1024, maxPlain=Dtls::maxPayload, maxHandshake=Dtls::handshakeMtu;
 constexpr unsigned offerTimeout=6000, handshakeTimeout=15000, idleTimeout=120000;
-constexpr unsigned maxPending=6, maxPeers=limit(false)+maxPending;
+constexpr unsigned maxPending=4, maxPeers=limit(false)+maxPending;
 constexpr unsigned cookiePeriod=30000;
 // A legacy client consumes T5P1 controls without interpreting them as game
 // traffic. All discovery messages have the same size, even on open hosts.
@@ -53,7 +53,7 @@ bool emptyBytes(const Bytes *p,size_t n){
     return true;
 }
 bool rawSend(Endpoint dest,const Bytes *p,size_t n,uint64_t generation){
-    if(!ip_socket || ip_socket==INVALID_SOCKET || !n || n>maxPlain+37)return false;
+    if(!ip_socket || ip_socket==INVALID_SOCKET || !n || n>Dtls::maxDatagram)return false;
     if(virtualPeer(dest.ip))return generation && Ice::send(dest,p,n,generation);
     sockaddr_in addr{};
     addr.sin_family=AF_INET;
@@ -144,9 +144,7 @@ struct Direction {
         // Count only application records. Handshake retries and alerts are
         // separate DTLS messages, never engine packets.
         if(!decoded && n>=13 && p[0]>=20 && p[0]<23 && p[1]==0xfe)return;
-        if(n<=37 || n>maxPlain+37 || p[0]!=23 || p[1]!=0xfe || p[2]!=0xfd ||
-           !(p[3] || p[4]) || size_t(p[11])*256+p[12]!=n-13 ||
-           (decoded && decoded+37!=n))++bad;
+        if(!Dtls::isProtected(p,n) || (decoded && Dtls::wireSize(decoded)!=n))++bad;
         ++records;
         wire+=n;
         wirePeak=(std::max)(wirePeak,n);
@@ -261,6 +259,7 @@ void CALLBACK handshake(PTP_CALLBACK_INSTANCE,void *arg){
     --workers;
 }
 std::mutex guard;
+std::atomic<unsigned> seatLimit{seats-1};
 std::atomic<SecureState> state{SecureState::Off};
 std::atomic<const char*> reason{""};
 bool server=false,protectedHost=false;
@@ -472,7 +471,8 @@ bool createPeer(Endpoint remote,DWORD now,const Hello &offer,uint64_t generation
     }
     // Leave pending slots for other addresses. Established players never
     // consume this allowance. Each online route has its own virtual ID.
-    if(!empty || count>=unsigned(seats)+maxPending || pending>=maxPending || fromIp>=3)return false;
+    const unsigned capacity=server?(Ice::sharedHost()?Ice::admissionCapacity():seatLimit.load()):1u;
+    if(!empty || count>=capacity || pending>=maxPending || fromIp>=3)return false;
     auto p=std::make_shared<Peer>();
     p->remote=remote;p->server=server;p->key=key;p->generation=generation;
     if(generation && !Ice::bindKey(remote,p->key.data(),p->key.size(),generation))return false;
@@ -624,13 +624,13 @@ void progress(std::shared_ptr<Peer> &slot,DWORD now){
         return;
     }
     if(now-p.created>=(!server && Ice::sharedGuest()?Ice::roomCheckMs:handshakeTimeout)){
-        if(server)slot.reset();
+        if(server){Ice::retire(p.remote,p.generation);releasePeer(slot);}
         else fail(protectedHost?"Check the password or network connection.":"Secure connection timed out.");
         return;
     }
     if(p.busy.load(std::memory_order_acquire))return;
     if(p.failed){
-        if(server)slot.reset();
+        if(server){Ice::retire(p.remote,p.generation);releasePeer(slot);}
         else fail(protectedHost?"Check the password or network connection.":"Unable to establish secure connection.");
         return;
     }
@@ -778,6 +778,23 @@ bool secureReady(Endpoint remote){
     std::lock_guard<std::mutex> lock(guard);
     auto *p=lookup(remote);
     return secureState()==SecureState::Ready && p && (*p)->direct && !(*p)->failed && (*p)->current();
+}
+void secureLimit(unsigned capacity){seatLimit.store((std::min)(capacity,unsigned(seats-1)));}
+bool kickOnline(Endpoint remote,uint64_t instance){
+    std::lock_guard<std::mutex> lock(guard);
+    if(!instance || !server || !Lobby::host() || !Ice::sharedHost() ||
+       !virtualPeer(remote.ip) || secureState()!=SecureState::Ready)return false;
+    auto *slot=lookup(remote);
+    if(!slot || (*slot)->generation!=instance || !(*slot)->direct || !(*slot)->current())return false;
+    // Notice is best-effort. Revocation must succeed even on a failed path.
+    if(!(*slot)->failed){
+        const auto end=roomMessage(RoomType::Ended,1,zombies);
+        (*slot)->tls->write(end.data(),end.size());
+    }
+    if(!Ice::revoke(remote,instance))return false;
+    releasePeer(*slot);
+    for(auto &v:Lobby::visitors)if(v.endpoint==remote)v={};
+    return true;
 }
 void secureStop(bool keepRoute){
     std::lock_guard<std::mutex> lock(guard);
@@ -927,15 +944,14 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
     if(!data || length<=0 || length>capacity)return 0;
     const bool meta=length==int(Hello{}.size()) && !std::memcmp(data,NexoVersion::hello,8);
     const bool exchange=Dtls::isExchange(data,size_t(length));
-    const bool record=length>=13 && data[0]>=20 && data[0]<=23 &&
-        data[1]==0xfe && (data[2]==0xfd || data[2]==0xff);
+    const bool record=Dtls::isRecord(data,size_t(length));
     if(!secureActive()){
         if(virtualPeer(from.ip))return 0;
         // Discard late handshakes and room queries after leaving a session.
-        if(meta || exchange || record || (length>=6 && !std::memcmp(data,"T5P1NX",6)))return 0;
+        if(meta || exchange || record || (length>=3 && data[0]>=20 && data[0]<=25 && data[1]==0xfe) || (length>=6 && !std::memcmp(data,"T5P1NX",6)))return 0;
         return length;
     }
-    if((!record && !exchange && !meta) || size_t(length)>maxPlain+37 || !from.port ||
+    if((!record && !exchange && !meta) || size_t(length)>Dtls::maxDatagram || !from.port ||
        from.port>65535 || !nearby(from.ip))return 0;
     std::lock_guard<std::mutex> lock(guard);
     const DWORD now=GetTickCount();
@@ -991,10 +1007,23 @@ int secureReceive(Endpoint from,Bytes *data,int length,int capacity){
         }
         return 0;
     }
-    if(p.failed || exchange || !p.traffic.established(now,uint32_t(length)))return 0;
+    if(p.failed || exchange)return 0;
+    thread_local Bytes plain[maxPlain];
+    // A lost Finished or acknowledgement can trigger a flight retry.
+    // Keep these retries on the negotiation budget, outside the game path.
+    if(!Dtls::isProtected(data,size_t(length))){
+        if(length<=int(maxHandshake) && p.traffic.pending(now)){
+            // ssl_read processes retransmissions only with a real output
+            // buffer. Never dispatch a payload attached to an old flight.
+            const int discarded=p.tls->step(data,size_t(length),plain,sizeof plain);
+            if(discarded>0)SecureZeroMemory(plain,size_t(discarded));
+            p.failed=discarded<0 || p.tls->failed();
+        }
+        return 0;
+    }
+    if(!p.tls->hasCid(data,size_t(length)) || !p.traffic.established(now,uint32_t(length)))return 0;
     // Each TLS object has one owner at a time. The fast path never queues
     // gameplay packets onto worker threads, and never returns wire bytes.
-    thread_local Bytes plain[maxPlain];
     const int n=p.tls->step(data,size_t(length),plain,(std::min)(maxPlain,size_t(capacity)));
     if(n<0 || p.tls->failed()){p.failed=true;return 0;}
     if(n<=0 || n>capacity || size_t(n)>maxPlain)return 0;

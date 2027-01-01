@@ -2,13 +2,14 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include "bo1_dtls.h"
 
 // Per association, all times are monotonic milliseconds. No system clock,
 // display refresh rate, wall-clock synchronization or transport RTT guesses.
 namespace NexoLan::Ice::Paths {
 enum Path : unsigned { Primary, Alternate, Web, None };
 constexpr unsigned count=3;
-constexpr unsigned plainSize=48,wireSize=plainSize+37;
+constexpr unsigned plainSize=48,wireSize=Dtls::wireSize(plainSize);
 using Time=std::uint64_t;
 using ID=std::uint32_t;
 inline unsigned clamp(unsigned value,unsigned low,unsigned high){
@@ -32,6 +33,7 @@ struct Quality {
     std::array<Sample,64> checks{};
     std::array<Sample,256> records{};
     std::array<unsigned,5> recent{};
+    unsigned nextRecord=0;
     unsigned slot=0,observations=0,previousRtt=0;
     Time next=0,replyDue=0,last=0,delivery=0,first=0,lastData=0,lastPing=0;
     Time firstExpiry=0;
@@ -43,7 +45,10 @@ struct Quality {
         return id && (!prior || (id!=prior && ID(id-prior)<=0x7fffffffu));
     }
     void received(ID id,Time stamp){
-        if(newer(id,lastReceived)){
+        // DTLS 1.3 hides sequence numbers. Echo the last four bytes of
+        // the authenticated record tag as an opaque receipt. Only local
+        // arrival times can order receipts. They never grant access.
+        if(id && stamp>=lastData){
             lastReceived=id;
             lastData=stamp;
         }
@@ -123,15 +128,23 @@ struct Quality {
         misses=0;loss=(7*loss)/8;last=now;
         return true;
     }
-    void sent(ID id,Time now){if(id)records[id%records.size()]={id,now,budget()};}
-    // Only an authenticated peer echoing the number of a recent record we
-    // actually sent on this path can vouch for delivery. Reject stale echoes.
+    void sent(ID id,Time now){
+        if(id)records[nextRecord++%records.size()]={id,now,budget()};
+    }
     void ack(ID id,Time now){
-        auto &s=records[id%records.size()];
-        if(!id || s.id!=id || now<s.stamp || now-s.stamp>s.deadline)return;
-        // A delayed echo over the backup cannot extend the life of a dead
-        // route beyond the time at which the packet actually left this PC.
-        delivery=(std::max)(delivery,s.stamp);s={};misses=0;
+        if(!id)return;
+        // Receipts are random. Indexing by low bits would overwrite other
+        // live samples. This bounded walk runs on path checks only.
+        for(unsigned i=0;i<records.size();++i){
+            auto &s=records[(nextRecord-1-i)%records.size()];
+            if(!s.id || s.id!=id)continue;
+            if(now>=s.stamp && now-s.stamp<=s.deadline && s.stamp>delivery){
+                delivery=s.stamp;
+                misses=0;
+            }
+            s={};
+            return;
+        }
     }
     bool warm(Time now,Path path)const{
         const unsigned grace=path==Web?3100:1150;

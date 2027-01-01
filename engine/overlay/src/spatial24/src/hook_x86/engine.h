@@ -37,7 +37,7 @@ struct Engine {
             wchar_t status[2]{};
             if(GetEnvironmentVariableW(L"NEXO_VERIFIED_AUDIO",status,2)!=1 || status[0]!=L'1')return false;
             lib=LoadLibraryExW((root+L"\\bo1_audio_hook_x86.dll").c_str(),nullptr,
-                              LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+                              LOAD_LIBRARY_SEARCH_SYSTEM32);
             if(!lib)return false;
             auto start=reinterpret_cast<Open>(GetProcAddress(lib,"openStream"));
             send=reinterpret_cast<decltype(send)>(GetProcAddress(lib,"sendStream"));
@@ -69,7 +69,7 @@ struct Engine {
         params[idx].send({});rate[idx]=hz;format[idx]=fmt;
     }
     void update(unsigned idx,Meta& m,bool direct) noexcept {
-        if(idx>=capacity || !enabled)return;
+        if(idx>=capacity || !enabled || !m.channels || m.channels>2 || m.bus>LFE_DIRECT)return;
         m.format=format[idx];m.sourceHz=rate[idx];
         Control c{};c.m=m;c.dialogue=direct;
         if(local)for(unsigned a=0;a<m.channels;++a){

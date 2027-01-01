@@ -1,4 +1,8 @@
-"""Prepare the verified Mbed TLS 4.1.2 Win32 Release /MD SDK in OUTPUT/dtls/install."""
+"""Prepare wolfSSL for DTLS 1.3 and TF-PSA for PAKE and HKDF (Win32 /MD)."""
+if __package__:
+    from . import prepare_wolfssl
+else:
+    import prepare_wolfssl
 import argparse
 import hashlib
 import re
@@ -36,7 +40,7 @@ NOTICES = {
     "p256-m.md": "9708f7be7a7775254eacf8d7b3b2961e0905d203bda67c8be95e61c471664e39",
 }
 OPTIONS = [
-    "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
+    "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW", "-DCMAKE_C_FLAGS=/GS /guard:cf",
     "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL",
     "-DMSVC_STATIC_RUNTIME=OFF", "-DGEN_FILES=OFF",
     "-DUSE_STATIC_MBEDTLS_LIBRARY=ON", "-DUSE_SHARED_MBEDTLS_LIBRARY=OFF",
@@ -45,6 +49,10 @@ OPTIONS = [
 
 
 def sdk_ready(prefix):
+    return prepare_wolfssl.sdk_ready(prefix) and psa_ready(prefix)
+
+
+def psa_ready(prefix):
     header = prefix / "include/mbedtls/build_info.h"
     if not header.is_file() or not re.search(rf'^#define MBEDTLS_VERSION_STRING\s+"{re.escape(VERSION)}"$',
                                             header.read_text(encoding="utf-8"), re.MULTILINE):
@@ -92,7 +100,8 @@ def fetch(base, filename, expected):
 def prepare(folder, generator=GENERATOR):
     base = folder / "dtls"
     source, build, prefix = base / NAME, base / "build", base / "install"
-    if sdk_ready(prefix):
+    prepare_wolfssl.prepare(folder, generator)
+    if psa_ready(prefix) and (prefix / "cfg-gs-v1").is_file():
         print(f"Using Mbed TLS {VERSION} at {prefix}", flush=True)
         return
     base.mkdir(parents=True, exist_ok=True)
@@ -121,6 +130,7 @@ def prepare(folder, generator=GENERATOR):
           *OPTIONS, f"-DCMAKE_INSTALL_PREFIX={prefix}")
     cmake("--build", build, "--config", "Release", "--parallel", "6")
     cmake("--install", build, "--config", "Release")
+    (prefix / "cfg-gs-v1").write_text("MSVC /GS /guard:cf\n", encoding="ascii")
     shutil.copyfile(source / "LICENSE", prefix / "LICENSE")
     shutil.copyfile(psa / "LICENSE", prefix / "TF-PSA-Crypto.LICENSE")
     (prefix / "include/mbedtls/threading_alt.h").write_bytes(THREADING)

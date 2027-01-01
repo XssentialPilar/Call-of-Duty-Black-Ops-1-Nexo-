@@ -49,7 +49,7 @@ Open **Play** in Multiplayer or **Online** on the Zombies TV. Choose the same mo
 | :---: | :---: |
 | [![Host Match in Multiplayer](media/v141/online-host.png)](media/v141/online-host.png) | [![Join by Link in Multiplayer](media/v141/online-join.png)](media/v141/online-join.png) |
 
-**Link Lifetime** offers one minute or **No expiry** while the room stays open. **Generate New Link** replaces the current invitation. Players already admitted stay in the room. Pending guests using the old link need the replacement. If you plan to share a screenshot, use **Hide Link** first.
+**Link Lifetime** defaults to one minute. **Until Match Start** keeps the link valid until the game begins. Use **Generate New Link** to replace an invitation, or **Lock Room** to stop new entries. Removing a guest also locks the room. Choose **Reopen with New Link** to admit more players. Players already admitted keep their seats. Select **Hide Link** before sharing a screenshot.
 
 ### Join a room
 
@@ -59,7 +59,7 @@ Copy the complete invitation and select **Paste Link**. Enter the password only 
 
 ### Automatic connection with one room link
 
-The host and guest first reach each other directly or through itty.ws. After admission, NEXO checks latency, jitter and packet loss independently for each connection. Two friends can share one link and take different routes. Switching routes preserves the encrypted session when a working alternative exists.
+Online admission requires itty.ws on both PCs. After authentication, NEXO checks each connection separately. Two friends can use the same invitation and take different routes. Switching routes preserves the encrypted session when a working alternative exists.
 
 **NEXO sets no playtime cap.** The one-minute timer limits new entries. Game rules, a host exit or a sustained loss of contact can end play.
 
@@ -70,13 +70,11 @@ Press **F1** in the host lobby. If you request a copy while the address is still
 | P2P / TURN / itty.ws | Number of remote connections currently using each route. Two players sharing a guest PC may share one connection. |
 | Checking route | Waiting for a fresh authenticated response. |
 | Encrypted bridge available | This PC reached the service. Wait for a guest to appear on the roster. |
-| Bridge unavailable. Trying direct. | The service could not be reached or declined the connection. Direct play may still work. |
-| Private addresses only | Both PCs need a shared network. |
-| Port changed | Generate a new link for incoming guests. |
+| Bridge unavailable | New guests cannot join until the service is reachable. |
 
 ### Optional TURN
 
-**You can skip this step.** The default routes are direct P2P and the itty.ws backup. An authorized TURN service adds a UDP relay after the initial connection. One side can supply a relay. Both sides still need direct contact or itty.ws to join the room.
+**You can skip this step.** In Automatic mode, an authorized TURN service adds a UDP relay after the initial connection through itty.ws. One side can supply the relay.
 
 1. Close the room. In the installer, choose **TURN…** and enter the provider's host and UDP port, TURN username and TURN password. Use a free service you have permission to use. Keep provider API tokens out of this form.
 2. Save the settings and create a new room in **Automatic**. The invitation works the same way. A saved credential does not prove the relay is reachable. Check **F1** after a guest joins.
@@ -92,21 +90,14 @@ Check the route counts in **F1** and compare the ping on the same map before and
 
 ### Network options and privacy
 
-Open **Settings → Player → Online Route** before entering a room. **Automatic** is the default for new profiles. It allows direct connections. NEXO keeps the route preference you previously saved. A direct peer can see the network address it connects to.
+Choose **Settings → Player → Online Route** before hosting or joining. NEXO remembers this choice.
 
-For a private invitation without peer addresses, use **Bridge Only** on both PCs and create a fresh room link with this version. NEXO uses itty.ws for the session. The bridge sees network addresses and traffic metadata. If the bridge fails, this mode does not fall back to a direct connection. Relaying can increase latency. This choice is separate from LAN Party.
+- **Automatic** first authenticates the connection over itty.ws. It can then use direct UDP, optional TURN or the bridge. The host and guest may learn each other's IP addresses while negotiating UDP, even if the connection later uses a relay.
+- **Private Route Only** keeps the connection on the bridge if either endpoint selects it. NEXO skips direct candidates, STUN and TURN for this connection. If the bridge fails, this route stops. Changing the setting later cannot undo an address already shared.
 
-In **Automatic**, open **More options → Connection** before creating a room or pasting a link.
+The bridge can see the addresses that contact it, a room identifier, timing and traffic volume. NEXO encrypts signaling and uses DTLS 1.3 between each guest and the host for lobby and game traffic. Keep invitations private. Anyone with an active link can request access. Set a unique password and send it separately. [Technical notes and local tests in Spanish](seguridad-online-s2.md).
 
-- **Automatic** can use a configured TURN server and opens the bridge even when the game eventually uses a direct route. The host may request one temporary UDP port from the local router. Both PCs may query Cloudflare STUN to discover their public IP and port.
-- **Direct + router** permits a temporary host port and skips itty.ws and STUN on this PC.
-- **Local addresses** uses the PC's existing addresses. It skips the bridge, STUN and router requests.
-
-NEXO requests a 120-second lease, renews it during the session and requests removal on exit. It leaves Windows Firewall and network drivers unchanged. If a temporary port changes, select **Generate New Link** for guests who have yet to join. Confirmed players keep their connections.
-
-Network services can see the addresses that contact them. The bridge also sees a random room identifier, timing and traffic volume. Each guest and the host encrypt lobby and game traffic end to end with DTLS, including when using TURN or the bridge. NEXO encrypts messages before transmission. The bridge does not receive the invitation or password in plaintext. **Keep your link private.** It contains connection details and lets its holder request access. For extra protection, set a unique room password and send it separately.
-
-itty.ws is a [free community service with usage limits](https://ittysockets.com/terms). See the [privacy policy](https://ittysockets.com/privacy). If there is no direct path and either PC cannot reach the bridge, the connection will fail.
+itty.ws is a [free community service with usage limits](https://ittysockets.com/terms). See the [privacy policy](https://ittysockets.com/privacy). Both PCs need access to this service to join an Online room. LAN Party works independently.
 
 ### Connection status
 

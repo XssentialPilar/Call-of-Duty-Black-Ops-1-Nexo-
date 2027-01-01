@@ -1,4 +1,4 @@
-// Link this test and bo1_dtls.cpp with the same Mbed TLS libraries as the game.
+// Link this test and bo1_dtls.cpp with the same DTLS libraries as the game.
 // All I/O stays in process. These fixed test keys never reach a real socket.
 #include "../../engine/overlay/src/client/bo1_dtls.h"
 
@@ -26,7 +26,7 @@ struct Pipe {
         auto &pipe = *static_cast<Pipe *>(user);
         if (pipe.blocked)
             return false;
-        CHECK(size && size <= 16421);
+        CHECK(size && size <= Dtls::maxDatagram);
         pipe.packets.emplace_back(bytes, bytes + size);
         return true;
     }
@@ -96,9 +96,9 @@ struct Peers {
             }
         }
         const Packet first = toHost.pop();
-        CHECK(first.size() <= 1472 && deliver(host, first) == 0);
+        CHECK(first.size() <= Dtls::handshakeMtu && deliver(host, first) == 0);
         const Packet challenge = toPlayer.pop();
-        CHECK(challenge.size() >= 14 && challenge[13] == 3); // DTLS HelloVerifyRequest
+        CHECK(challenge.size() >= 14 && challenge[13] == 2 && challenge.size() >= 59 && challenge[27] == 0xcf); // DTLS HelloRetryRequest
         CHECK(!host.ready() && deliver(player, challenge) == 0 && !player.ready());
         const auto deadline = Clock::now() + std::chrono::seconds(12);
         while ((!host.ready() || !player.ready()) && !host.failed() && !player.failed()) {
@@ -111,13 +111,16 @@ struct Peers {
             }
             if (!toHost.packets.empty()) {
                 const Packet packet = toHost.pop();
-                CHECK(packet.size() <= 1472 && deliver(host, packet) <= 0);
+                CHECK(packet.size() <= Dtls::handshakeMtu && deliver(host, packet) <= 0);
             }
             if (!toPlayer.packets.empty()) {
                 const Packet packet = toPlayer.pop();
-                CHECK(packet.size() <= 1472 && deliver(player, packet) <= 0);
+                CHECK(packet.size() <= Dtls::handshakeMtu && deliver(player, packet) <= 0);
             }
         }
+        // DTLS 1.3 sends an encrypted ACK after the client Finished.
+        while (player.ready() && !toPlayer.packets.empty())
+            CHECK(deliver(player, toPlayer.pop()) == 0);
     }
 
     void messages()
@@ -125,15 +128,15 @@ struct Peers {
         CHECK(host.ready() && player.ready() && !host.failed() && !player.failed());
         Dtls::Negotiated info{};
         for(auto *tls : {&host,&player}) {
-            CHECK(tls->negotiated(info) && !std::strcmp(info.library,"4.1.2") && !std::strcmp(info.crypto,"1.1.2"));
-            CHECK(!std::strcmp(info.protocol,"DTLSv1.2") && info.suiteId==0x00A9 && info.expansion==37);
+            CHECK(tls->negotiated(info) && !std::strcmp(info.library,"5.9.6") && !std::strcmp(info.crypto,"1.1.2"));
+            CHECK(!std::strcmp(info.protocol,"DTLSv1.3") && info.suiteId==0x1303 && info.cid && info.expansion==Dtls::maxExpansion);
         }
-        std::printf("DTLS: Mbed TLS %s TF-PSA-Crypto %s J-PAKE %s %s\n", info.library,info.crypto,info.protocol,info.suite);
-        for (size_t length : {1, 1400, 1435, 1436, 16384}) {
+        std::printf("DTLS: wolfSSL %s TF-PSA-Crypto %s J-PAKE %s %s\n", info.library,info.crypto,info.protocol,info.suite);
+        for (size_t length : {1, 1400, 1435, 1436, int(Dtls::maxPayload)}) {
             const Packet source(length, 0x5a);
             CHECK(player.write(source.data(), source.size()));
             const Packet wire = toHost.pop();
-            CHECK(wire.size() == length + 37);
+            CHECK(wire.size() == Dtls::wireSize(length));
             if (length >= 32)
                 CHECK(std::search(wire.begin(), wire.end(), source.begin(), source.end()) == wire.end());
             CHECK(deliver(host, wire) == static_cast<int>(length));
@@ -143,7 +146,7 @@ struct Peers {
             CHECK(deliver(player, toPlayer.pop()) == static_cast<int>(length));
             CHECK(std::equal(source.begin(), source.end(), plain));
         }
-        Packet source(16385, 0x33);
+        Packet source(Dtls::maxPayload+1, 0x33);
         CHECK(!player.write(source.data(), source.size()) && player.ready());
         CHECK(player.write(source.data(), 20) && player.write(source.data(), 30));
         const Packet late = toHost.pop();

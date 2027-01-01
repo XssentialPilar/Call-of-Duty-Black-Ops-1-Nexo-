@@ -7,6 +7,7 @@ inline constexpr bool zombies=true;
 inline constexpr bool zombies=false;
 #endif
 inline constexpr int seats=limit(zombies);
+bool kickOnline(Endpoint peer,uint64_t instance);
 bool modal();
 bool panel();
 const char *alias(int slot);

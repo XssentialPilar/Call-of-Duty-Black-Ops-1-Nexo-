@@ -257,12 +257,14 @@ int main(){
         q.expire(epoch+500);
         check(q.loss && !q.misses && q.warm(epoch+500,Primary),"old losses cannot invalidate new replies");
         for(ID i=0;i<60;++i)q.sent(81+i,epoch+600+i*4);
+        q.sent(81+256,epoch+838);
         q.ack(81,epoch+840);
         check(q.delivery==epoch+600,"delivery survives high-rate record stream");
         q.received(0xffffffff,epoch+850);
+        q.received(55,epoch+858);
         q.received(1,epoch+860);
-        q.received(0xfffffffe,epoch+870);
-        check(q.lastReceived==1 && q.lastData==epoch+860,"reordered records cannot roll echo back");
+        q.received(0xfffffffe,epoch+855);
+        check(q.lastReceived==1 && q.lastData==epoch+860,"late processing cannot roll echo back");
     }
     {
         Policy p;

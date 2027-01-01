@@ -14,6 +14,18 @@ bool secureReady(Endpoint){return false;}
 bool secureSend(Endpoint,const unsigned char *,unsigned){return false;}
 }
 #include "bridge_ingress.inl"
+// Syntactic CID records for the queue only. dtls_profile.cpp checks real
+// ciphertext and authentication with wolfSSL on both ends.
+template<size_t N> static void cidRecord(unsigned char (&record)[N]){
+    using NexoLan::Dtls;
+    static_assert(N>=Dtls::wireSize(1) && N<=Dtls::maxDatagram);
+    constexpr auto body=N-Dtls::headerSize;
+    record[0]=Dtls::recordType;
+    for(unsigned i=0;i<Dtls::cidSize;++i)record[1+i]=static_cast<unsigned char>(i+1);
+    record[Dtls::headerSize-2]=static_cast<unsigned char>(body>>8);
+    record[Dtls::headerSize-1]=static_cast<unsigned char>(body);
+    assert(Dtls::isProtected(record,N) && Dtls::isRecord(record,N));
+}
 static void sharedJoin(){
     using namespace NexoLan::Ice;
     // Drive real envelopes through two in-memory pipes without a Web worker.
@@ -119,14 +131,16 @@ static void privateJoin(){
     assert(generation(remote)==instance && established(remote,instance));
     assert(!peers[1]->paths.account && !peers[1]->paths.created);
     assert(routesInUse().web==1 && routesInUse().turn==0 && routesInUse().direct==0);
-    Byte record[32]={23,0xfe,0xfd};
-    assert(!peers[1]->sendOn(Paths::Primary,record,32,1,false));
-    assert(!peers[1]->sendOn(Paths::Alternate,record,32,1,false));
+    Byte record[Paths::wireSize]{};
+    cidRecord(record);
+    assert(!peers[1]->sendOn(Paths::Primary,record,sizeof record,1,false));
+    assert(!peers[1]->sendOn(Paths::Alternate,record,sizeof record,1,false));
     assert(send(remote,record,sizeof record));
     while(!hostPipe->out.empty())deliver(*hostPipe,*guestPipe,false);
     pollGuestBridge(*guest);
-    const auto *packet=guest->incoming.pop();
-    assert(packet && packet->path==Paths::Web && packet->size==sizeof record);
+    auto *packet=guest->incoming.pop();
+    assert(packet && packet->path==Paths::Web && packet->size==sizeof record &&
+           !std::memcmp(packet->storage(),record,sizeof record));
     hostPipe->online=false;
     assert(!roomCode() && !renewRoom() && !send(remote,record,sizeof record));
     hostPipe->online=true;
@@ -138,8 +152,30 @@ static void privateJoin(){
     assert(setUnlimited(true) && renewRoom() && roomCode() && url!=roomCode());
     assert(generation(remote)==instance && !generation(other) && !live(other.ip));
     assert(live(remote.ip) && !shared.listener->agent && !shared.discovery);
+    // Lock even a previously unlimited URL. Only the authenticated slot
+    // survives. A stale UI action cannot revoke a replacement generation.
+    assert(unlimited() && admissionCapacity()==1);
+    url=roomCode();
+    const Secret oldSecret=shared.secret;
+    lockRoom();
+    assert(roomLocked() && !roomCode() && !renewRoom() && !admissionCapacity() &&
+           shared.secret==Secret{} && !unlimited() && generation(remote)==instance);
+    assert(unlockRoom() && !roomLocked() && roomCode() && url!=roomCode() &&
+           shared.secret!=oldSecret && generation(remote)==instance);
+    const std::string idToRevoke=members[1].id;
+    assert(identifier(idToRevoke.c_str()) && !revokedSession(idToRevoke.c_str()));
+    assert(!revoke(remote,instance+1) && generation(remote)==instance);
+    url=roomCode();
+    assert(revoke(remote,instance) && roomLocked() && !roomCode() && !generation(remote));
+    assert(!live(remote.ip) && !send(remote,record,sizeof record,instance));
+    assert(unlockRoom() && roomCode() && url!=roomCode() && revokedSession(idToRevoke.c_str()));
+    shared.deadline=GetTickCount64();
+    service(1);
+    assert(!roomCode() && !remaining() && shared.secret==Secret{});
+    assert(renewRoom() && roomCode());
     url=roomCode();
     reset();
+    assert(!revokedSession(idToRevoke.c_str()));
     assert(!bridgeOnly() && joinRoom(url.c_str(),true) && bridgeOnly());
     assert(!reversePending(AddressMode::Internet) && retryRoomRoute(roomRetryWindowMs));
     assert(bridgeOnly() && pending->relayOnly && !pending->agent && !pending->paths.eligible);
@@ -156,7 +192,54 @@ static void privateJoin(){
     setBridgeOnly(true);
     assert(!joinRoom(link,true) && linkIssue()==LinkIssue::Privacy && !pending);
     setBridgeOnly(false);
-    std::puts("Bridge-only MP/ZM fixture PASS");
+    std::puts("PASS bridge-only routing, link expiry, lock, refresh and revocation");
+}
+static void automaticJoin(){
+    using namespace NexoLan::Ice;
+    setBridgeOnly(false);
+    assert(createRoom(AddressMode::Internet) && !bridgeOnly() && shared.listener->bootstrap);
+    assert(shared.bridge.owner.pipe && !shared.listener->agent && !shared.discovery);
+    shared.bridge.owner.pipe->online=true;
+    assert(roomCode() && !publicRoute());
+    // Reserve up to the remaining seat count, with an independent four-
+    // handshake cap even in the larger MP lobby. Only use memory pipes.
+    for(int capacity:{1,NexoLan::seats-1}){
+        for(int i=1;i<=7;++i){
+            Knock request{};
+            Bridge::Token nonce{};
+            nonce[0]=Byte(i);
+            hex(nonce.data(),request.guest);
+            Attributes attr;
+            assert(attr.make(shared.secret,request.guest));
+            strcpy_s(request.host,attr.host);
+            offerRoute(request,capacity);
+        }
+        int reserved=0;
+        for(const auto &p:peers)if(p){
+            ++reserved;
+            assert(!p->established && !p->agent && !p->paths.leg && !p->paths.created);
+        }
+        assert(reserved==(std::min)(4,capacity));
+        lockRoom();
+        for(const auto &p:peers)assert(!p);
+        assert(unlockRoom() && roomCode());
+    }
+    const std::string link=roomCode();
+    Code data;
+    DWORD n=sizeof data.bytes;
+    assert(parseLink(link.c_str(),"room",data.bytes,n) && n==bridgePayload+auth &&
+           data.bytes[0]==autoKind);
+    reset();
+    for(bool optOut:{false,true}){
+        setBridgeOnly(optOut);
+        assert(joinRoom(link.c_str(),true) && pending && pending->bootstrap);
+        assert(!pending->agent && !pending->remote[0] && !pending->established && !publicRoute());
+        assert(pending->relayOnly==optOut && pending->paths.eligible==!optOut);
+        assert(pending->bridge && bool(pending->bridge->nonce[0]&0x80)==optOut);
+        reset();
+    }
+    setBridgeOnly(false);
+    std::puts("PASS address-free bootstrap and per-guest privacy preference");
 }
 static void candidatePrivacy(){
     using namespace NexoLan::Ice;
@@ -204,7 +287,7 @@ static void invitationContract(){
         assert(!joinRoom(text.c_str(),false) && !pending && !sharedGuest() && !active());
     };
     const auto tail=url.substr(sizeof(NexoVersion::scheme)-1);
-    for(auto prefix:{"nexo://","nexo-bo1-1.3.11://","nexo-bo1-1.3.12://","nexo-bo1-1.3.13://","nexo-bo1-1.4.0://","nexo-bo1-1.4.1://","nexo-bo1-1.4.3://"}){
+    for(auto prefix:{"nexo://","nexo-bo1-1.3.11://","nexo-bo1-1.3.12://","nexo-bo1-1.3.13://","nexo-bo1-1.4.0://","nexo-bo1-1.4.1://","nexo-bo1-1.4.2://","nexo-bo1-1.4.3://"}){
         rejectRoom(prefix+tail);
         assert(linkIssue()==LinkIssue::Version);
     }
@@ -245,10 +328,15 @@ int main(){
     for(unsigned i=1;i<=500;++i)assert(udp.allow(epoch+1000+i*4,3));
 
     ReceiveQueue q;
-    unsigned char record[maxWire]={23,0xfe,0xfd};
-    record[12]=wireSize-13;
+    unsigned char record[wireSize]{},large[maxWire]{};
+    cidRecord(record);
+    cidRecord(large);
+    unsigned char legacy[wireSize]={23,0xfe,0xfd,0,1};
+    legacy[12]=wireSize-13;
+    q.push(legacy,wireSize,Primary,false,0);
+    q.push(legacy,wireSize,Primary,true,0);
     q.push(record,12,Primary,false,0);
-    q.push(record,maxWire+1,Web,false,0);
+    q.push(large,maxWire+1,Web,false,0);
     q.push(record,wireSize,None,false,0);
     q.push(record,wireSize-1,Alternate,true,0);
     assert(!q.pop());
@@ -257,14 +345,14 @@ int main(){
     assert(!q.pop());
     for(unsigned i=0;i<1000;++i)q.push(record,wireSize,Primary,false,i);
     assert(q.used==64 && q.pop()->received==936);
-    q.push(record,maxWire,Web,false,1001);
+    q.push(large,maxWire,Web,false,1001);
     q.push(record,wireSize,Alternate,true,1002);
     for(unsigned i=0;i<1000;++i)q.push(record,wireSize,Primary,false,1003+i);
     assert(q.used==64);
     auto *a=q.pop();
     assert(a->path==Alternate && a->control && a->received==1002);
     auto *b=q.pop();
-    assert(b->path==Web && b->size==int(maxWire) && !std::memcmp(b->storage(),record,maxWire));
+    assert(b->path==Web && b->size==int(maxWire) && !std::memcmp(b->storage(),large,maxWire));
     while(q.pop()){}
     for(unsigned i=0;i<100;++i)q.push(record,wireSize,Web,true,i);
     assert(q.used==8);
@@ -272,7 +360,7 @@ int main(){
     assert(q.lanes[Web].signals==0);
     unsigned char hello[120]{};
     hello[8]=NexoLan::seats;
-    for(auto previous:{"T5P1NXD2","T5P1NXD3","T5P1NXJ3"}){
+    for(auto previous:{"T5P1NXD2","T5P1NXD3","T5P1NXJ3","T5P1NXD4","T5P1NXJ4"}){
         std::memcpy(hello,previous,8);
         for(auto release:{0x01030c00u,NexoVersion::release}){
             NexoLan::putRoomInt(hello+52,release);
@@ -285,7 +373,7 @@ int main(){
     q.push(hello,sizeof hello,Primary,false,0);
     assert(!q.used);
     hello[8]=NexoLan::seats;
-    for(auto wrong:{0u,0x01030c00u,NexoVersion::release-256u,NexoVersion::release+256u}){
+    for(auto wrong:{0u,0x01030c00u,0x01040200u,NexoVersion::release-256u,NexoVersion::release+256u}){
         NexoLan::putRoomInt(hello+52,wrong);
         q.push(hello,sizeof hello,Primary,false,0);
         assert(!q.used);
@@ -300,5 +388,6 @@ int main(){
     bridgeIngress();
     sharedJoin();
     privateJoin();
+    automaticJoin();
     std::puts("PASS P2P receive budgets, shared capacity, route fairness, order and confirmed guest transport");
 }

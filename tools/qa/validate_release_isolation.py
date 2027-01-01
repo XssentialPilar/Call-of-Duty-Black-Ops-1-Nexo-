@@ -1,6 +1,6 @@
-"""Replay real 1.3.12 and current LAN encoders through both local parsers.
+"""Replay real 1.3.12, 1.4.2 and current LAN encoders through both local parsers.
 
-Requires a non-shallow clone containing the v1.3.12 release commit and clang++.
+Requires a non-shallow clone containing both pinned release commits and clang++.
 This test compiles header-only codecs and does not open sockets or load BO1.
 """
 from pathlib import Path
@@ -8,7 +8,10 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-OLD = "758a653a9486bb12a7be3f34f5615a64f9ef0c51"
+RELEASES = {
+    "1.3.12": ("758a653a9486bb12a7be3f34f5615a64f9ef0c51", "0x01030c00u"),
+    "1.4.2": ("24ae280d1f8ad319691790ccd199e4fbdbf3d352", "0x01040200u"),
+}
 CLIENT = "engine/overlay/src/client"
 TEST = r'''
 #include <cassert>
@@ -71,7 +74,7 @@ struct Codec {
 '''
 MAIN = r'''
 int main(){
-    static_assert(old::Codec::release==0x01030c00u && current::Codec::release!=old::Codec::release);
+    static_assert(old::Codec::release==OLD_RELEASE && current::Codec::release!=old::Codec::release);
     static_assert(old_LAN::discoveryPort!=current_LAN::discoveryPort && old_LAN::group!=current_LAN::group);
     for(bool zm:{false,true}){
         verify<old::Codec,old::Codec>(zm);
@@ -79,12 +82,12 @@ int main(){
         verify<old::Codec,current::Codec>(zm);
         verify<current::Codec,old::Codec>(zm);
     }
-    std::puts("PASS MP and ZM LAN discovery, IP and roster in both directions, 1.3.12 vs current");
+    std::puts("PASS MP and ZM LAN discovery, IP and roster in both directions, OLD_LABEL vs current");
 }
 '''
 
 
-def main():
+def compare(label, commit, release):
     with tempfile.TemporaryDirectory(prefix="nexo-compat-") as tmp:
         work = Path(tmp)
         code = TEST
@@ -92,18 +95,19 @@ def main():
             (work / version).mkdir()
             for name in ("bo1_network_version.h", "bo1_lan_protocol.h"):
                 path = f"{CLIENT}/{name}"
-                data = (subprocess.check_output(["git", "show", f"{OLD}:{path}"], cwd=ROOT)
+                data = (subprocess.check_output(["git", "show", f"{commit}:{path}"], cwd=ROOT)
                         if version == "old" else (ROOT / path).read_bytes())
                 # Give only the C++ namespaces unique names to prevent ODR collisions.
                 data = data.replace(b"NexoLan", f"{version}_LAN".encode())
                 data = data.replace(b"NexoVersion", f"{version}_VERSION".encode())
                 (work / version / name).write_bytes(data)
             code += CODEC.replace("BUILD", version)
-        (work / "check.cpp").write_text(code + MAIN, encoding="utf-8")
+        (work / "check.cpp").write_text(code + MAIN.replace("OLD_RELEASE", release).replace("OLD_LABEL", label), encoding="utf-8")
         exe = work / "check.exe"
         subprocess.run(["clang++", "-std=c++20", "-UNDEBUG", "check.cpp", "-o", exe], cwd=work, check=True)
         subprocess.run([exe], cwd=work, check=True, timeout=10)
 
 
 if __name__ == "__main__":
-    main()
+    for version, (commit, release) in RELEASES.items():
+        compare(version, commit, release)

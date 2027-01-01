@@ -1,4 +1,5 @@
 #include <winsock2.h>
+#include "../../../win32/bo1_loader_policy.h"
 #include "../common/custom.h"
 #include "../backends/objects.h"
 #include "../backends/xa2.h"
@@ -267,19 +268,40 @@ static int run(Ring& r,HANDLE parent,const wchar_t* file){
     return 0;
 }
 }
+// The producer is a 32-bit process. Accept only two distinct, inherited
+// handles and clear their inheritance before starting any renderer backend.
+static HANDLE inheritedHandle(const wchar_t* value){
+    if(!value || !*value)return nullptr;
+    unsigned long long id=0;
+    for(auto p=value;*p;++p){
+        if(*p<L'0'||*p>L'9')return nullptr;
+        id=id*10+unsigned(*p-L'0');
+        if(id>=0x80000000ull)return nullptr;
+    }
+    HANDLE h=ULongToHandle(static_cast<ULONG>(id));
+    DWORD flags{};
+    return h && GetHandleInformation(h,&flags) && (flags&HANDLE_FLAG_INHERIT) &&
+        SetHandleInformation(h,HANDLE_FLAG_INHERIT,0)?h:nullptr;
+}
 int wmain(int argc,wchar_t** argv){
     using namespace spatial24;
-    if(argc!=5||wcscmp(argv[1],L"--attach")||wcsncmp(argv[2],L"Local\\NEXO-S24-",15))return 1;
-    auto parent=OpenProcess(SYNCHRONIZE,FALSE,wcstoul(argv[4],nullptr,10));
-    if(!parent)return 2;
-    HANDLE h=OpenFileMappingW(FILE_MAP_ALL_ACCESS,FALSE,argv[2]);
-    if(!h){CloseHandle(parent);return 2;}
-    auto* map=static_cast<Ring*>(MapViewOfFile(h,FILE_MAP_ALL_ACCESS,0,0,sizeof(Ring)));
+    if(argc!=5||wcscmp(argv[1],L"--stream")||!*argv[4]||!NexoImages::harden())return 1;
+    HANDLE h=inheritedHandle(argv[2]),parent=inheritedHandle(argv[3]);
+    if(!h||!parent||WaitForSingleObject(parent,0)!=WAIT_TIMEOUT){
+        if(h)CloseHandle(h);
+        if(parent)CloseHandle(parent);
+        return 2;
+    }
+    auto* map=static_cast<Ring*>(MapViewOfFile(h,FILE_MAP_WRITE,0,0,sizeof(Ring)));
+    CloseHandle(h);
     int code=3;
     if(map){
-        try{code=run(*map,parent,argv[3]);}catch(...){code=5;}
-        map->online=0;UnmapViewOfFile(map);
+        if(map->abi==Ring::version && map->bytes==sizeof(Ring)){
+            try{code=run(*map,parent,argv[4]);}catch(...){code=5;}
+            map->online=0;
+        }
+        UnmapViewOfFile(map);
     }
-    CloseHandle(h);CloseHandle(parent);
+    CloseHandle(parent);
     return code;
 }

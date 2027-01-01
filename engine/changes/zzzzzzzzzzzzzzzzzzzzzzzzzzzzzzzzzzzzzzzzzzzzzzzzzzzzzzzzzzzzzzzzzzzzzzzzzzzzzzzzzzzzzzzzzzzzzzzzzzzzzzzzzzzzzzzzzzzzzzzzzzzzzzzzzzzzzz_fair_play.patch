@@ -1,0 +1,268 @@
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -62,11 +62,20 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_match_name.h>
+ #include <server_mp/bo1_match_identity.h>
++#include <server_mp/bo1_fair_play.h>
++#include <bgame/bg_weapons_def.h>
++#include <universal/dvar.h>
+ #include <qcommon/common.h>
+ #include <bcrypt.h>
+ #pragma comment(lib,"bcrypt.lib")
+ 
++static bool SV_NexoMatch()
++{
++    return NexoLan::hosting() && NexoLan::gameTransportOwned() && !Com_IsMenuLevel(nullptr);
++}
++
+ bool BO1Match::admitPlayer(unsigned slot) noexcept {
++    if (slot < FairPlay::players.size()) FairPlay::players[slot] = {};
+     return admissions.admit(slot,[](Id &bytes) noexcept {
+         return BCryptGenRandom(nullptr,bytes.data(),static_cast<ULONG>(bytes.size()),
+                                BCRYPT_USE_SYSTEM_PREFERRED_RNG)>=0;
+@@ -1041,7 +1050,7 @@
+                 if (I_strcmp(Info_ValueForKey(userinfo, "password"), string))
+                 {
+                     NET_OutOfBandPrint(NS_SERVER, from, "error\nGAME_INVALIDPASSWORD");
+-                    Com_DPrintf(15, "Rejected connection, invalid password %s\n", Info_ValueForKey(userinfo, "password"));
++                    Com_DPrintf(15, "Rejected connection, invalid password\n");
+                     return;
+                 }
+             }
+@@ -3036,6 +3045,24 @@
+         __debugbreak();
+     }
+     SV_Cmd_TokenizeString(s);
++#ifdef BO1_LOCAL_MODULES
++    if (SV_NexoMatch())
++    {
++        const unsigned slot = unsigned(cl - svs.clients);
++        const bool localAudio = NexoLan::zombies && slot == 0 &&
++            cl->header.netchan.remoteAddress.type == NA_LOOPBACK;
++        if (slot >= BO1Match::FairPlay::players.size() ||
++            BO1Match::admissions.current(slot) == BO1Match::Id{} ||
++            !BO1Match::FairPlay::players[slot].allow(svs.time, sv_serverId_value,
++                unsigned(com_maxclients->current.integer), localAudio,
++                sv_pure && sv_pure->current.enabled, cl->header.state == CS_ACTIVE,
++                fromOldServer != 0, SV_Cmd_Argc(), SV_Cmd_Argv))
++        {
++            SV_Cmd_EndTokenizedString();
++            return;
++        }
++    }
++#endif
+     for ( u = ucmds; u->name; ++u )
+     {
+         if ( !strcmp(SV_Cmd_Argv(0), u->name) )
+@@ -3116,6 +3143,47 @@
+         cl->header.vehicle.inVehicle = 0;
+     }
+     cl->acknowledgedAnimCommandTime = MSG_ReadLong(msg);
++}
++#endif
++
++#ifdef BO1_LOCAL_MODULES
++// Parse prediction into a temporary. Only valid new inputs update the
++// host's compression hints. Vehicle motion comes from simulated controls.
++static bool SV_NexoPrediction(client_t *cl, msg_t *msg)
++{
++    struct Reader {
++        msg_t *stream;
++        int word() { return MSG_ReadLong(stream); }
++        int bit() { return MSG_ReadBit(stream); }
++        bool valid() const { return !stream->overflowed && stream->readcount <= stream->cursize; }
++    } reader{msg};
++    BO1Match::FairPlay::Prediction prediction;
++    if (!prediction.read(reader, NexoLan::zombies)) return false;
++    std::memcpy(cl->header.predictedOrigin, prediction.origin, sizeof(prediction.origin));
++    cl->header.predictedOriginServerTime =
++        BO1Match::FairPlay::inWindow(prediction.time, svs.time) ? prediction.time : -1;
++    cl->header.vehicle = {};
++#ifdef KISAK_SP
++    cl->acknowledgedAnimCommandTime = prediction.anim;
++#endif
++    return true;
++}
++
++static void SV_NexoControls(usercmd_s &cmd, const playerState_s *ps)
++{
++    BO1Match::FairPlay::normalize(cmd);
++    if (cmd.lastWeaponAltModeSwitch && !BG_IsWeaponValid(ps, cmd.lastWeaponAltModeSwitch))
++        cmd.lastWeaponAltModeSwitch = 0;
++    if (!cmd.meleeChargeDist) return;
++    float range = 0;
++    if (ps->weapon && BG_ValidateWeaponNumber(ps->weapon))
++    {
++        range = BG_GetWeaponDef(ps->weapon)->meleeChargeRange;
++        if (range == 0)
++            range = float(Dvar_GetFloat(BG_IsBayonetWeapon(ps->weapon) ?
++                                        "aim_autobayonet_range" : "aim_automelee_range"));
++    }
++    cmd.meleeChargeDist = BO1Match::FairPlay::charge(cmd.meleeChargeDist, range);
+ }
+ #endif
+ 
+@@ -3164,6 +3232,15 @@
+     {
+         __debugbreak();
+     }
++#ifdef BO1_LOCAL_MODULES
++    const bool protectedGame = SV_NexoMatch();
++    const unsigned slot = unsigned(cl - svs.clients);
++    if (protectedGame && (slot >= BO1Match::FairPlay::players.size() ||
++        BO1Match::admissions.current(slot) == BO1Match::Id{} ||
++        cl->header.state < CS_CLIENTLOADING || msg->overflowed ||
++        cl->reliableAcknowledge < 0 || cl->reliableAcknowledge > cl->reliableSequence ||
++        std::int64_t(cl->reliableSequence) - cl->reliableAcknowledge >= 128)) return;
++#endif
+     if ( delta )
+         cl->header.deltaMessage = cl->messageAcknowledge;
+     else
+@@ -3171,6 +3248,9 @@
+     if ( cl->reliableSequence - cl->reliableAcknowledge < 128 )
+     {
+         cmdCount = MSG_ReadByte(msg);
++#ifdef BO1_LOCAL_MODULES
++        if (protectedGame && (!BO1Match::FairPlay::validCount(cmdCount) || msg->overflowed)) return;
++#endif
+         if ( cmdCount >= 1 )
+         {
+             if ( cmdCount <= 32 )
+@@ -3219,6 +3299,16 @@
+                 {
+                     cmd = &cmds[i];
+                     MSG_ReadDeltaUsercmdKey(msg, key, oldcmd, cmd);
++#ifdef BO1_LOCAL_MODULES
++                    if (protectedGame)
++                    {
++                        // Keep every transmitted delta base intact until the final sample.
++                        // Reject times with no headroom for the next 8-bit delta.
++                        if (msg->overflowed || cmd->serverTime < 0 || cmd->serverTime > 0x7fffff00) return;
++                        oldcmd = cmd;
++                        continue;
++                    }
++#endif
+                     if ( !BG_IsWeaponValid(ps, cmd->weapon) )
+                         cmd->weapon = ps->weapon;
+                     if ( ps->offHandIndex != LOWORD(ps->offHandIndex)
+@@ -3323,6 +3413,22 @@
+                     }
+                     oldcmd = cmd;
+                 }
++#ifdef BO1_LOCAL_MODULES
++                if (protectedGame)
++                {
++                    const int last = cl->header.state == CS_ACTIVE ? cl->lastUsercmd.serverTime : -1;
++                    cmdCount = BO1Match::FairPlay::compact(cmds, cmdCount, last, svs.time);
++                    if (!cmdCount || !SV_NexoPrediction(cl, msg)) return;
++                    // Match the native entry path, including its first baseline sample.
++                    if (cl->header.state == CS_CLIENTLOADING)
++                    {
++                        SV_NexoControls(cmds[0], ps);
++                        if (!BG_IsWeaponValid(ps, cmds[0].weapon)) cmds[0].weapon = ps->weapon;
++                        if (!BG_IsWeaponValid(ps, cmds[0].offHandIndex)) cmds[0].offHandIndex = ps->offHandIndex;
++                    }
++                }
++                else
++#endif
+                 if ( cmdCount > 0 )
+                 {
+ #ifdef KISAK_SP
+@@ -3370,6 +3476,18 @@
+                             if ( cmds[i].serverTime <= cmds[cmdCount - 1].serverTime
+                                 && cmds[i].serverTime > cl->lastUsercmd.serverTime )
+                             {
++#ifdef BO1_LOCAL_MODULES
++                                if (protectedGame)
++                                {
++                                    if (cl->header.state != CS_ACTIVE ||
++                                        !BO1Match::FairPlay::players[slot].think.take(svs.time)) break;
++                                    // Recheck live inventory per sample. A preceding sample can
++                                    // change weapons or consume equipment in the same datagram.
++                                    SV_NexoControls(cmds[i], ps);
++                                    if (!BG_IsWeaponValid(ps, cmds[i].weapon)) cmds[i].weapon = ps->weapon;
++                                    if (!BG_IsWeaponValid(ps, cmds[i].offHandIndex)) cmds[i].offHandIndex = ps->offHandIndex;
++                                }
++#endif
+                                 SV_ClientThink(cl, &cmds[i]);
+                             }
+                         }
+@@ -3598,11 +3716,17 @@
+     }
+     seq = MSG_ReadLong(msg);
+     s = MSG_ReadString(msg, strBuf, 0x400u);
++#ifdef BO1_LOCAL_MODULES
++    const bool protectedCommand = SV_NexoMatch();
++    if (protectedCommand && (msg->overflowed || !s || seq < 0)) return 0;
++#else
++    constexpr bool protectedCommand = false;
++#endif
+     v5 = sv_floodProtect->current.integer && cl->header.state >= CS_ACTIVE && cl->header.netchan.remoteAddress.type != NA_LOOPBACK;
+     floodprotect = v5;
+     if ( cl->lastClientCommand >= seq )
+         return 1;
+-    if ( sv_showCommands->current.enabled )
++    if ( sv_showCommands->current.enabled && !protectedCommand )
+         Com_Printf(15, "clientCommand: %i : %s\n", seq, s);
+     if ( seq <= cl->lastClientCommand + 1 )
+     {
+@@ -3622,7 +3746,7 @@
+         if ( fromOldServer || floodprotect && !cl->nextReliableCount && svs.time < cl->nextReliableTime )
+         {
+             clientOk = 0;
+-            Com_DPrintf(15, "client text ignored for %s: %s\n", cl->name, s);
++            if (!protectedCommand) Com_DPrintf(15, "client text ignored for %s: %s\n", cl->name, s);
+         }
+         if ( floodprotect )
+         {
+--- a/src/server_mp/sv_ccmds_mp.cpp
++++ b/src/server_mp/sv_ccmds_mp.cpp
+@@ -1,4 +1,7 @@
+ #include "sv_ccmds_mp.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan.h>
++#endif
+ #include <qcommon/files.h>
+ #include <server/server.h>
+ #include "sv_main_mp.h"
+@@ -704,6 +707,9 @@
+         cheat = 0;
+ 
+     cheat = isDevmap || cheat;
++#ifdef BO1_LOCAL_MODULES
++    if (NexoLan::hosting() && NexoLan::gameTransportOwned()) cheat = false;
++#endif
+ 
+     Dvar_SetBool((dvar_s*)sv_cheats, cheat);
+ 
+--- a/src/game_mp/g_cmds_mp.cpp
++++ b/src/game_mp/g_cmds_mp.cpp
+@@ -1,4 +1,7 @@
+ #include "g_cmds_mp.h"
++#ifdef BO1_LOCAL_MODULES
++#include <client/bo1_lan.h>
++#endif
+ #include "g_main_mp.h"
+ #include <server/sv_game.h>
+ #include <server_mp/sv_main_mp.h>
+@@ -27,6 +30,9 @@
+ 
+ int __cdecl CheatsOk(gentity_s *ent)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if (NexoLan::hosting() && NexoLan::gameTransportOwned()) return 0;
++#endif
+     const char *v1; // eax
+     const char *v3; // eax
+     bool bCreateFX; // [esp+3h] [ebp-1h]
+@@ -1306,6 +1312,9 @@
+     {
+         __debugbreak();
+     }
++#ifdef BO1_LOCAL_MODULES
++    if (NexoLan::hosting() && NexoLan::gameTransportOwned()) return;
++#endif
+     if ( !g_cheats->current.enabled )
+     {
+         v1 = va("%c \"GAME_CHEATSNOTENABLED\"", 101);

@@ -8,6 +8,7 @@ Juega **Call of Duty: Black Ops (2010)** en pantalla dividida, por LAN o en una 
 
 ## Novedades de la versión 1.4.2
 
+- **Red y Campaña.** LAN y Online usan DTLS 1.3. El anfitrión puede bloquear la sala desde **F1** y el juego comprueba los comandos entrantes. En Campaña ya puedes abrir los documentos de **INTEL** que has recogido.
 - **Mapas adicionales.** El selector se actualiza al terminar de instalar un mapa o si deja de estar disponible. En Multijugador, si cambia el orden de la lista, NEXO conserva el mapa elegido por su nombre.
 - **Doblajes.** El juego comprueba las voces del juego base y de los escenarios adicionales por separado. Puedes cambiar los subtítulos mientras se verifica un doblaje sin perder la elección de voces.
 - **LAN y Online.** Esta versión usa su propio canal de búsqueda de salas y sus propias invitaciones. Actualiza todas las PC antes de jugar en grupo.
@@ -24,7 +25,7 @@ Usa el mismo instalador para instalar NEXO por primera vez o actualizar una vers
 4. Abre **Idiomas del juego**, marca los paquetes que quieres y pulsa **Aplicar selección**. Verifica la ruta y la cantidad de paquetes antes de confirmar la instalación.
 5. En una biblioteca de Steam, inicia `NexoBO1.exe` desde la carpeta del juego. En las demás instalaciones compatibles, usa tu acceso directo habitual.
 
-**Para jugar en red, todos deben usar 1.4.2.** Crea una sala nueva y comparte otro enlace después de actualizar. Las invitaciones y salas LAN de versiones anteriores son incompatibles, incluso al entrar por IP.
+**Vuelve a descargar e instalar la actualización en cada PC aunque ya figure 1.4.2.** Si aparece **Reparar**, elige esa opción. Crea otra sala y envía una invitación nueva. Los enlaces actuales comienzan por `nexo-bo1-1.4.2-s2://`. Las salas LAN anteriores también son incompatibles.
 
 [![Instalador en español con la opción de seleccionar el ejecutable](media/v142/es-419.png)](media/v142/es-419.png)
 
@@ -97,7 +98,7 @@ Si elegiste un alias en el perfil principal, puedes aceptar la sugerencia o escr
 Elige **Jugar** en Multijugador u **En línea** en Zombis. Todos deben tener el mapa y elegir el mismo modo. Las salas de NEXO funcionan sin una cuenta de Plutonium.
 
 1. **Anfitrión** — Entra en **Crear partida → Crear sala**. Puedes esperar solo en la sala. Para agregar una contraseña, usa **Privacidad del grupo**.
-2. **Invitación** — Pulsa **F1 → Copiar enlace de sala**. Espera la confirmación de copia y comparte el mismo enlace en privado. Puedes copiarlo otra vez, seleccionar **Validez del enlace → Sin vencimiento** mientras la sala siga abierta o generar otro con **Generar nuevo enlace**. Al cambiar el enlace, las personas que todavía esperaban entrar necesitan la nueva invitación. Las que ya entraron siguen jugando.
+2. **Invitación** — Pulsa **F1 → Copiar enlace de sala** y compártelo en privado. El enlace dura un minuto o, si eliges **Hasta el inicio**, caduca al comenzar la partida. Usa **Bloquear sala** cuando todos hayan entrado. Para invitar a alguien más, elige **Abrir con otro enlace**. Los jugadores admitidos siguen en la sala.
 3. **Invitados** — Abre **Unirse por enlace**. Antes de pegar el enlace, revisa **Más opciones → Nombre de jugador**. De forma predeterminada se usa el alias que elegiste para el perfil principal, si lo hay. También puedes elegir **NEXO** para recibir un nombre numerado o **Preguntar al entrar** para escribir otro.
 4. **Inicio** — Copia el enlace completo, elige **Pegar enlace** y escribe la contraseña si se solicita. Espera a que aparezca la lista de jugadores. El anfitrión puede iniciar con al menos otro jugador humano. Los invitados pulsan **Unirse a partida**.
 
@@ -109,9 +110,9 @@ El primer intento dura hasta 30 segundos. Si el anfitrión no responde, el segun
 
 ### Privacidad y TURN opcional
 
-En **Ajustes → Jugador → Ruta en línea**, la opción **Automática** viene seleccionada para los perfiles nuevos. Permite conexión directa, el puente itty.ws y un retransmisor TURN si ya tienes acceso autorizado. Cada conexión se evalúa por separado. Una ruta directa puede revelar tu dirección al otro extremo. Si usas TURN, configura los datos del proveedor en **TURN…** en el instalador. NEXO no incluye una cuenta TURN.
+NEXO usa el puente itty.ws para admitir a los invitados. Con la ruta **Automática**, puede pasar a una conexión directa o usar un retransmisor TURN después de la autenticación. La negociación directa puede revelar tu IP al otro extremo. Para configurar un proveedor de TURN, abre **TURN…** en el instalador.
 
-Si prefieres evitar la ruta directa, elijan **Ajustes → Jugador → Ruta en línea → Solo puente** en ambas PC antes de crear el enlace. El puente ve las direcciones y metadatos del tráfico. Si falla, esta opción no pasa a una conexión directa. Los servicios externos pueden imponer límites. Mantén el enlace en privado y envía la contraseña por separado. [Más sobre conexión y privacidad](play.md#network-options-and-privacy).
+Para evitar conexiones directas, elige **Ajustes → Jugador → Ruta en línea → Solo ruta privada** antes de crear la sala o pegar el enlace. Basta con que uno de los dos equipos elija esta opción para que su conexión use solo el puente. El servicio ve las direcciones y los metadatos del tráfico. Si falla, la ruta privada se interrumpe. Comparte la contraseña por separado. [Seguridad, privacidad y límites](seguridad-online-s2.md).
 
 ## Bots y perfiles
 

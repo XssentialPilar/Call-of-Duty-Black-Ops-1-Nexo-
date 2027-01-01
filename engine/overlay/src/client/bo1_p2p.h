@@ -50,6 +50,12 @@ BridgeState bridgeState();
 // route on both PCs until disconnect. A private guest inherits the host policy.
 void setBridgeOnly(bool enabled);
 bool bridgeOnly();
+// Lobby thread. A locked room keeps only established associations.
+bool roomLocked();
+void lockRoom();
+bool unlockRoom();
+bool revoke(Endpoint peer,uint64_t instance);
+unsigned admissionCapacity();
 unsigned relayCount();
 struct Routes {
     unsigned direct=0,turn=0,web=0,checking=0;

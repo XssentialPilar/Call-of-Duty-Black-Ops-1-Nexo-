@@ -780,6 +780,9 @@ static bool commit() {
         // dialog was closed, or the host may have switched game modes.
         SplitBots::prepareRoom(room.count,reservedRoomSeats(),Dvar_GetString("ui_gametype"));
 #endif
+        // Commit closes every admission path, even for a previously unlimited
+        // link. Authenticated guests can still use the channels staged below.
+        if(NexoLan::Ice::sharedHost())NexoLan::Ice::lockRoom();
         returnRoom=room;returnRoom.previewImage=nullptr;returnRoom.checked=false;
         NexoLan::stage(room.aliases);
     }

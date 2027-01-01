@@ -61,7 +61,7 @@ struct alignas(64) Packet {
 };
 static_assert(std::atomic<Word32>::is_always_lock_free && sizeof(std::atomic<Word32>)==4);
 struct alignas(64) Ring {
-    static constexpr Word32 version=0x53444007u;
+    static constexpr Word32 version=0x53444008u;
     Word32 abi,bytes;
     alignas(64) std::atomic<Word32> head;
     std::atomic<Word32> overruns,close,suspended;

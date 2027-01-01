@@ -1,0 +1,146 @@
+diff --git a/src/ui/ui_main.cpp b/src/ui/ui_main.cpp
+--- a/src/ui/ui_main.cpp
++++ b/src/ui/ui_main.cpp
+@@ -2611,6 +2611,10 @@
+         sharedUiInfo.assets.line);
+ }
+ 
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++#include "bo1_intel.inl"
++#endif
++
+ void __cdecl UI_OwnerDraw(
+                 int localClientNum,
+                 itemDef_s *item,
+@@ -2630,6 +2634,12 @@
+     int contextIndex; // [esp+48h] [ebp-1Ch]
+     rectDef_s rect; // [esp+4Ch] [ebp-18h] BYREF
+ 
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++    if(!localClientNum && ownerDraw==369 && item && bo1intel::fullscreen(item->parent)){
++        bo1intel::draw();
++        return;
++    }
++#endif
+     if ( CL_LocalClient_IsCUIFlagSet(localClientNum, 32) )
+         CG_OwnerDraw(
+             localClientNum,
+@@ -4055,6 +4065,13 @@
+             if(key==K_MWHEELDOWN)key=K_DOWNARROW;
+         }
+ #endif
++#ifdef KISAK_SP
++        if (!localClientNum && bo1intel::fullscreen(menu) && !Display_KeyBindPending()
++            && !UI_KeysBypassMenu(localClientNum) && bo1intel::key(&uiInfo->uiDC,key,down)){
++            if(controller && down)uiInfo->uiDC.isCursorVisible=0;
++            return;
++        }
++#endif
+         // Native PC widgets expect arrow/Enter events. Preserve controllerKey
+         // for item scripts and leave binding capture and guest ownership intact.
+         if(controller && !Display_KeyBindPending() && !UI_KeysBypassMenu(localClientNum)) {
+diff --git a/src/ui/ui_shared.cpp b/src/ui/ui_shared.cpp
+--- a/src/ui/ui_shared.cpp
++++ b/src/ui/ui_shared.cpp
+@@ -162,6 +162,22 @@
+ static void Script_SaveAvailableHide_SP(int localClientNum, UiContext *dc, itemDef_s *item, const char **args)
+ {
+     Script_Show(localClientNum, dc, item, args);
++}
++#endif
++
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++extern void BO1_IntelSelect(const char *);
++static void Script_IntelSelect_SP(int localClientNum,UiContext *,itemDef_s *item,const char **args)
++{
++    char name[64]={};
++    const bool valid=String_Parse(args,name,sizeof(name))!=0;
++    if(!localClientNum && item && item->parent && item->parent->window.name &&
++        !I_stricmp(item->parent->window.name,"menu_collectibles"))
++        BO1_IntelSelect(valid?name:nullptr);
++}
++static void Script_IntelClose_SP(int localClientNum,UiContext *,itemDef_s *,const char **)
++{
++    if(!localClientNum)BO1_IntelSelect(nullptr);
+ }
+ #endif
+ 
+@@ -218,6 +234,11 @@
+   { "activateblur", Script_ActivateBlur },
+   { "deactivateblur", Script_DeactivateBlur },
+ #ifdef KISAK_SP
++#ifdef BO1_LOCAL_MODULES
++  { "microfiche_start", Script_IntelSelect_SP },
++  { "microfiche_select", Script_IntelSelect_SP },
++  { "microfiche_close", Script_IntelClose_SP },
++#endif
+   { "nosavehide", Script_NoSaveHide_SP },
+   { "saveAvailableHide", Script_SaveAvailableHide_SP },
+ #endif
+diff --git a/src/universal/com_expressions_eval.cpp b/src/universal/com_expressions_eval.cpp
+--- a/src/universal/com_expressions_eval.cpp
++++ b/src/universal/com_expressions_eval.cpp
+@@ -48,6 +48,20 @@
+ #include <ui/ui_feeders.h>
+ #include <cgame/cg_drawtools.h>
+ #include <stringed/stringed_hooks.h>
++
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++#include <ui/bo1_intel.h>
++// The expression in ui/collectibles.menu has no arguments. Each native
++// counter item carries its dossier ID, including the highlighted duplicate.
++static void __cdecl BO1_GetCollectiblesCount(int,itemDef_s *item,OperandStack *stack)
++{
++    Operand result{};
++    result.dataType=VAL_STRING;
++    result.internals.string=bo1intel::countLabel(item?item->window.name:nullptr,
++        bg_collectibles?bg_collectibles->current.string:nullptr);
++    AddOperandToStack(stack,&result);
++}
++#endif
+ 
+ int s_indexToFunctionMap[1024];
+ 
+@@ -502,7 +516,11 @@
+   &GetIndexIntoMatchScoreboard,
+   &GetWagerPlaceForMatchScoreboard,
+   &GetWagerGametypeNameFromEnum,
++#if defined(BO1_LOCAL_MODULES) && defined(KISAK_SP)
++  &BO1_GetCollectiblesCount,
++#else
+   &GetClanMOTD,
++#endif
+   &AnySignedIn,
+   &AnySignedInToLiveAndStatsFetched,
+   &AnySignedInToLiveAndStatsFetched,
+diff --git a/src/bgame/bg_misc.cpp b/src/bgame/bg_misc.cpp
+--- a/src/bgame/bg_misc.cpp
++++ b/src/bgame/bg_misc.cpp
+@@ -584,6 +584,9 @@
+ #endif
+ 
+ #ifdef KISAK_SP
++#ifdef BO1_LOCAL_MODULES
++#include <ui/bo1_intel.h>
++#endif
+ const dvar_s *bg_collectibles;
+ 
+ void BG_Collectibles_RegisterDvars()
+@@ -599,11 +602,17 @@
+ 
+ bool BG_HasCollectible(int index)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if(index<1 || index>49 || !bg_collectibles || !bo1intel::validFlags(bg_collectibles->current.string))return false;
++#endif
+     return bg_collectibles->current.string[index - 1] != '0';
+ }
+ 
+ void BG_SetCollectible(int index)
+ {
++#ifdef BO1_LOCAL_MODULES
++    if(index<1 || index>49 || !bg_collectibles || !bo1intel::validFlags(bg_collectibles->current.string))return;
++#endif
+     char value[50];
+     I_strncpyz(value, bg_collectibles->current.string, sizeof(value));
+     value[index - 1] = '1';

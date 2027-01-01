@@ -7,7 +7,7 @@ constexpr unsigned probeSize=head+28;
 bool derive(const Secret &key,const char *purpose,Secret &out){
     char domain[64]{};
     int n=std::snprintf(domain,sizeof domain,"NEXO-BRIDGE-%s-%s-%s",NexoVersion::text,zombies?"ZM":"MP",purpose);
-    return n>0 && n<int(sizeof domain) && hash(key,reinterpret_cast<const Byte*>(domain),n,out);
+    return Dtls::deriveBridge(key.data(),domain,n,out.data());
 }
 bool seal(Pipe &pipe,const std::string &to,Secret &key,const Token &tag,Byte *plain,unsigned n){
     if(!pipe.online || !n || n>maxWire+head)return false;

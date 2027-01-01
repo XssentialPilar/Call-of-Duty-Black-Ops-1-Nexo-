@@ -62,7 +62,7 @@ static bool init() {
     if(!base) return false;
     ++base;
     wcscpy_s(base,48,L"NexoBO1\\BO1-Pads\\SDL3.dll");
-    lib=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+    lib=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!lib) return false;
 #define PAD_LOAD(n) api.n=reinterpret_cast<decltype(api.n)>(GetProcAddress(lib,"SDL_" #n)); if(!api.n) return false;
     PAD_API(PAD_LOAD)

@@ -1,0 +1,259 @@
+--- a/src/win32/win_net.cpp
++++ b/src/win32/win_net.cpp
+@@ -3,6 +3,8 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_secure.h>
+ #include <client/bo1_dispatch.h>
++#include <client/bo1_game_filter.h>
++#include <client/bo1_lan.h>
+ #include <client/bo1_p2p.h>
+ #endif
+ #include <universal/q_shared.h>
+@@ -512,8 +514,23 @@
+                         (NexoLan::Ice::active() && NexoLan::secureActive()) ||
+                         NexoLan::virtualPeer(ntohl(peer.sin_addr.s_addr))) { ret = 0; continue; }
+                 }
+-                ret = NexoLan::secureReceive({ntohl(peer.sin_addr.s_addr), ntohs(peer.sin_port)},
+-                    net_message->data, ret, net_message->maxsize);
++                const NexoLan::Endpoint source{ntohl(peer.sin_addr.s_addr),ntohs(peer.sin_port)};
++                const bool protectedSession=NexoLan::secureActive() || NexoLan::virtualPeer(source.ip);
++                ret = NexoLan::secureReceive(source,net_message->data,ret,net_message->maxsize);
++                if (ret > 0 && protectedSession)
++                {
++                    const bool host=NexoLan::hosting();
++                    const bool online=NexoLan::virtualPeer(source.ip) || NexoLan::Ice::active();
++                    const bool room=NexoLan::roomHeader(net_message->data,ret,NexoLan::zombies);
++                    // Room data has already passed rosterPayload. The game
++                    // decoder only receives typed, direction-checked frames.
++                    if ((online && !NexoLan::GameWire::peerSlot(source,NexoLan::Ice::host,host,NexoLan::zombies)) ||
++                        (!room && !NexoLan::GameWire::allow(net_message->data,ret,host,NexoLan::zombies)))
++                    {
++                        SecureZeroMemory(net_message->data,ret);
++                        ret=0;
++                    }
++                }
+                 if (ret > 0) break;
+                 if (consumed == 31) return 0;
+             }
+@@ -659,7 +676,11 @@
+         if (to.type != NA_IP) return 0;
+         const unsigned addrIp = unsigned(to.ip[0]) << 24 | unsigned(to.ip[1]) << 16 |
+             unsigned(to.ip[2]) << 8 | unsigned(to.ip[3]);
+-        return NexoLan::secureSend({addrIp, ntohs(to.port)}, data, length) ? 1 : 0;
++        const NexoLan::Endpoint remote{addrIp,ntohs(to.port)};
++        if ((NexoLan::Ice::active() || NexoLan::virtualPeer(addrIp)) &&
++            !NexoLan::GameWire::peerSlot(remote,NexoLan::Ice::host,NexoLan::hosting(),NexoLan::zombies))
++            return 0;
++        return NexoLan::secureSend(remote, data, length) ? 1 : 0;
+     }
+ #endif
+     net_socket = 0;
+--- a/src/qcommon/net_chan_mp.cpp
++++ b/src/qcommon/net_chan_mp.cpp
+@@ -2,6 +2,9 @@
+ #include "net_chan_mp.h"
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_ingress.h>
++#include <client/bo1_game_filter.h>
++#include <client/bo1_secure.h>
++#include <algorithm>
+ #endif
+ #include "cmd.h"
+ #include <client/cl_main.h>
+@@ -18,7 +21,16 @@
+
+ // (jedi academy)
+ #define MAX_PACKETLEN 1264
+-#define	FRAGMENT_SIZE			(MAX_PACKETLEN - 100)
++// Preserve the upstream wire format for local split-screen and the
++// separate server browser. NEXO peers use a smaller DTLS payload.
++static inline int Netchan_FragmentBytes(const netchan_t *chan)
++{
++#ifdef BO1_LOCAL_MODULES
++    if (chan->remoteAddress.type==NA_IP && NexoLan::secureActive())
++        return NexoLan::GameWire::fragmentBytes;
++#endif
++    return MAX_PACKETLEN-100;
++}
+
+ loopback_t loopbacks[NS_PACKET];
+
+@@ -391,6 +403,7 @@
+     int res; // [esp+528h] [ebp-8h]
+     int fragmentStart; // [esp+52Ch] [ebp-4h]
+
++    const int chunkBytes=Netchan_FragmentBytes(chan);
+     MSG_Init(&send, send_buf, MAX_PACKETLEN);
+     if ( chan->reliable_fragments )
+         MSG_WriteLong(&send, chan->outgoingSequence | 0xC0000000);
+@@ -400,10 +413,10 @@
+         MSG_WriteShort(&send, chan->qport);
+     MSG_WriteByte(&send, fragmentIndex);
+     MSG_WriteByte(&send, maxFragmentIndex);
+-    MSG_WriteShort(&send, FRAGMENT_SIZE);
++    MSG_WriteShort(&send, chunkBytes);
+     MSG_WriteShort(&send, fragmentLength);
+-    fragmentStart = FRAGMENT_SIZE * fragmentIndex;
+-    MSG_WriteData(&send, &chan->unsentBuffer[FRAGMENT_SIZE * fragmentIndex], fragmentLength);
++    fragmentStart = chunkBytes * fragmentIndex;
++    MSG_WriteData(&send, &chan->unsentBuffer[chunkBytes * fragmentIndex], fragmentLength);
+
+     res = (unsigned __int8)NET_SendPacket(chan->sock, send.cursize, send.data, chan->remoteAddress);
+
+@@ -431,7 +444,8 @@
+     char message_is_acked; // [esp+23h] [ebp-1h]
+
+     NetProf_PrepProfiling(&chan->prof);
+-    maxFragments = (chan->unsentLength + (FRAGMENT_SIZE-1)) / FRAGMENT_SIZE;
++    const int chunkBytes=Netchan_FragmentBytes(chan);
++    maxFragments = (chan->unsentLength + (chunkBytes-1)) / chunkBytes;
+     message_is_acked = 1;
+     for ( i = 0; i < maxFragments; ++i )
+         message_is_acked &= (chan->fragment_ack[i >> 5] & (1 << (i & 0x1F))) != 0;
+@@ -449,8 +463,8 @@
+         {
+             if ( fragmentIndex >= 128 )
+                 goto LABEL_6;
+-            fragmentStart = FRAGMENT_SIZE * fragmentIndex;
+-            if ( FRAGMENT_SIZE * fragmentIndex < chan->unsentLength
++            fragmentStart = chunkBytes * fragmentIndex;
++            if ( chunkBytes * fragmentIndex < chan->unsentLength
+                 && chan->fragment_send_count[fragmentIndex] <= chan->lowest_send_count
+                 && (chan->fragment_ack[fragmentIndex >> 5] & (1 << (fragmentIndex & 0x1F))) == 0 )
+             {
+@@ -463,10 +477,10 @@
+             }
+         }
+         ++chan->fragment_send_count[fragmentIndex];
+-        if ( fragmentStart + FRAGMENT_SIZE <= chan->unsentLength )
+-        {
+-            fragmentLength = FRAGMENT_SIZE;
+-            v2 = Netchan_TransmitFragment(chan, FRAGMENT_SIZE, fragmentIndex, maxFragments - 1);
++        if ( fragmentStart + chunkBytes <= chan->unsentLength )
++        {
++            fragmentLength = chunkBytes;
++            v2 = Netchan_TransmitFragment(chan, chunkBytes, fragmentIndex, maxFragments - 1);
+         }
+         else
+         {
+@@ -490,6 +504,11 @@
+     unsigned __int8 send_buf[MAX_PACKETLEN]; // [esp+34h] [ebp-4F8h] BYREF
+     int res; // [esp+528h] [ebp-4h]
+
++#ifdef BO1_LOCAL_MODULES
++    if (chan->remoteAddress.type==NA_IP && NexoLan::secureActive() &&
++        (length<0 || length>chan->unsentBufferSize || length>MAX_MSGLEN))
++        return 0;
++#endif
+     if ( length > MAX_MSGLEN )
+     {
+         file = FS_FOpenFileWrite((char*)"badpacket.dat");
+@@ -509,7 +528,8 @@
+         return 1;
+     }
+
+-    if (length >= FRAGMENT_SIZE)
++    const int chunkBytes=Netchan_FragmentBytes(chan);
++    if (length >= chunkBytes)
+     {
+         chan->unsentFragments = 1;
+         chan->unsentLength = length;
+@@ -582,6 +602,7 @@
+     int sequence; // [esp+880h] [ebp-8h]
+     int qport; // [esp+884h] [ebp-4h]
+
++    const int chunkBytes=Netchan_FragmentBytes(chan);
+     ack_requested = 0;
+     force_ack = 0;
+
+@@ -607,7 +628,7 @@
+             MSG_ReadByte(msg);
+             fragmentSize = MSG_ReadShort(msg);
+             MSG_ReadShort(msg);
+-            if ( fragmentSize != FRAGMENT_SIZE )
++            if ( fragmentSize != chunkBytes )
+             {
+                 Com_Printf(16, "%08d: [%s] Warning: Invalid fragment size %d\n", Sys_Milliseconds(), NET_AdrToString(chan->remoteAddress), fragmentSize);
+             }
+@@ -655,6 +676,20 @@
+         maxFragmentIndex = MSG_ReadByte(msg);
+         c = MSG_ReadShort(msg);
+         fragmentLength = MSG_ReadShort(msg);
++#ifdef BO1_LOCAL_MODULES
++        if (chan->remoteAddress.type==NA_IP && NexoLan::secureActive())
++        {
++            // Validate against this channel's actual reassembly buffer and
++            // reserve four bytes for the sequence in the destination msg.
++            if (msg->overflowed || !chan->fragmentBuffer || chan->fragmentBufferSize<=0 ||
++                msg->readcount<0 || msg->readcount>msg->cursize || msg->maxsize<4 ||
++                msg->cursize-msg->readcount!=fragmentLength ||
++                (!force_ack && sequence<chan->fragmentSequence) ||
++                !NexoLan::GameWire::fragment(fragmentIndex,maxFragmentIndex,c,fragmentLength,
++                    (std::min)(chan->fragmentBufferSize,msg->maxsize-4)))
++                return 0;
++        }
++#endif
+         if ( sequence > chan->fragmentSequence )
+         {
+             chan->fragmentSequence = sequence;
+@@ -708,6 +743,13 @@
+             if ( !messageComplete )
+                 return 0;
+         }
++#ifdef BO1_LOCAL_MODULES
++        if (chan->remoteAddress.type==NA_IP && NexoLan::secureActive() &&
++            (chan->fragmentLength<=maxFragmentIndex*chunkBytes ||
++             chan->fragmentLength>(maxFragmentIndex+1)*chunkBytes ||
++             chan->fragmentLength>chan->fragmentBufferSize || chan->fragmentLength>msg->maxsize-4))
++            return 0;
++#endif
+         if ( chan->fragmentLength > msg->maxsize )
+             return 0;
+         *(int *)msg->data = sequence;
+--- a/src/client_mp/sv_client_mp.cpp
++++ b/src/client_mp/sv_client_mp.cpp
+@@ -6,6 +6,7 @@
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_lan.h>
+ #include <client/bo1_guestid.h>
++#include <client/bo1_game_filter.h>
+ #include <win32/bo1_local.h>
+ #endif
+ #ifdef KISAK_SP
+@@ -2971,6 +2972,8 @@
+     v1 = SV_Cmd_Argv(1);
+     bool keepAcceptedName=false;
+ #ifdef BO1_LOCAL_MODULES
++    if (NexoLan::hosting() && cl->header.netchan.remoteAddress.type==NA_IP &&
++        !NexoLan::GameWire::update(v1,NexoLan::zombies))return;
+     char staged[sizeof(cl->userinfo)];
+     if(!cl->bIsTestClient && !cl->bIsDemoClient && !Com_IsMenuLevel(nullptr)){
+         const auto slot=unsigned(cl-svs.clients);
+--- a/src/qcommon/dvar_cmds.cpp
++++ b/src/qcommon/dvar_cmds.cpp
+@@ -475,6 +475,7 @@
+
+ #ifdef BO1_LOCAL_MODULES
+ #include <client/bo1_lan.h>
++#include <client/bo1_game_filter.h>
+ #endif
+ void __cdecl Dvar_WriteSingleVariable(const dvar_s *dvar, int *userData)
+ {
+@@ -718,6 +719,7 @@
+ #ifdef BO1_LOCAL_MODULES
+         if(const auto *lan=NexoLan::alias(localClientNum)) Username=lan;
+         else if(const auto *user=bo1pad::profileName(localClientNum)) Username=user;
++        else if(NexoLan::gameTransportOwned()) Username="NEXO";
+ #endif
+         Info_SetValueForKey(info1, (char*)"name", Username);
+         if ( clanName && *(_BYTE *)clanName->current.string )
+@@ -805,6 +807,9 @@
+     if ( (*userData & dvar->flags) != 0 )
+     {
+         v2 = Dvar_DisplayableValue(dvar);
++#ifdef BO1_LOCAL_MODULES
++        if (NexoLan::gameTransportOwned() && NexoLan::GameWire::privateField(dvar->name))return;
++#endif
+         Info_SetValueForKey(info1, (char *)dvar->name, v2);
+     }
+ }

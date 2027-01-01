@@ -13,14 +13,30 @@ public:
 
     // Called on the main thread before scheduling any transport workers.
     static bool initialize();
+    static bool deriveBridge(const unsigned char *key,const char *domain,int n,unsigned char *out);
     static constexpr size_t bindingSize = 84; // accepted, stable offer fields
+    // RFC 9147 unified header, CID, 16-bit sequence and length, AEAD tag,
+    // and one encrypted inner content type. No application record padding.
+    static constexpr size_t cidSize = 8, headerSize = 5 + cidSize;
+    static constexpr size_t tagSize = 16, maxExpansion = headerSize + tagSize + 1;
+    static constexpr size_t maxDatagram = 16384, maxPayload = maxDatagram - maxExpansion;
+    static constexpr unsigned handshakeMtu = 1180;
+    static constexpr unsigned char recordType = 0x3f; // epoch 3
+    static constexpr size_t wireSize(size_t n) {
+        return n <= maxPayload ? n + maxExpansion : 0;
+    }
     static bool isExchange(const unsigned char *data, size_t length);
+    static bool isRecord(const unsigned char *data, size_t length);
+    static bool isProtected(const unsigned char *data, size_t length);
+    // Demultiplexing hint only. A positive match never authorizes a new
+    // address. Only a fresh authenticated record may change the return path.
+    bool hasCid(const unsigned char *data, size_t length) const;
     Dtls();
     ~Dtls();
     Dtls(const Dtls &) = delete;
     Dtls &operator=(const Dtls &) = delete;
 
-    // The server binds its HelloVerify cookie to the client's IP and port.
+    // The server binds its HelloRetryRequest cookie to the client's IP and port.
     bool init(bool server, const unsigned char key[32], const unsigned char identity[6],
               Send send, void *user, const unsigned char binding[bindingSize]);
     bool ready() const;
@@ -33,10 +49,11 @@ public:
         const char *protocol = nullptr;
         const char *suite = nullptr;
         int suiteId = 0, expansion = 0, maxIn = 0, maxOut = 0;
+        bool cid = false, cookieVerified = false;
     };
     bool negotiated(Negotiated &info) const;
 
-    // One UDP datagram or (nullptr, 0) for timers. Use a 16384-byte receive
+    // One UDP datagram or (nullptr, 0) for timers. Use a maxPayload-byte receive
     // buffer for input. Returns the payload size, 0 if idle, or < 0 on failure.
     int step(const unsigned char *packet, size_t length, unsigned char *plain, size_t capacity);
     bool write(const unsigned char *plain, size_t length);
